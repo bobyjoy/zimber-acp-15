@@ -1,0 +1,23 @@
+# Topic index · Orders 18–20
+
+Use current role cards for workflow. Never load the archive. Detailed references below apply only where consistent with those cards.
+
+Read only the named section or assigned paths needed for the action. Startup is one
+[coordinator card](COORDINATOR-START.md) or one [worker card](WORKER-CARD.md) plus the lane’s
+[charter](leads/). Helpers use the worker card. During rounds the coordinator reads only the
+report and owner messages. Route detail to the assigned role.
+
+| Topic | Reader and source |
+|---|---|
+| Current task | Lane or helper opens only the assigned plan, its progress, touched files and corresponding tests in its authorized tree. Use the current status and exact claim before resuming. |
+| Lane status and returns | Lead uses its own main-dev `.planning/workstreams/dev/lanes/<id>.json` and `.deploy-temp/lane-inbox/<id>/`. Follow [lead pickup](WORKER-CARD.md). The publisher generates NOW. |
+| Groups | Group sessions follow [short round rules](COORDINATOR-START.md#order-18-overrides-older-startup-and-polling-routines) with their own report. Preserve live claims at restart. |
+| Claims and slots | Leads use [ownership](SESSION-COORDINATION.md#plan-ownership-and-loop-check), [heavy job rules](SESSION-COORDINATION.md#heavy-run-admission) and [second PC](SESSION-COORDINATION.md#old-pc). One big main PC test at a time. Parallel second-PC suites on exact commits. |
+| Rule changes | Use [order 20](COORDINATOR-START.md#order-20-upkeep), [lessons](LESSONS.md#2026-12-13) and the [Thursday log](THURSDAY-HANDBACK.md). For sealed tests use the [18:59 rule](WORKER-CARD.md#save-and-test). |
+| Lane catch-up | Sole writer uses [§9 step 2](ACP-FOR-CODEX.md#9-the-merge-procedure-a-lane-into-dev) under [order 19](WORKER-CARD.md#order-19-lane-catch-up). Apply [landing order](COORDINATOR-START.md#order-19-landing-sequence) and check 0. For recurrence see [lessons](LESSONS.md#2026-12-13). |
+| Planning and landing | Separate fresh planner and checker use [planning gate](SESSION-COORDINATION.md#planning-gate-order-13). Fresh merge session uses [five checks](COORDINATOR-START.md#five-merge-checks--one-deep-review-at-landing) and [merge procedure](ACP-FOR-CODEX.md#9-the-merge-procedure-a-lane-into-dev). One line per session. Coordinator alone decides and lands. |
+| Test requirements | Lead uses [START and END](ACP-FOR-CODEX.md#84-start-and-end-gates), [tester acceptance](SESSION-COORDINATION.md#acceptance-and-reporting) and the assigned plan’s stricter checks. |
+| Protected changes | Executor checks owner rules, assigned approvals and the plan context before edits. For refreshed UI use the project's UI hand-off note. For approved model text use the project's prompt-change history. |
+| Questions and transport | Leads raise requests in their own JSON. Coordinator asks immediately in chat and records exact [answers](../workstreams/dev/OWNER-QUESTIONS.md). Only authorized report tooling reads own session logs and `state_5.sqlite` read-only for numeric context and compaction data. |
+
+Newer owner orders govern when an older section differs.

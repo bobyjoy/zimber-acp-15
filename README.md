@@ -1,0 +1,60 @@
+# Zimber ACP 15
+
+Zimber ACP 15 is the name of this package. It holds two AI-agent orchestration frameworks that were used together on one
+real software project, plus a small exchange that lets the two AIs review each other's work.
+
+- **Zimber ACP 15 Claude** (folder `zimber-acp-15-claude/`): for Claude Code. It is a tailored version of the open-source
+  GSD ("get-shit-done") framework. See `zimber-acp-15-claude/UPSTREAM-LICENSE.md`.
+- **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
+- **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
+
+**New in version 15:** see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+
+## Folder map
+
+| Folder | What is in it |
+|---|---|
+| `zimber-acp-15-claude/.claude/` | GSD-ACP commands (`commands/gsd/`), agents (`agents/gsd-*.md`), workflows, templates, references, changelog |
+| `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock, plan tracker, installer (`acp.mjs`), handover writer |
+| `zimber-acp-15-claude/FRAMEWORK.md` | The adoption guide for the Claude side |
+| `zimber-acp-15-claude/hooks/` | A hook that wakes a Claude Code session after a usage limit resets, and its installer |
+| `zimber-acp-15-codex/` | `AGENTS.md`, coordinator card, worker card, topic index, lessons, changelog, version |
+| `zimber-acp-15-codex/leads/` | One example lane charter |
+| `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools |
+| `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
+| `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
+| `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
+| `docs/` | The research comparing popular Codex frameworks with this one |
+| `WHATS-NEW-IN-15.md` | What changed in version 15 and why |
+
+## How it works, in short
+
+Claude side
+- One orchestrator session plans and checks. Each plan is built by a fresh executor (a sub-agent with a clean context), so long
+  sessions do not rot.
+- Work is kept in plain files: a PLAN, a SUMMARY after it, and a short digest (STATE) that the next session reads instead of history.
+- A plan lint (`lint-plan.mjs`) checks every plan mechanically before the AI plan checker spends tokens on it.
+- A token ledger records the tokens and the cost of every delivered plan (`usage.mjs`).
+- A heavy-job lock (`gate-slot.sh`) lets only one big test or build run at a time on the machine.
+- Risky changes ship behind release levers (switches). The "off" state must be proven identical to before.
+- A `StopFailure` hook sleeps until the usage limit resets and then wakes the session with "please continue".
+
+Codex side
+- One coordinator session dispatches work and keeps short rounds. It never does the work itself.
+- One worker owns one plan from start to a single hand-back. Lane admission checks the lane is current before it may merge.
+
+Between them
+- Claude and Codex cross-review each other. Notes are immutable and numbered by revision (a fix is a new revision, never an edit),
+  and every note read is copied back with a SHA-256 receipt so a changed file is detected.
+- When one side reaches its weekly limit, the other takes over through a handover file, and hands back later with a handback file.
+
+## Important to know
+
+- Paths, ids and names in angle brackets, for example `<REPO>`, `<HOME>`, `<LANE_WORKTREE>`, `<CAP_USD>`, are placeholders.
+  Replace them with your own. Several scripts read a replacement from an environment variable (see the comment next to each
+  constant, for example `ACP_MAIN_REPO`, `ACP_DEV_ROOT`).
+- Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
+  of how the original project was organised.
+- Version strings inside files (for example `1.11.1-acp.13`) are kept from the original project. "Zimber ACP 15" is the package name.
+- This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
+  and expect to adapt it.

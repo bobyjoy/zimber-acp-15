@@ -1,0 +1,561 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup,
+  render, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines} from './round-report.mjs';
+import {planningReport} from './capacity-watch.mjs';
+import {decode} from './round-publish.mjs';
+
+const now=start+hour;
+const record=(type,payload,offset=1)=>JSON.stringify({timestamp:new Date(start+offset).toISOString(),
+  ordinal:1,type,payload})+'\n';
+const event=(type,info)=>record('event_msg',{type,info});
+const usage=n=>event('token_count',{total_token_usage:{total_tokens:999999},
+  last_token_usage:{input_tokens:n-1,total_tokens:n}});
+const root=event('task_started')+usage(23001);
+const board='# NOW\r\n\r\n| Lane | State |\r\n| [624](file) | Active |\r\n| 625 | Done |\r\n';
+const wake={pid:123,heartbeat:now-50,armedUntil:now+hour,due:now+1200000,
+  onTime:2,onTimeAt:[now-2399000,now-599000]};
+const data={roots:['a'],sessions:[{name:'coord',role:'coord',status:'active',context:90000,compactions:1}],
+  loopObservation:{from:start,to:now,unresolved:0,repeatedAdmissions:0},restart:23001,compactions:1,bytes:1024,watchers:['123'],wake};
+const fixture={now,data,fixes:1,board,notes:[],questions:'## Open\nQuestion?\n\n## Answered\nPRIVATE',
+  resources:'RAM 14 GiB',checkpoint:'DELIVERY 60m\nPLAN GATE app\nPLAN GATE sidea\nPLAN GATE sideb'};
+
+test('one numeric efficiency line survives publishing and unchanged rounds without leaking inputs',()=>{
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',
+    next:'Merge',blocker:'None',decision:'',question:'',time:new Date(now-1).toISOString(),mergeReady:true}),now);
+  let previous={};
+  for (const [i,efficiency] of [[12,7],[12,7],[0,0],undefined,['unsafe\n1 2',-1]].entries()) {
+    const snapshot=render({...fixture,board,previous,now:now+i,data:{...data,efficiency}});
+    const published=decode(Buffer.from(JSON.stringify(snapshot)).toString('base64'),previous,now+i);
+    assert.deepEqual(published.report.match(/^\d+ \d+$/gm),[i<2?'12 7':'0 0']);
+    assert.doesNotMatch(published.report,/unsafe|efficiency/i);
+    if (i) assert.match(published.report,/BOARD unchanged/);
+    assert.equal(published.state.summary.bytes,data.bytes+Buffer.byteLength(published.report));
+    previous=published.state;
+  }
+});
+
+test('worker averages include recent idle calls and exclude expired and future calls',t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec(`CREATE TABLE threads(id,agent_path,rollout_path,archived);
+    CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);
+    INSERT INTO threads VALUES ('a',NULL,'a',0),('b','/root/lead624','b',0),('c','/root/helper','c',0);
+    INSERT INTO thread_spawn_edges VALUES ('a','b'),('a','c');`);
+  const stats=inventory(db,'a',[],start,now,path=>({data:Buffer.from(path==='b'?event('task_complete'):root),
+    cursor:{calls:path==='b'?[[start,700],[start+1,200],[now,401],[now+1,800]]:[]}}));
+  const sample={...fixture,data:stats};
+  const second=render({...sample,previous:render(sample).state});
+  assert.match(second.report,/CTX 60m avg input tokens\/calls L624=301\/2 others n\/a\/0 .*busy workers 1/);
+  assert.ok(second.report.trim().split('\n').length<=40);
+});
+test('refill uses busy workers, fresh light assignments and permitted spare plans only while blocked',()=>{
+  const rows=[],statuses={};
+  function lane(id,started,todo,deferred=[],next='waiting for tests') {
+    rows.push({id,blocker:'full tests pending',plans:{started,todo,deferred,left:started.length+todo.length,done:0,total:started.length+todo.length}});
+    statuses[id]={mergeReady:false,next,time:new Date(now-1).toISOString()};
+  }
+  lane('627',['01'],[]);
+  lane('629',['02'],[],[],'Light work ready. Review.');
+  lane('624',[],['01']);
+  lane('625',[],['02','03'],['03 owner']);
+  lane('631',[],['03d','04'],['04 release']);
+  const sessions=[...data.sessions,{name:'G1',role:'group',status:'active'}];
+  const run=()=>render({...fixture,data:{...data,sessions,statuses,phases:{rows,open:5,missing:[]}}}).report;
+  for (let i=0;i<2;i++) sessions.push({name:'helper'+i,role:'helper',status:'active'});
+  assert.match(run(),/busy workers 2 \| light ready 3 629,624,631 \| REFILL NOW/);
+  sessions.push({name:'lead627',role:'lead',status:'active'});
+  assert.doesNotMatch(run(),/REFILL NOW/);
+  statuses['627'].mergeReady=true;
+  assert.match(run(),/light ready 1 629/);
+  statuses['629'].time=new Date(start).toISOString();
+  assert.match(run(),/light ready 0 -/);
+});
+
+test('weekly usage and context stay visible without triggering mid-plan or coordinator rotation',()=>{
+  const events=[['coord',150000],['helper',120000],['lead',119999],['coord',149999]];
+  const sessions=events.map(([role,context])=>({role,name:role,status:'active',context}));
+  const input={...fixture,data:{...data,sessions,weekly:[[now,92,now+hour]]}};
+  const {report}=render({...input,previous:render(input).state});
+  assert.equal(report.match(/^CODEX weekly .*SAVE/gm)?.length,1);
+  assert.match(report,/^CODEX weekly .*avg input=\? tok\/call \(0 calls\/60m\)/m);
+  const stats={...input.data,contextCalls:{sum:100000,count:3}};
+  const next=render({...input,data:stats,previous:render({...input,data:stats}).state});
+  assert.match(next.report,/^CODEX weekly .*avg input=33333 tok\/call \(3 calls\/60m\)/m);
+  assert.match(report,/coord=150000\/\? helper=120000\/\? lead=119999\/\? coord=149999\/\?/);
+  assert.doesNotMatch(report,/FRESH-NEEDED/);
+});
+
+const order={order:'19',change:'Allow independent checks before landing.'};
+function idle(previous, overrides={}) {
+  const {at=(previous?.at??now)+1,hold=order,free=7,slots=0,waiting=['624','625'],
+    secondPC='secondPC unresolved≤12h=0 older=1 heartbeat=2m',questions=fixture.questions,extra=''}=overrides;
+  const holds=[];
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'Waiting',
+    tests:'',next:'check',blocker:'Order 19',decision:'',question:'',mergeReady:false,
+    time:new Date(now).toISOString(),capacityHold:waiting.includes(lane)?hold:null}),at,holds);
+  return render({...fixture,board:board+extra,previous,questions,now:at,
+    data:{...data,secondPC,capacity:{holds,freeBytes:free*2**30,slots}}});
+}
+test('capacity requires distinct published rounds and sends one bounded alert per open order',()=>{
+  const first=idle();
+  assert.doesNotMatch(first.report,/CAPACITY/);
+  const replay=idle(first.state,{at:first.state.at});
+  assert.doesNotMatch(replay.report,/CAPACITY/);
+  const extra=Array.from({length:100},(_,i)=>'| '+(i+700)+' | queued |').join('\n');
+  const second=idle(first.state,{extra});
+  assert.match(second.report,/CAPACITY \[capacity:19\].*waiting 2.*624,625.*7.00 GiB.*1\/1 big slot free.*secondPC .*heartbeat=2m.*Allow independent checks/);
+  assert.equal(second.report.match(/CAPACITY/g).length,1);
+  assert.ok(second.report.trim().split('\n').length<=40);
+  assert.match(second.report,/799 \| queued/);
+  assert.doesNotMatch(JSON.stringify(second.state),/Allow independent|Question\?/);
+  assert.doesNotMatch(idle(second.state,{waiting:['633']}).report,/CAPACITY/);
+  const clear=idle(second.state,{waiting:[]});
+  assert.doesNotMatch(idle(clear.state).report,/CAPACITY/);
+  assert.match(idle(idle(clear.state).state).report,/CAPACITY/);
+  const questions='## Open\n[capacity:19] Already asked\n## Answered\n';
+  assert.doesNotMatch(idle(first.state,{questions}).report,/CAPACITY/);
+});
+test('capacity ignores legacy memory thresholds and unavailable RAM readings',()=>{
+  const first=idle().state;
+  for (const free of [5.999,NaN]) {
+    assert.match(idle(first,{hold:{...order,minGiB:6},free}).report,/CAPACITY/);
+  }
+});
+test('capacity resets across unknowns, occupied slots, stale or absent holds, and different orders',()=>{
+  const first=idle().state;
+  for (const gap of [{hold:null},{hold:{...order,order:'12'}},{hold:{...order,change:''}},
+    {slots:null},{slots:1},{slots:4},
+    {secondPC:'secondPC unresolved=? heartbeat=?'},{questions:''},{waiting:[]}]) {
+    const middle=idle(first,gap);
+    assert.doesNotMatch(middle.report,/CAPACITY/);
+    assert.doesNotMatch(idle(middle.state).report,/CAPACITY/);
+  }
+  assert.doesNotMatch(idle(first,{at:now+hour+2}).report,/CAPACITY/);
+  const open=idle(first).state;
+  const uncertain=idle(open,{free:NaN}).state;
+  assert.doesNotMatch(idle(idle(uncertain).state).report,/CAPACITY/);
+});
+
+test('only result spans and counters count, no message text or cumulative tokens',()=>{
+  const result=record('response_item',{type:'function_call_output',output:'sensitive\n✓'});
+  const events=record('response_item',{type:'function_call_output'},-1)+root+result+
+    record('compacted',{})+usage(43000)+record('response_item',{type:'message',body:result})+
+    event('task_complete')+record('compacted',{},hour+1);
+  assert.deepEqual(counters(Buffer.from(events),start,now),{active:false,context:43000,restart:43000,
+    last:start+1,compactions:1,bytes:Buffer.byteLength(result)});
+});
+test('live tree includes descendants, separates idle and unknown, carries earlier coordinator bytes',()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE threads(id,agent_path,rollout_path,archived);
+    CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);
+    INSERT INTO threads VALUES ('old',NULL,'old',0),('a',NULL,'a',0),('b','/root/lead624','b',0),
+      ('c','/root/lead624/test','c',0),('d','/root/idle','d',0),('e','/root/unknown','e',0),
+      ('other',NULL,'x',0);
+    INSERT INTO thread_spawn_edges VALUES ('a','b'),('b','c'),('a','d'),('a','e');`);
+  const output=record('response_item',{type:'custom_tool_call_output',output:'secret'});
+  const records={old:root+output,a:root,b:root,c:root,d:root+event('turn_aborted')};
+  const stats=inventory(db,'a',['old'],start,now,p=>Buffer.from(records[p]));
+  db.close();
+  assert.equal(stats.bytes,output.length);
+  const {report}=render({...fixture,data:stats});
+  assert.match(report,/lead=1 helper=1/);
+  assert.match(report,/CTX idle idle=23001/);
+  assert.match(report,/CTX unknown unknown=\?/);
+  assert.doesNotMatch(report,/secret|PRIVATE/);
+});
+test('efficiency includes only recent local current team and group rollouts, once per file',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'round-sessions-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const day=join(dir,'2026/12/13');
+  mkdirSync(day,{recursive:true});
+  const path=id=>join(day,'rollout-'+id+'.jsonl');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec(`CREATE TABLE threads(id,agent_path,rollout_path,archived);
+    CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);
+    INSERT INTO thread_spawn_edges VALUES ('a','b'),('b','c'),('a','stale'),('a','outside'),
+      ('a','archived'),('group','c'),('group','worker');`);
+  const add=db.prepare('INSERT INTO threads VALUES (?,?,?,?)');
+  for (const id of ['old','other','a','b','c','stale','outside','archived','group','worker']) {
+    const file=id==='outside'?join(dir,'rollout-outside.jsonl'):path(id);
+    writeFileSync(file,root);
+    const at=new Date(id==='stale'?start-10000:now);
+    utimesSync(file,at,at);
+    add.run(id,['a','old','other','group'].includes(id)?null:'/root/'+id,file,Number(id==='archived'));
+  }
+  const reads=[];
+  const {files,read}=sessionReader(dir,{read(file){
+    reads.push(file);
+    return {data:Buffer.from(root),cursor:{},points:new Map()};
+  }},now);
+  inventory(db,'a',['old'],start,now,read);
+  inventory(db,'group',[],start,now,read);
+  assert.deepEqual([...files.keys()].sort(),['a','b','c','group','worker'].map(path).sort());
+  assert.equal(reads.filter(file=>file===path('c')).length,1);
+  for (const source of files.values()) {
+    assert.deepEqual(Object.keys(source),['data','cursor']);
+    assert.equal(source.cursor.offset,source.data.length);
+  }
+});
+test('first round, subsequent delta, board line replacement, exact report bytes and safe state',()=>{
+  const first=render(fixture);
+  assert.equal(first.state.summary.bytes,1024+Buffer.byteLength(first.report));
+  assert.equal(first.state.firstPass.eligible,true);
+  assert.ok(first.updated.endsWith(board.slice(5)));
+  assert.match(first.report,/OWNER Question\?/);
+  assert.doesNotMatch(JSON.stringify(first.state),/Question|Active|PRIVATE/);
+  const second=render({...fixture,previous:first.state,board:first.updated.replace('Active','Saved')});
+  assert.match(second.report,/624 \| Saved/);
+  assert.doesNotMatch(second.report,/Done/);
+  assert.equal(second.updated.match(/Order 18/g).length,1);
+  assert.match(render({...fixture,previous:second.state,board:second.updated}).report,/BOARD unchanged/);
+});
+test('holds on insufficient time, limits, missing counters or no fixes',()=>{
+  for (const change of [{now:now-1},{fixes:0},{fixes:undefined},{data:{}},
+    ...[{bytes:200000},{restart:60000},{compactions:3},{sessions:[]}].map(change=>({data:{...data,...change}}))]) {
+    const result=render({...fixture,...change});
+    assert.match(result.report,/HOLD/);
+    assert.equal(result.state.firstPass,undefined);
+  }
+});
+test('40 line overflow keeps all changes and session sizes, malformed role counts rejected',()=>{
+  const rows=Array.from({length:125},(_,i)=>'| '+(i+700)+' | status |').join('\n');
+  const result=render({...fixture,board:board+rows,notes:['a\nb'],counts:options(['--secondpc=1','--light=3','--idle=2'])});
+  assert.ok(result.report.trim().split('\n').length<=40);
+  assert.match(result.report,/824 \| status/);
+  assert.match(result.report,/light=3 secondPC=1 idle work=2/);
+  assert.match(result.report,/CTX active coord=90000/);
+  assert.throws(()=>options(['--light=3','--light=4']));
+  assert.throws(()=>options(['--light=-1']));
+});
+test('conflicts roll out once, shared names appear once and duplicate basenames stay unambiguous',()=>{
+  const files={617:['src/shared.ts','a/index.ts'],626:['src/shared.ts','b/index.ts'],628:null};
+  const lag={files,line:'BEHIND',details:'full paths'};
+  const run=(previous,files)=>render({...fixture,previous,data:{...data,lag:{...lag,files}}});
+  const old={pathDigest:createHash('sha256').update(lag.details).digest('hex')};
+  const first=run(old,files);
+  assert.match(first.report,/617\+626=shared\.ts/);
+  assert.equal(first.report.match(/shared\.ts/g).length,1);
+  assert.match(first.report,/617=a\/index\.ts/);
+  assert.match(first.report,/626=b\/index\.ts/);
+  assert.match(first.report,/628=\?/);
+  assert.doesNotMatch(run(first.state,files).report,/CONFLICTS/);
+  const changed=run(first.state,{...files,617:[],628:['lib/new.ts']});
+  assert.match(changed.report,/617=none.*628=new\.ts/);
+  assert.doesNotMatch(changed.report,/shared\.ts|index\.ts/);
+  assert.ok(changed.report.trim().split('\n').length<=40);
+});
+test('short packets must match checker binding, no paths outside or credential output',()=>{
+  const line=body=>'COLLABORATION INBOX: 1 pending\n  Expected review binding: Packet-SHA256: Claude out/note.md '+
+    createHash('sha256').update(body).digest('hex')+'\n';
+  const short=Buffer.from('Owner\norder');
+  assert.match(pendingNotes(line(short),()=>short)[0],/Owner order/);
+  assert.match(pendingNotes(line(short),()=>Buffer.from('modified'))[0],/withheld/);
+  const secret=Buffer.from('token=do-not-leak');
+  assert.doesNotMatch(pendingNotes(line(secret),()=>secret)[0],/do-not-leak/);
+  assert.deepEqual(pendingNotes(line(short).replace('note.md','../note.md'),()=>assert.fail()),['Check unresolved inbox bindings']);
+});
+test('extended Windows fork paths resolve under sessions only, resumed task counts active',t=>{
+  const dir=resolve('synthetic-sessions'), file=join(dir,'2026/12/13/rollout-id.jsonl');
+  const extended='\\\\?\\C:\\sessions\\2026\\12\\13\\rollout-id.jsonl';
+  t.mock.method(realpathSync,'native',name=>name===extended?file:name);
+  assert.equal(rolloutPath(extended,dir),file);
+  assert.throws(()=>rolloutPath(extended,join(dir,'other')));
+  const events=root+event('task_complete')+event('task_started')+usage(55555);
+  assert.equal(counters(Buffer.from(events),start,now).active,true);
+  assert.equal(counters(Buffer.from(events+event('task_complete')),start,now).active,false);
+});
+test('watcher PID is separate from agents, counts four locks and excludes queue',()=>{
+  assert.equal(slotCount(['queue','slot-1','slot-2','slot-3','slot-4','slot-5','slot-test']),4);
+  const sessions=[...data.sessions,...['lead633','lead9326','round_report'].map(name=>({
+    name,role:name.startsWith('lead')?'lead':'helper',status:'active',context:52301}))];
+  const {report}=render({...fixture,data:{...data,sessions,watchers:['10600']}});
+  assert.match(report,/lead=2 helper=1 merge=0 plan=0 watch=1 PID 10600/);
+  assert.match(report,/L633=52301\/\? L9326=52301\/\?/);
+});
+test('only two live consecutive verified wakes in this window count, no compact waives restart',()=>{
+  assert.equal(wakeStatus(wake,['123'],now,start).credit,2);
+  for (const change of [{pid:1},{heartbeat:now-60000},{onTime:1},{armedUntil:now},
+    {onTimeAt:[start-1,now]},{onTimeAt:[now,now]},{onTimeAt:undefined}]) {
+    assert.equal(render({...fixture,data:{...data,wake:{...wake,...change}}}).state.summary.eligible,false);
+  }
+  assert.equal(render({...fixture,data:{...data,compactions:0,restart:undefined}}).state.summary.eligible,true);
+});
+test('one confirmed pickup is 1/2, urgent events do not count, deadlines cannot slide',()=>{
+  const first={...wake,onTime:1,onTimeAt:[now-599000],scheduled:null,lastAck:'urgent'};
+  const result=render({...fixture,data:{...data,wake:first}});
+  assert.match(result.report,/wakes=1\/2/);
+  assert.match(result.report,/on-time=1/);
+  assert.equal(result.state.summary.eligible,false);
+  assert.equal(wakeStatus({...first,onTime:0,onTimeAt:[]},['123'],now,start).credit,0);
+  for (const t of [now-600001,now-539999,now-10000])
+    assert.equal(wakeStatus({...first,onTimeAt:[t]},['123'],now,start).credit,0);
+  assert.equal(wakeStatus({...first,onTimeAt:[now-540000]},['123'],now,start).credit,1);
+  assert.equal(wakeStatus(wake,['123'],now,now-1200000).credit,1);
+  assert.equal(wakeStatus({...wake,onTimeAt:[now-2399000,now-539999]},['123'],now,start).credit,0);
+  assert.equal(wakeStatus({...wake,due:wake.due+hour/2,scheduled:wake.due,pending:'scheduled'},
+    ['123'],now,start).credit,2);
+});
+test('a late reading preserves the anchored hour and keeps the later pickup in its own full window',()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE threads(id,agent_path,rollout_path,archived);
+    CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);
+    INSERT INTO threads VALUES ('a',NULL,'a',0);`);
+  const early=record('response_item',{type:'function_call_output',output:'initial'},3000);
+  const late=record('response_item',{type:'function_call_output',output:'later'},hour+2000);
+  const at=now+420000;
+  const current=inventory(db,'a',[],at-hour,at,()=>Buffer.from(root+early+late),undefined,true);
+  db.close();
+  assert.equal(current.first.bytes,early.length);
+  assert.equal(current.bytes,late.length);
+  const scheduled=at-4000;
+  current.loopObservation={from:at-hour,to:at,unresolved:0,repeatedAdmissions:0};
+  current.watchers=['123'];
+  current.wake={...wake,heartbeat:at-100,due:scheduled+hour/2,onTimeAt:[scheduled-hour/2+2000,scheduled+1000]};
+  current.first.fixes=1;
+  const {report,state}=render({...fixture,now:at,data:current});
+  assert.match(report,/FIRST 60m 13:43:53–14:43:53 .*wakes=1\/2/);
+  assert.equal(state.firstHour.eligible,false);
+  assert.equal(state.firstHour.now-state.firstHour.from,hour);
+  assert.equal(state.summary.now-state.summary.from,hour);
+  assert.equal(state.firstPass.from,at-hour);
+  assert.equal(state.firstPass.wakes,2);
+  const later=render({...fixture,now:at+1000,data:current,previous:state});
+  assert.deepEqual(later.state.firstHour,state.firstHour);
+  assert.doesNotMatch(later.report,/FIRST 60m/);
+});
+test('heartbeat during collection is current, later pickup gets no earlier credit',()=>{
+  const record={...wake,heartbeat:now+1500,due:now+120000,onTimeAt:[now-5000,now+1000]};
+  const status=wakeStatus(record,['123'],now,start,now+1550);
+  assert.match(status.line,/armed until .* due /);
+  assert.equal(status.credit,0);
+  for (const sample of [now,now+61500]) assert.match(wakeStatus(record,['123'],now,start,sample).line,/NOT ARMED/);
+});
+test('every round shows watcher health, PID, absolute local time heartbeat and age, including stale leases',()=>{
+  const first=render(fixture);
+  assert.match(first.report,/WAKE armed until 15:43 local time due 15:03 .*on-time=2 .*HEALTHY .*PID 123 .*heartbeat 2026-12-13 14:43:52 local time age=0s/);
+  assert.doesNotMatch(first.report,/supervisor PID/);
+  const second=render({...fixture,previous:first.state,data:{...data,wakeSampledAt:now+59950,
+    wake:{...wake,supervisorPid:456,invalidLanes:['617',627,'bad\ntext',{},null]},invalidLanes:['617','624']}});
+  assert.match(second.report,/NOT ARMED .*DOWN \(stale heartbeat\).*until 15:43 local time due 15:03 .*on-time=0 .*PID 123 supervisor PID 456 .*14:43:52 local time age=60s .*invalid lanes 617,624,627/);
+  assert.doesNotMatch(second.report,/bad|text/);
+  assert.equal(second.state.summary.wakes,0);
+  assert.ok(second.report.trim().split('\n').length<=40);
+  for (const change of [{heartbeat:now+1},{heartbeat:Number.MAX_SAFE_INTEGER},{armedUntil:now},{pid:234}]) {
+    const result=wakeStatus({...wake,...change},['123'],now,start);
+    assert.match(result.line,/DOWN .*heartbeat .*age=/);
+    assert.equal(result.credit,0);
+  }
+  assert.match(wakeStatus(undefined,[],now,start).line,/DOWN .*PID \? .*heartbeat \? age=\?/);
+});
+test('report isolates malformed rows from status, readiness and capacity, without using old seed data',()=>{
+  const invalid=[],holds=[],statuses={};
+  const row={tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',next:'Merge',
+    blocker:'None',decision:'',question:'',time:new Date(now-1).toISOString(),mergeReady:true};
+  const board=compileBoard({'617':row},lane=>{
+    if (lane==='617') throw new SyntaxError('unexpected token');
+    if (lane==='624') return {...row,lane,capacityHold:true,tests:null};
+    return {...row,lane};
+  },now,holds,statuses,invalid);
+  assert.deepEqual(invalid.sort(),['617','624']);
+  assert.deepEqual(holds,[]);
+  for (const lane of invalid) {
+    assert.equal(statuses[lane],undefined);
+    const line=board.split('\n').find(line=>line.startsWith('| ['+lane+']'));
+    assert.match(line,/Invalid lane status .*Confirm lane status before dispatch .*No \|$/);
+    assert.doesNotMatch(line,/Passed|Merge|abcd1234/);
+  }
+  assert.equal(statuses['625'].mergeReady,true);
+  assert.throws(()=>compileBoard({},()=>{throw Error('I/O');},now,[],{},[]),/I\/O/);
+});
+test('all stale queues stay closed with separate current refs and old observations',()=>{
+  const counts={open:1,ready:0,debt:2,next:'A'};
+  const gate={at:now-hour,deliveryWaiting:true,app:counts,sidea:counts,sideb:counts};
+  const output=queueLines(planningReport(gate,now),gate,now,{},name=>{
+    if (name==='sidea') return {visible:0};
+    if (name==='sideb') throw Error('missing');
+    return {visible:3,older:7};
+  });
+  assert.match(output,/app: CLOSED \(status refs 3\/5, ready=\?, debt=\?, >48h summaries=7/);
+  assert.match(output,/sidea: CLOSED \(status refs 0\/2/);
+  assert.match(output,/sideb: CLOSED \(status refs \?\/2/);
+  assert.equal(output.match(/BUILD CLOSED; delivery first/g).length,3);
+  assert.match(output,/last .* open\/ready\/debt 1\/0\/2/);
+  assert.equal(gate.at,now-hour);
+  const fresh={...gate,at:now,deliveryWaiting:false,passedWaiting:true,app:{...counts,ready:1}};
+  assert.doesNotMatch(queueLines(planningReport(fresh,now),fresh,now,{}),/OPEN/);
+});
+test('local ref observations deduplicate contained tips and old summaries',()=>{
+  const rows={624:'status',625:'status'},repo=['fixture',['624-foo','625-bar']];
+  const run=(cmd,...args)=>{
+    if (cmd==='for-each-ref') return args[0].includes('--no-merged')?'abc\ndef':'refs/heads/dev\nrefs/heads/624-foo\nrefs/heads/625-bar';
+    if (cmd==='merge-base') return 'def';
+    if (cmd==='diff') return 'old\nnew';
+    if (cmd==='log') return 'old\nold\nmerged';
+    assert.fail();
+  };
+  assert.deepEqual(queueEvidence(repo,rows,now,run),{visible:1,older:1});
+  assert.deepEqual(queueEvidence(repo,rows,now,()=>''),{});
+});
+test('async proof requires a separate lead completion strictly between root final and user',()=>{
+  const gap=[[1,'task_complete'],[6,'user_message']];
+  assert.deepEqual(asyncProof(gap,[[3,'function_call_output']]),[1,3,6]);
+  assert.equal(asyncProof(gap,[[1,'task_complete'],[6,'function_call_output'],[4,'task_started']]),undefined);
+  assert.equal(asyncProof(gap.slice(0,1),[[3,'task_complete']]),undefined);
+  const marker={lane:'633',at:2};
+  assert.equal(asyncProof(gap,[],marker),undefined);
+  assert.equal(asyncProof(gap,[[3,'task_complete','624']],marker),undefined);
+  assert.deepEqual(asyncProof(gap,[[3,'function_call_output','633']],marker),[1,3,6]);
+});
+test('one generated board preserves seed and status fields, decode rejects stale/replayed snapshots',()=>{
+  const status={tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',next:'Merge',
+    blocker:'None',decision:'yes',question:'a | b',time:new Date(now-1).toISOString(),mergeReady:true};
+  const seed={'617':{tree:'1',sha:'aaabbcc',state:'legacy',next:'test',blocker:'hold'}};
+  const board=compileBoard(seed,lane=>lane==='617'?undefined:{...status,lane},now);
+  // A lead can publish after collection starts. Validate against the time of
+  // reading its file, without accepting a timestamp after that read.
+  const updated=lane=>({...status,lane,time:new Date(now+250).toISOString()});
+  assert.throws(()=>compileBoard(seed,updated,now));
+  assert.doesNotThrow(()=>compileBoard(seed,updated,()=>now+251));
+  assert.throws(()=>compileBoard(seed,updated,()=>now+249));
+  assert.match(board,/Inherited · legacy/);
+  assert.match(board,/2\/2 \| Merge .*a &#124; b .*Yes \|/);
+  assert.throws(()=>compileBoard(seed,lane=>({...status,lane:'999'}),now));
+  assert.throws(()=>compileBoard(seed,()=>undefined,now));
+  const snapshot=render({...fixture,board});
+  const pipe=Buffer.from(JSON.stringify(snapshot)).toString('base64');
+  assert.equal(decode(pipe,{},now).updated,snapshot.updated);
+  assert.throws(()=>decode(pipe,snapshot.state,now+1));
+  assert.throws(()=>decode(pipe,{},now+120001));
+  const next=render({...fixture,board,previous:snapshot.state});
+  assert.doesNotMatch(next.report,/legacy|Question\?|PLAN GATE/);
+});
+test('unchanged packet payloads are omitted and long changes preserve merge status',()=>{
+  const info={...fixture,notes:['Packet-SHA256: note '+ 'unique'.repeat(300)],
+    board:board+'| 633 | '+'row'.repeat(500)+' | Yes |\n'};
+  const first=render(info);
+  assert.match(first.report,/633 \| .{1,84}\| Yes \|/);
+  assert.doesNotMatch(JSON.stringify(first.state),/unique/);
+  const next=render({...info,previous:first.state});
+  assert.match(next.report,/1 unchanged pending/);
+  assert.doesNotMatch(next.report,/unique/);
+  assert.equal(render({...fixture,data:{...data,restart:0}}).state.summary.eligible,false);
+});
+test('compact repeated queue keeps all numbers and resources including staffing each round',()=>{
+  const gate={at:now-hour,deliveryWaiting:true,app:{open:10,ready:0,debt:1},
+    sidea:{open:0,ready:0,debt:0},sideb:{open:1,ready:0,debt:99}};
+  const checkpoint='DELIVERY 60m: saved fixes=1, dev merges=0\n'+queueLines(planningReport(gate,now),gate,now,{},k=>({
+    visible:gate[k].open,older:k==='sidea'?undefined:gate[k].debt}));
+  const sample={...fixture,checkpoint,board:board+'| 626 | active |\n| 628 | active |\n',
+    data:{...data,group:'G1 4/4 active | status 15:05:28 local time | active assignments 626,628,632,617'}};
+  const first=render(sample), next=render({...sample,previous:first.state});
+  assert.match(next.report,/PLAN\/BUILD CLOSED stale delivery first ready=\? debt=\?.*last open\/ready\/debt 13:43:53 local time.*app 10\/5 1 10\/0\/1.*sidea 0\/2 \? 0\/0\/0.*sideb 1\/2 99 1\/0\/99/);
+  assert.match(next.report,/RAM 14 GiB/);
+  assert.doesNotMatch(first.report,/No confirmed assignment/);
+  assert.match(next.report,/APP BUSY - .*UNKNOWN refs .*secondPC RUNNING \?/);
+  assert.match(next.report,/G1 4\/4 .*active 626,628,632,617/);
+});
+test('only changed status fields repeat and decisions and questions remain complete',()=>{
+  function make(tests,decision=''){
+    return compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'pending',tests:lane==='628'?tests:'1/2',
+      next:'follow up',blocker:'gates',decision:lane==='628'?decision:'',question:lane==='628'&&decision?'why '.repeat(60)+'now?':'',
+      time:new Date(now-1).toISOString(),mergeReady:false}),now);
+  }
+  const initial=render({...fixture,board:make('1/2')});
+  const changed=render({...fixture,board:make('2/2','decision '.repeat(50)+'approved'),previous:initial.state});
+  assert.match(changed.report,/628 decision=(decision ){50}approved \| question=(why ){60}now\? \| tests=2\/2/);
+  assert.doesNotMatch(changed.report,/follow up|abcd1234/);
+  assert.match(changed.updated,/follow up/);
+  const cleared=render({...fixture,board:make('2/2'),previous:changed.state});
+  assert.match(cleared.report,/628 decision=— \| question=—/);
+  assert.doesNotMatch(JSON.stringify(changed.state),/approved|why|follow up/);
+});
+test('delta uses identical-root lifetime spans including the current report, not a declining rolling sum',()=>{
+  const initial=render({...fixture,data:{...data,readTotal:90000,bytes:85000}});
+  const previous=initial.state;
+  assert.equal(previous.summary.delta,undefined);
+  assert.match(initial.report,/ΔB=\?/);
+  for (const bytes of [88000,3000]) {
+    const snapshot=render({...fixture,previous,now:now+60000,data:{...data,readTotal:93000,bytes}});
+    const s=snapshot.state.summary;
+    assert.equal(s.delta,3000+Buffer.byteLength(snapshot.report)-Buffer.byteLength(initial.report));
+    assert.equal(s.budget,199999-s.bytes);
+    assert.match(snapshot.report,new RegExp('ΔB='+s.delta+' left= *'+s.budget));
+  }
+});
+test('loss of continuity or unavailable counters never show a fabricated read delta',()=>{
+  const previous=render({...fixture,data:{...data,readTotal:20000}}).state;
+  for (const change of [{readTotal:20001},{readTotal:30000,roots:['b']},{readTotal:undefined},{bytes:NaN}]) {
+    const snapshot=render({...fixture,previous,now:now+1000,data:{...data,...change}});
+    assert.equal(snapshot.state.summary.delta,undefined);
+    assert.match(snapshot.report,/ΔB=\?/);
+  }
+  const no=render({...fixture,previous,now:now+1000,data:{}});
+  assert.match(no.report,/ΔB=\? left=\?/);
+  assert.equal(no.state.summary.eligible,false);
+});
+test('strict budget accounts for own output on either side of the threshold',()=>{
+  for (const target of [199998,199999,200000,200001,214965]) {
+    let bytes=target;
+    for (let i=0;i<4;i++) {
+      const sample=render({...fixture,data:{...data,bytes}});
+      bytes=target-Buffer.byteLength(sample.report);
+    }
+    const sample=render({...fixture,data:{...data,bytes}});
+    const summary=sample.state.summary;
+    assert.equal(summary.bytes,target);
+    assert.equal(summary.budget,199999-target);
+    assert.equal(summary.eligible,target<200000);
+    assert.match(sample.report,target<200000?/left=/:/over=/);
+  }
+});
+test('fixed-start numeric meter includes earlier rolloffs but ignores pre-order and future records',()=>{
+  const old=record('response_item',{type:'function_call_output',output:'test'},5);
+  const later=record('response_item',{type:'custom_tool_call_output',output:'test'},hour+10);
+  const meter={total:0};
+  const span=counters(Buffer.from(old+later+record('response_item',{type:'function_call_output'},-1)+
+    record('response_item',{type:'function_call_output'},hour+30)),start+20,now+20,[],meter);
+  assert.equal(span.bytes,later.length);
+  assert.equal(meter.total,old.length+later.length);
+});
+test('one additional seat only after a full healthy hour since G2 and an exact loop observation',()=>{
+  const evaluate=(end,change={},previous)=>render({...fixture,now:end,previous,data:{...data,compactions:2,
+    bytes:146619,restart:56185,wake:{...wake,heartbeat:end-100,armedUntil:end+hour,due:end+1200000,
+      onTimeAt:[end-2399000,end-599000]},
+    loopObservation:{from:end-hour,to:end,unresolved:0,repeatedAdmissions:0},...change}});
+  const end=groupStart+hour;
+  assert.equal(evaluate(end-1).state.summary.nextOK,false);
+  const pass=evaluate(end);
+  assert.equal(pass.state.summary.nextOK,true);
+  assert.match(pass.report,/G2 18:05:05 .*19:05:05 PASS/);
+  assert.equal(pass.updated.match(/Order 18 · Step 2/g).length,1);
+  for (const change of [{unresolved:1},{repeatedAdmissions:1},{from:groupStart-1},{to:end+1},{unresolved:undefined}]) {
+    const observed={from:groupStart,to:end,unresolved:0,repeatedAdmissions:0,...change};
+    assert.equal(evaluate(end,{loopObservation:observed}).state.summary.nextOK,false);
+  }
+  const missing=evaluate(end,{loopObservation:undefined});
+  assert.equal(missing.state.summary.nextOK,false);
+  const verified=evaluate(end+1000,{loopObservation:{from:groupStart,to:end,unresolved:0,repeatedAdmissions:0}},missing.state);
+  assert.equal(verified.state.nextVerified.now,end);
+  assert.equal(verified.state.summary.nextOK,false);
+  assert.equal(evaluate(end,{compactions:3}).state.summary.nextOK,false);
+  assert.equal(evaluate(end,{restart:60000}).state.summary.nextOK,false);
+  assert.equal(evaluate(end,{compactions:0,restart:undefined}).state.summary.nextOK,true);
+});
+test('a later low reset cannot erase an oversized or missing earlier reset',()=>{
+  const reset=record('compacted',{});
+  assert.equal(counters(Buffer.from(root+reset+usage(62001)+reset+usage(15000)),start,now).restart,62001);
+  assert.equal(counters(Buffer.from(root+reset+reset+usage(15000)),start,now).restart,undefined);
+});
+test('G2 reports activity separately from a stale or absent group card',()=>{
+  const team=[{status:'active'},{status:'idle'}];
+  assert.match(secondGroup(team,'18:06 G2 checker',groupStart,groupStart+3000),/625\/627\/631 1\/2 active .*checker/);
+  assert.doesNotMatch(secondGroup(team,'old text',groupStart,groupStart+hour),/old text/);
+  assert.match(secondGroup([],'',undefined,groupStart),/\? active/);
+});

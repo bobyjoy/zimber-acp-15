@@ -1,0 +1,668 @@
+// The shared gate serves waiting jobs directly. Only handbacks, decisions,
+// inbox arrivals and the 30-minute safety timer need a coordinator turn.
+import {execFileSync} from 'node:child_process';
+import {createHash, randomUUID} from 'node:crypto';
+import {homedir} from 'node:os';
+import {openSync,readSync,closeSync,appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmdirSync, writeFileSync} from 'node:fs';
+import {dirname, join, resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
+import {rolloutPath} from './round-report.mjs';
+import {observe} from './round-events.mjs';
+import {armDetached} from './round-supervisor.mjs';
+import {appIds,appProgress,landingOrder} from './phase-progress.mjs';
+import {capacity, requireDev} from './capacity-watch.mjs';
+import {assertActiveHandover, guardedSignal} from './watch-receipt.mjs';
+
+const minute = 60_000, interval = 30 * minute, poll = 1000, limit = 180 * minute;
+const script = fileURLToPath(import.meta.url);
+const stamp = ms => new Date(ms).toISOString();
+const digest = text => createHash('sha256').update(text).digest('hex');
+const localHm = ms => stamp(ms + 3*3600000).slice(11,16);
+const keyPattern = /^ROUND-\d{13}-[a-f0-9]{12}$/;
+const lockId = path => lstatSync(path,{bigint:true}).ino.toString();
+
+export function coordinator(env) {
+  const thread = env.CODEX_THREAD_ID;
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(thread) || thread !== env.CODEX_SESSION_ID)
+    throw Error('Run only in the current root coordinator');
+  return thread;
+}
+
+function verify(root, thread) {
+  requireDev(root, process.cwd());
+  if (thread !== coordinator(process.env)) throw Error('Coordinator changed');
+  process.kill(process.ppid, 0);
+  const git = (...args) => execFileSync('git', args, {cwd:root, windowsHide:true,
+    encoding:'utf8', timeout:5000}).trim();
+  const transfer = '.planning/HANDOVER-TO-CODEX.md';
+  if (git('branch','--show-current') !== 'dev' ||
+      !(Number(git('log','-1','--format=%ct','dev','--',transfer)) >
+        Number(git('log','-1','--format=%ct','dev','--','.planning/HANDBACK-TO-CLAUDE.md'))) ||
+      git('diff','--name-only','dev','--',transfer))
+    throw Error('Require local dev with its committed handover');
+}
+
+// Read only lifecycle headers on this root. Unknown, incomplete, busy, stale or
+// ambiguous input is never evidence that a turn has ended.
+export function idleSince(bytes) {
+  if (bytes.at(-1)!==10) return 0;
+  let end=bytes.length-1;
+  while (end>0) {
+    const start=bytes.lastIndexOf(10,end-1)+1;
+    const prefix=bytes.toString('latin1',start,Math.min(end,start+144));
+    const match=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"(task_complete|turn_aborted|task_started|user_message)"/.exec(prefix);
+    if (match) return ['task_complete','turn_aborted'].includes(match[2]) ? Date.parse(match[1]) || 0 : 0;
+    end=start-1;
+  }
+  return 0;
+}
+
+export async function coordinatorIdle(thread,home=homedir()) {
+  const {DatabaseSync}=await import('node:sqlite');
+  const db=new DatabaseSync(join(home,'.codex/state_5.sqlite'),{readOnly:true});
+  let file;
+  try {
+    const row=db.prepare('SELECT rollout_path FROM threads WHERE id=? AND archived=0 AND agent_path IS NULL').get(thread);
+    if (!row) throw Error('Coordinator unavailable');
+    file=rolloutPath(row.rollout_path,join(home,'.codex/sessions'));
+  } finally {db.close();}
+  let prior, ended=0;
+  return (now,after)=>{
+    try {
+      const stat=lstatSync(file,{bigint:true});
+      if (!stat.isFile() || stat.nlink!==1n) return false;
+      const signature=[stat.ino,stat.size,stat.mtimeNs].join(':');
+      if (prior!==signature) {
+        const size=Number(stat.size);
+        const bytes=Buffer.alloc(Math.min(size,1024*1024));
+        const fd=openSync(file,'r');
+        try {
+          if (readSync(fd,bytes,0,bytes.length,size-bytes.length)!==bytes.length) return false;
+          ended=idleSince(bytes);
+        } finally { closeSync(fd); }
+        prior=signature;
+      }
+      return ended>0 && ended>=after && now-ended>=90_000;
+    } catch { prior=undefined; return false; }
+  };
+}
+
+function slotSummary(slots) {
+  return slots.map(({id,lane,direct})=>{
+    if (!/^SLOT-\d{13}-\d+$/.test(id) || !(appIds.includes(lane)||lane==='main') ||
+        (direct && !/^\d{3,4} to (?:main|\d{3,4})(?:, \d{3,4} to (?:main|\d{3,4}))*$/.test(direct)))
+      throw Error('Invalid slot bundle');
+    return id+' for '+lane+(direct?' ('+direct+')':'');
+  }).join(', ');
+}
+export function wakeMessage(key,{slots,full,safetyOnly}) {
+  return 'ACP round wake '+key+'. First run node scripts/check-collaboration-inbox.js codex. '+
+    'Only for this exact delivered key run node scripts/codex-acp/round-wake.mjs --ack '+key+'. Ignore stale deliveries. '+
+    (safetyOnly?'30-minute safety check. If pickup says QUIET and the inbox is empty, skip the report and dispatch. Re-arm and end immediately. ':'')+
+    (slots.length?'Verify explicit handoffs '+slotSummary(slots)+'. Preserve existing ownership and all gates. ':'')+
+    (full?'For new work read node --no-warnings scripts/codex-acp/round-report.mjs --snapshot | node --no-warnings scripts/codex-acp/round-publish.mjs once. ':
+      'Slot only. No full report. Verify the direct release and dispatch only an authorized waiting lead if eligible. ')+
+    'Follow current owner orders, keep parallel checks running, dispatch within the existing pool. '+
+    'Last action node --no-warnings scripts/codex-acp/round-wake.mjs --arm then end the turn. No new authority.';
+}
+function enqueue(root,thread,key,batch) {
+  const message=wakeMessage(key,batch);
+  try {
+    execFileSync('codex.exe',['queue','--thread',thread,'--message',message],
+      {cwd:root, windowsHide:true, shell:false, timeout:15000, stdio:'ignore'});
+  } catch { throw Error('Queue delivery uncertain. Check manually, never retry.'); }
+}
+
+function read(path,maximum=65536) {
+  const st = lstatSync(path);
+  if (!st.isFile() || st.nlink !== 1 || st.size > maximum ||
+      realpathSync.native(path).toLowerCase() !== resolve(path).toLowerCase()) throw Error('Unsafe wake input');
+  return readFileSync(path,'utf8').replace(/^\uFEFF/,'');
+}
+function timestamp(path) {
+  const value = read(path), at = Date.parse(value);
+  if (!Number.isFinite(at) || stamp(at) !== value || at > Date.now()) throw Error('Invalid receipt time');
+  return at;
+}
+export function publish(path, state, rename=renameSync) {
+  const next = path+'.'+randomUUID()+'.tmp';
+  writeFileSync(next,JSON.stringify(state),{flag:'wx'});
+  // A Windows reader can briefly block replacement. Only retry the local rename.
+  for (let attempt=0;;attempt++) {
+    try { return rename(next,path); }
+    catch (e) {
+      if (attempt===4 || !['EPERM','EACCES','EBUSY'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(attempt+1));
+    }
+  }
+}
+
+function reportedAt(root,thread,now) {
+  try {
+    const {at,roots,summary}=JSON.parse(read(join(root,'.deploy-temp/round-state.json')));
+    if (Number.isSafeInteger(at) && at<=now && at===summary?.now &&
+        Array.isArray(roots) && roots.includes(thread)) return at;
+  } catch { /* No successful publication means no coverage. */ }
+  return 0;
+}
+
+// Only hashed transition identities reach local state. No lane text reaches the CLI.
+export function edges(dir,releases={},invalid) {
+  const keys = [];
+  for (const name of readdirSync(dir).filter(n=>/^\d{3,4}\.json$/.test(n))) {
+    let row;
+    try {
+      row = JSON.parse(read(join(dir,name)));
+    } catch (error) {
+      if (!invalid) throw error;
+    }
+    // Validate the entire record before trusting even a single field. Other
+    // consumers remain strict. Only the watcher can quarantine a broken row.
+    if (!row || !['string','number'].includes(typeof row.lane) ||
+        String(row.lane)+'.json' !== name || typeof row.mergeReady !== 'boolean' ||
+        typeof row.decision !== 'string' || typeof row.question !== 'string' ||
+        (row.state != null && typeof row.state !== 'string') ||
+        (row.mergeReady && typeof row.sha !== 'string')) {
+      if (!invalid) throw Error('Invalid lane status '+name);
+      invalid.push(name.slice(0,-5));
+      continue;
+    }
+    // Only the lane's current state can announce a release. Never infer one
+    // from a planned next step, a changed timestamp, or an intermediate lock.
+    const target=/(?:\breleased|(?:^|[.;|]|\bEND\b|\b\d{3,4})\s*release)\s+to\s+(main|\d{3,4})\b/i.exec(row.state)?.[1];
+    if (target) releases[row.lane]=target.toLowerCase();
+    if (row.mergeReady) keys.push(digest(row.lane+':ready:'+row.sha));
+    for (const field of ['decision','question']) {
+      if (row[field].trim()) keys.push(digest(row.lane+':'+field+':'+row[field].trim()));
+    }
+  }
+  return keys;
+}
+
+// One approved v5 migration only. Pin the exact process, original shell's Codex host,
+// start time and CLI, with at least two minutes of margin before its first due send.
+function endLegacy(deadline) {
+  const command = String.raw`
+    $ErrorActionPreference = 'Stop'
+    function Get-WakeProcess($id) { Get-CimInstance Win32_Process -Filter "ProcessId=$id" }
+    $self = Get-WakeProcess $PID
+    $caller = Get-WakeProcess $self.ParentProcessId
+    $hostId = (Get-WakeProcess $caller.ParentProcessId).ParentProcessId
+    $others = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
+      $_.ProcessId -ne $caller.ProcessId -and $_.CommandLine -match '(round-wake|capacity-watch)\.mjs'
+    })
+    $p = Get-Process -Id 17680
+    $handle = $p.Handle
+    $old = Get-WakeProcess $p.Id
+    if ($others.Count -ne 1 -or $others[0].ProcessId -ne $p.Id -or
+      $old.CreationDate.ToUniversalTime().ToString('o') -cne '2026-12-13T13:38:41.3336920Z' -or
+      $old.ExecutablePath -ne $caller.ExecutablePath -or
+      $old.CommandLine -cne ('"'+$caller.ExecutablePath+'" --no-warnings .deploy-temp/wake-bundle-1633/scripts/codex-acp/round-wake.mjs --arm --replace-22628') -or
+      (Get-WakeProcess $old.ParentProcessId).ParentProcessId -ne $hostId -or
+      (Get-WakeProcess $hostId).Name -ne 'codex.exe' -or
+      [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $env:ACP_IDLE_CUTOFF) { throw 'Legacy identity or idle window changed' }
+    if (@(Get-CimInstance Win32_Process -Filter 'ParentProcessId=17680').Count) { throw 'Legacy watcher busy' }
+    Stop-Process -InputObject $p -ErrorAction Stop
+    if (!$p.WaitForExit(5000) -or (Get-CimInstance Win32_Process -Filter 'ProcessId=17680')) { throw 'Legacy exit unverified' }
+  `;
+  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],
+    {windowsHide:true,timeout:15000,env:{...process.env,ACP_IDLE_CUTOFF:String(deadline)}});
+}
+
+export function verifyTransfer(active,dir,lock) {
+  const cutoff=active.due-2*minute;
+  if (active.pid!==17680 || active.id!=='3377699727777453' || lockId(lock)!==active.id ||
+      !lstatSync(lock).isDirectory() || readdirSync(lock).length ||
+      !Number.isSafeInteger(cutoff) || Date.now()>=cutoff ||
+      active.pending && (!keyPattern.test(active.pending) || !active.queuedAt ||
+        timestamp(join(dir,active.pending+'.claim'))!==active.firedAt))
+    throw Error('Legacy lock or idle state unverified');
+  for (const item of active.awaiting??[]) {
+    if (!keyPattern.test(item.pending) || !item.queuedAt ||
+        timestamp(join(dir,item.pending+'.claim'))!==item.firedAt) throw Error('Invalid outstanding key');
+  }
+  if (!active.activity?.positions || !active.activity.slots || !Array.isArray(active.ready))
+    throw Error('Missing watcher cursors');
+  return cutoff;
+}
+
+function outstanding(state,key) {
+  const prior=(state.awaiting??[]).find(item=>item.pending===key);
+  return state.pending===key ? state : prior;
+}
+
+export function restoreTransfer(latest,activity) {
+  // The slot notification listener retains this object during replacement.
+  const slots=activity.slots;
+  Object.assign(slots,latest.activity.slots);
+  Object.assign(activity,latest.activity,{slots});
+  return {...latest,activity};
+}
+
+// A lock disappearing is a reason to check availability, never a grant.
+// Only an explicit release plus the standing job authorization can admit work.
+// An explicit owner/release-only wait can move aside. A deferred plan by
+// itself says nothing about pending checks, catch-up, UI or other active work.
+function onlyWait(row,status) {
+  if (!row.head?.startsWith(status?.sha) || !status.sha || status.mergeReady) return;
+  const blocker=status.blocker?.trim() || status.state?.trim() || '';
+  const only=/^(?:(?:waiting|blocked|awaiting)\s+(?:on |for )?)?(?:only\s+(owner|release)\b|(owner|release)(?:\s+(?:answer|decision|step|approval))?[- ]only\b)/i.exec(blocker);
+  if (!only || /\b(?:also|plus|and|pending tests|full gates|test slot)\b/i.test(blocker)) return;
+  return (only[1]||only[2]).toLowerCase();
+}
+
+export function selectQueue({rows,landed=[],missing=[]},statuses) {
+  if (missing.length) throw Error('Incomplete queue');
+  const skipped=[];
+  const candidates=[];
+  for (const row of rows) {
+    const id=row.id;
+    if (!appIds.includes(id) || landed.includes(id)) continue;
+    const status=statuses[id];
+    const reason=onlyWait(row,status);
+    if (reason) { skipped.push(id+' '+reason); continue; }
+    const index=landingOrder.indexOf(id);
+    const started=row.plans?.started?.length>0;
+    const ready=status?.mergeReady || started || row.plans?.done>0 || row.plans?.left===0;
+    if (index<0 && !ready) continue; // never open a phase from a slot notice
+    const bug=/\b(?:planner|agent|chat)\b/i.test(status?.state+' '+status?.next) &&
+      /\b(?:bug|regression|defect|fix)\b/i.test(status?.state+' '+status?.next);
+    candidates.push({id,index:index<0 ? landingOrder.length : index,started,bug,
+      left:row.plans?.left??Infinity,since:Date.parse(status?.waitingSince??status?.time)||Infinity});
+  }
+  candidates.sort((a,b)=>a.index-b.index || Number(b.started)-Number(a.started) ||
+    Number(b.bug)-Number(a.bug) || a.left-b.left || a.since-b.since || a.id.localeCompare(b.id));
+  return {lane:candidates[0]?.id,skipped};
+}
+
+export function queueHead(root,event) {
+  const statuses={};
+  for (const id of appIds) {
+    const file=join(root,'.planning/workstreams/dev/lanes',id+'.json');
+    if (!existsSync(file)) continue;
+    const row=JSON.parse(read(file));
+    if (String(row.lane)!==id || !/^[a-f0-9]{7,40}$/i.test(row.sha)) throw Error('Unverified queue');
+    statuses[id]=row;
+  }
+  const inventory=appProgress(root,statuses);
+  const {lane,skipped}=selectQueue(inventory,statuses);
+  event.skipped=skipped;
+  // A fresh explicit release takes precedence over an inferred recipient. If
+  // the target differs, leave the named release intact for the coordinator.
+  for (const row of Object.values(statuses)) {
+    const stamp=Date.parse(row.time);
+    if (!(stamp>=event.at-minute && stamp<=Date.now())) continue;
+    const target=/\brelease(?:d)?\s+to\s+(main|\d{3,4})\b/i.exec(row.state)?.[1]?.toLowerCase();
+    if (target && target!==lane) return 'main';
+  }
+  return lane ?? (skipped.length ? 'main' : undefined);
+}
+
+function activeGroup(group,lane) {
+  const path=join(group,'status.md');
+  if (!existsSync(path) || Date.now()-lstatSync(path).mtimeMs>=30*minute) return '';
+  const status=read(path,512*1024);
+  const open=status.slice(status.lastIndexOf('G1 END')+1);
+  // A queue list or historic worker name does not bind this lane to G1.
+  return open.includes('START') && new RegExp('(?:/root(?:/[\\w-]+)?|assigned|G1-[A-D])\\s+'+lane+'\\b').test(open)
+    ? open : '';
+}
+
+function quiet() {
+  const dir=join(homedir(),'.claude/gate-slots');
+  return !readdirSync(dir).some(name=>/^slot-[1-4]$/.test(name)) &&
+    !readdirSync(join(dir,'queue')).length;
+}
+function advisory(path,text,id) {
+  if (existsSync(path) && read(path,512*1024).includes(id)) return;
+  if (realpathSync.native(dirname(path))!==dirname(path)) throw Error('Indirect handoff');
+  appendFileSync(path,'\n'+text+'\n',{flag:'a'});
+}
+
+export function routeSlot(root,thread,event,{head=queueHead,available=quiet,alert}={}) {
+  const temp=join(root,'.deploy-temp'), group=join(temp,'G1-1455');
+  const {id,at}=event;
+  if (!/^SLOT-\d{13}-\d+$/.test(id)) throw Error('Invalid slot key');
+  let lane=event.posted ? event.lane : undefined;
+  if (!lane) {
+    try { lane=head(root,event); } catch { lane='main'; }
+    if (!lane) return 'queue complete';
+  }
+  if (!appIds.includes(lane)) lane='main';
+  event.lane=lane;
+  if (!event.direct && !event.posted && event.previous===lane) return 'already advised';
+  const message='Slot-only '+id+' for '+lane+'. '+(event.direct?'Verify named release '+event.direct+'. ':'')+
+    'No full report. Verify explicit release, current queue, sole owner, '+
+    'named authorization, saved HEAD and check 0, review, empty slot and disk space before and inside. '+
+    'One heavy job at a time. Monitor actual free RAM and safely stop the active run if it falls below 4 GiB. '+
+    'No authority from this notice. Preserve any direct handoff. No duplicate job. Record RECEIVED '+id+' in status.';
+  const inbox=join(temp,'lane-inbox',lane,'handoff.md');
+  let main=lane==='main';
+  try {
+    const row=JSON.parse(read(join(root,'.planning/workstreams/dev/lanes',lane+'.json')));
+    const status=activeGroup(group,lane);
+    if (status.includes('RECEIVED '+id) || row.state?.includes('RECEIVED '+id)) return 'received';
+    if (!event.direct && !available()) return 'occupied';
+    const target=/\brelease(?:d)?\s+to\s+(main|\d{3,4})\b/i.exec(row.state)?.[1]?.toLowerCase();
+    const fresh=Date.parse(row.time)>=at-minute;
+    const direct=fresh && target && target!==lane;
+    const active=!!status;
+    const waiting=active || (fresh && /\bwaiting for (?:the )?slot\b/i.test(row.state));
+    if (!event.direct && !direct && !event.posted) {
+      const state=row.state??'';
+      if (!waiting && /\b(?:START|running|reserved|retains? (?:the )?slot)\b/i.test(state) &&
+          !/\b(?:END|released?)\b/i.test(state)) return 'reservation retained';
+    }
+    if (direct || event.direct) main=true; // coordinator preserves the named release, no inferred transfer
+    else if (!event.posted) {
+      advisory(inbox,message,id);
+      if (active) advisory(join(group,'handoff.md'),message,id);
+      event.posted=Date.now();
+      event.waiting=waiting;
+    }
+    if (!main && event.waiting && Date.now()-event.posted<15000) return 'waiting';
+  } catch { main=true; }
+  // Queue through the idle-gated dispatcher only. Tests may supply an isolated sink.
+  if (!alert) return 'slot buffered';
+  const claim=join(temp,'receipt-notices',id+'.alert');
+  if (existsSync(claim)) return 'alert already claimed';
+  writeFileSync(claim,stamp(Date.now()),{flag:'wx'});
+  try {
+    alert(root,thread,'ACP SLOT ONLY. First check the collaboration inbox. No full round or snapshot. '+
+      'Verify any direct release and dispatch only the authorized waiting lead if eligible. '+
+      'Do not launch a test from this signal. '+message+
+      (event.skipped?.length?' Report the exact outstanding need from each lane status. Skipped '+event.skipped.join(', ')+'.':''));
+    return 'slot alert queued';
+  } catch { return 'slot alert unconfirmed'; }
+}
+
+function scanInbox(root) {
+  return execFileSync(process.execPath,['--no-warnings','scripts/check-collaboration-inbox.js','codex'],
+    {cwd:root,windowsHide:true,encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe'],
+      env:{...process.env,COLLABORATION_SCANNER_NO_AUDIT:'1',AI_CONTENT_COLLAB_ROOT:root,GIT_OPTIONAL_LOCKS:'0'}});
+}
+
+function pollInbox(root,state,now,inbox) {
+  if (!inbox || now-(state.inboxCheckedAt??0)<(state.inboxFailed?1:9)*minute) return;
+  state.inboxCheckedAt=now;
+  try {
+    const output=inbox(root).trim();
+    const count=output ? Number(/^COLLABORATION INBOX: (\d+) pending Claude packet/.exec(output)?.[1]) : 0;
+    if (!Number.isSafeInteger(count)) throw Error('Unknown inbox response');
+    const bindings=output.match(/^  Expected review binding: Packet-SHA256: .+$/gm)??[];
+    const ids=!count ? [] : bindings.length===count ? bindings.map(digest) : [digest(output)];
+    if (!ids.length) state.inboxAt=0;
+    else if (ids.some(id=>!state.inboxIds?.includes(id))) state.inboxAt=now;
+    state.inboxIds=ids;
+    state.inboxFailed=false;
+  } catch { state.inboxFailed=true; } // Keep existing pending signals; retry quietly in a minute.
+}
+
+export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, supervisorPid, recovery=false, handoff, sleep = delay, log = console.log}) {
+  const [mode, key] = args;
+  const replace = mode === '--arm' && key === '--replace-17680' && args.length === 2;
+  const ack = mode === '--ack' && keyPattern.test(key) && args.length === 2;
+  if (!replace && !ack && !(mode === '--arm' && args.length === 1))
+    throw Error('Usage: round-wake.mjs --arm [--replace-17680] | --ack EXACT_DELIVERED_KEY');
+  const dir = join(root,'.deploy-temp','receipt-notices');
+  const lanes = join(root,'.planning/workstreams/dev/lanes');
+  const lock = join(dir,'capacity-watch.lock'), file = join(dir,'round-wake.json');
+  const get = () => existsSync(file) ? JSON.parse(read(file)) : null;
+  const clear = async () => {
+    const live = await capacity(['--pending'],{root,thread,signal:guardedSignal});
+    if (live !== 'No outstanding capacity signal') throw Error('Unconfirmed legacy pickup '+live);
+  };
+  check(root,thread);
+  await clear();
+  const owner = digest(thread);
+  let active = get(), monitor, transferred=false;
+  const summary = s => 'WAKE armed until '+localHm(s.armedUntil)+' local time, PID '+s.pid+', due '+localHm(s.due)+
+    ', on time '+s.onTime+', pending '+(s.pending ?? 'clear');
+  const renewPath = id => join(dir,'renew-'+id+'.json');
+  if (existsSync(lock) && active) {
+    if (active.owner !== owner || active.id !== lockId(lock) || active.armedUntil <= Date.now() ||
+        active.heartbeat > Date.now() || Date.now()-active.heartbeat > minute) throw Error('Ambiguous watcher');
+    process.kill(active.pid,0);
+    if (replace) {
+      // Subscribe before the swap, but do not publish or send until exclusive acquisition.
+      const cutoff=verifyTransfer(active,dir,lock);
+      const activity=structuredClone(active.activity);
+      monitor=await observe(root,thread,activity);
+      try {
+        // Subscribe first. Check metadata readability without consuming any new edge.
+        monitor.sample();
+        retire(cutoff);
+        await clear();
+        const latest=get();
+        if (latest.owner!==owner || latest.id!==active.id || latest.pid!==active.pid)
+          throw Error('Watcher changed during transfer');
+        verifyTransfer(latest,dir,lock);
+        active=restoreTransfer(latest,activity);
+        renameSync(lock,join(dir,'ended-v5-'+active.id+'.lock'));
+        transferred=true;
+      } catch (error) { monitor.close(); throw error; }
+    }
+  } else if (replace) throw Error('Legacy lock or idle state unverified');
+  if (existsSync(lock) && active && !transferred) {
+    const requestAt = Date.now();
+    if (ack) {
+      const target=outstanding(active,key);
+      if (!target?.queuedAt || timestamp(join(dir,key+'.claim')) !== target.firedAt) throw Error('No matching queued key');
+      writeFileSync(join(dir,key+'.ack'),stamp(Date.now()),{flag:'wx'});
+    } else {
+      publish(renewPath(active.id),{owner,at:requestAt});
+    }
+    // Return only after the running watcher itself has persisted the pickup or renewal.
+    const expiry = Date.now()+15000;
+    while (Date.now() < expiry) {
+      await sleep(200);
+      const current = get();
+      if (active.id !== current?.id || current.owner !== owner) throw Error('Watcher changed');
+      if (ack ? !outstanding(current,key) : current.renewedAt >= requestAt) {
+        const quiet=ack && active.pending===key && active.batch?.safetyOnly && !current.urgent &&
+          !current.pending && !current.slotQueue?.length && !current.slotBacklog?.length;
+        return (ack ? 'Pickup acknowledged '+key+'. ' : '')+(quiet?'QUIET. ':'')+summary(current);
+      }
+    }
+    throw Error('Watcher response unconfirmed. Reconcile manually.');
+  }
+  if (ack || (active?.pending && (!active.queuedAt || active.owner!==owner)))
+    throw Error('No matching live pickup. Reconcile manually.');
+  if (recovery && (active?.owner!==owner || !(active.armedUntil>Date.now()))) throw Error('Recovery lease expired');
+  mkdirSync(lock);
+  const start = Date.now(), id = lockId(lock);
+  const verifyLock = () => { if (lockId(lock) !== id) throw Error('Watch lock changed'); };
+  const state = {due:start+interval,onTime:0,onTimeAt:[],pending:null,ready:[],activity:{},awaiting:[],
+    ...(active?.owner===owner ? active : {}),pid:process.pid,id,owner,armedUntil:start+limit,heartbeat:start,renewedAt:start};
+  state.supervisorPid=supervisorPid;
+  if (recovery) {
+    // A restart is not an owner renewal or a new turn. Keep the idle cursor.
+    state.renewedAt=active.renewedAt;
+    state.armedUntil=active.armedUntil;
+    state.restarts=(active.restarts??0)+1;
+    state.restartedAt=start;
+  }
+  // Keep actual deliveries and their ACKs across recovery, but retire old
+  // unsent slot advisories. Only explicitly supplied legacy adapters use them.
+  if (!handoff) { state.slotBacklog=[]; state.slotQueue=[]; }
+  state.slotBacklog??=[];
+  let last = start, previousLog;
+  try {
+    await clear();
+    idle??=await coordinatorIdle(thread);
+    monitor??=await observe?.(root,thread,state.activity);
+    for (;;) {
+      const now = Date.now();
+      if (now < last || now-last > minute+poll) throw Error('Stale round timer');
+      last = now;
+      if (now >= state.armedUntil) return 'Three-hour limit reached. Reconcile before re-arming.';
+      verifyLock();
+      assertActiveHandover(root,start);
+      const renewal = renewPath(id);
+      if (existsSync(renewal)) {
+        let request;
+        try { request=JSON.parse(read(renewal)); } catch { /* An unreadable renewal can never extend a lease. */ }
+        if (request?.owner===owner && Number.isSafeInteger(request.at) && request.at<=Date.now() && request.at > state.renewedAt) {
+          state.renewedAt = request.at;
+          state.armedUntil = request.at + limit;
+        }
+      }
+      const named={};
+      const invalid=[];
+      const ready = edges(lanes,named,invalid);
+      state.invalidLanes=invalid;
+      // Remember an already handled release across a transient parse error.
+      // A broken record must neither create nor replay a direct handoff.
+      for (const id of invalid) if (state.named?.[id]) named[id]=state.named[id];
+      const direct=Object.entries(named).filter(([lane,to])=>state.named && state.named[lane]!==to)
+        .map(([lane,to])=>lane+' to '+to).join(', ');
+      state.named=named;
+      const releases=state.activity.releases??0, finishes=state.activity.finishes??0;
+      const changed=monitor?.sample();
+      const freed=(state.activity.releases??0)>releases;
+      if (handoff && (freed || direct)) {
+        state.slotQueue??=[];
+        state.slotQueue.push({id:'SLOT-'+now+'-'+(state.activity.releases??0),at:now,direct});
+        publish(file,state);
+      }
+      if (handoff && state.slotQueue?.length) {
+        const event=state.slotQueue[0];
+        event.previous=state.slotAdvisory??(state.lastSlot?.outcome!=='occupied'?state.lastSlot?.lane:undefined);
+        check(root,thread);
+        verifyLock();
+        const outcome=handoff(root,thread,event);
+        if (outcome==='slot buffered' && !state.slotBacklog.some(item=>item.id===event.id)) {
+          state.slotBacklog.push({id:event.id,lane:event.lane,direct:event.direct});
+        }
+        if (outcome!=='waiting') {
+          state.lastSlot={...state.slotQueue.shift(),outcome};
+          if (outcome!=='occupied') state.slotAdvisory=event.lane;
+        }
+      }
+      if ((changed && (!freed || (state.activity.finishes??0)>finishes)) || ready.some(edge=>!state.ready.includes(edge))) state.urgentAt=now;
+      const covered=reportedAt(root,thread,now);
+      const workerUrgent=state.urgentAt ? state.urgentAt>covered : !state.inboxAt && !!state.urgent;
+      pollInbox(root,state,now,inbox);
+      if (state.inboxAt<=covered) state.inboxAt=0;
+      state.urgent=workerUrgent || !!state.inboxAt;
+      if (!state.urgent) state.urgentAt=0;
+      state.ready = ready;
+      state.awaiting = state.awaiting.filter(item=>{
+        const file=join(dir,item.pending+'.ack');
+        if (!existsSync(file)) return true;
+        const picked=timestamp(file);
+        if (picked<item.queuedAt) throw Error('Invalid earlier pickup');
+        state.pickedAt=Math.max(state.pickedAt??0,picked);
+        return false;
+      });
+      if (state.pending) {
+        const path = join(dir,state.pending);
+        if (timestamp(path+'.claim') !== state.firedAt) throw Error('Claim changed');
+        if (existsSync(path+'.ack')) {
+          const picked = timestamp(path+'.ack');
+          if (picked < state.queuedAt) throw Error('Invalid pickup');
+          state.pickedAt=Math.max(state.pickedAt??0,picked);
+          if (picked > (state.scheduled || state.firedAt) + minute) {
+            state.onTime = 0;
+            state.onTimeAt = [];
+          } else if (state.scheduled) {
+            state.onTime++;
+            state.onTimeAt = [...state.onTimeAt,picked].slice(-2);
+          }
+          state.lastAck = state.pending;
+          state.pending = null;
+        }
+        if (state.pending && state.scheduled && now-state.scheduled>minute) {
+          state.onTime = 0;
+          state.onTimeAt = [];
+        }
+      }
+      // Only a completed owner-visible report can cover a pending full round.
+      // Slot handoffs continue independently. All chat alerts share one key and one idle check.
+      const window=5*minute;
+      const lastRound=Math.max(covered,state.lastFull??Math.max(state.firedAt??0,state.queuedAt??0));
+      if (covered>=state.due) {
+        state.due+=interval*(1+Math.floor((covered-state.due)/interval));
+        state.onTime=0;
+        state.onTimeAt=[];
+      }
+      const timed=now>=state.due;
+      const full=timed || state.urgent;
+      const allowed=!full || (now-lastRound>=window && (timed || state.due-now>=window));
+      const after=Math.max(state.renewedAt,state.pickedAt??0,state.queuedAt??0);
+      if (!state.pending && !state.awaiting.length && !state.slotQueue?.length &&
+          (full || state.slotBacklog.length) && allowed && idle(now,after)) {
+        check(root,thread);
+        await clear();
+        verifyLock();
+        const firedAt=Date.now();
+        if (firedAt>=state.armedUntil) throw Error('Watch expired');
+        if (idle(firedAt,after)) { // user activity during verification wins
+          const next='ROUND-'+firedAt+'-'+randomUUID().slice(-12);
+          const batch={full,slots:state.slotBacklog,safetyOnly:timed && !state.urgent && !state.slotBacklog.length};
+          const scheduled=timed ? state.due : null;
+          if (timed) {
+            if (firedAt-state.due>minute) {state.onTime=0;state.onTimeAt=[];}
+            state.due+=interval*(1+Math.floor((firedAt-state.due)/interval));
+          }
+          writeFileSync(join(dir,next+'.claim'),stamp(firedAt),{flag:'wx'});
+          Object.assign(state,{urgent:false,urgentAt:0,inboxAt:0,pending:next,scheduled,firedAt,queuedAt:null,
+            lastFull:full?firedAt:lastRound,slotBacklog:[],batch});
+          publish(file,state);
+          send(root,thread,next,batch);
+          state.queuedAt=Date.now();
+          if (full) state.lastFull=state.queuedAt;
+        }
+      }
+      state.heartbeat = Date.now();
+      publish(file,state);
+      if (now === start || previousLog !== state.pending) log(summary(state));
+      previousLog = state.pending;
+      await sleep(Math.max(1,Math.min(poll,state.armedUntil-Date.now())));
+    }
+  } finally { monitor?.close(); verifyLock(); rmdirSync(lock); }
+}
+
+export function launchRoot(path) {
+  const root=process.env.ACP_MAIN_REPO||'<REPO>'; // private path replaced: set ACP_MAIN_REPO
+  const installed=join(root,'scripts/codex-acp/round-wake.mjs');
+  const staged=join(root,'.deploy-temp/wake-bundle-1633/scripts/codex-acp/round-wake.mjs');
+  if (![installed,staged].includes(path) || realpathSync.native(path)!==path)
+    throw Error('Run only the verified watcher from local dev');
+  if (path===staged) {
+    for (const name of ['round-events','round-report','capacity-watch','watch-receipt','delivery-alarm']) {
+      const current=join(dirname(installed),name+'.mjs');
+      const copy=join(dirname(staged),name+'.mjs');
+      if (digest(read(current))!==digest(read(copy))) throw Error('Stale watcher dependency '+name);
+    }
+  }
+  return root;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === script) {
+  try {
+    const root = launchRoot(script);
+    const args=process.argv.slice(2),thread=coordinator(process.env);
+    const supervised=process.env.ACP_WAKE_PARENT===String(process.ppid);
+    const dir=join(root,'.deploy-temp','receipt-notices');
+    let start=!supervised && args.length===1 && args[0]==='--arm';
+    if (start && existsSync(join(dir,'capacity-watch.lock'))) {
+      const current=JSON.parse(read(join(dir,'round-wake.json')));
+      if (!Number.isSafeInteger(current.pid) || current.pid<=0) throw Error('Invalid watcher PID');
+      try { process.kill(current.pid,0); start=false; }
+      catch (error) { if (error.code!=='ESRCH') throw error; }
+    }
+    if (start) {
+      verify(root,thread);
+      const row=await armDetached(root,thread);
+      console.log('WAKE armed until '+localHm(row.armedUntil)+' local time, PID '+row.pid+', supervisor '+row.supervisorPid+', heartbeat confirmed');
+    } else {
+      console.log(await watchRounds(args, {
+        root,thread,check:verify,send:enqueue,retire:endLegacy,observe,inbox:scanInbox,
+        supervisorPid:supervised?process.ppid:undefined,recovery:supervised && process.env.ACP_WAKE_RECOVERY==='1'
+      }));
+    }
+  } catch (e) { console.error(e.message); process.exitCode = 1; }
+}

@@ -1,0 +1,66 @@
+# ACP for Codex
+
+## 2026-12-13 — standing order 14
+
+In-scope corrections stay on the card. Only failed acceptance with a changed
+approach needs a correction plan. Save the fix and expected values together.
+Track code, records and local landings separately. Refill the second PC explicitly.
+
+## 2026-12-13 — standing order 13 (Codex only)
+
+Use the [planning gate](SESSION-COORDINATION.md#planning-gate-order-13) before dispatch
+and at each 30-minute checkpoint. Save fixes and integrate first. Separate admission
+for one new phase of planning versus starting a checked phase. No change to release rights.
+
+## 2026-12-13 — standing orders 9–12 (Codex only)
+
+Receipt and capacity messages defer to the owner's standing orders on every turn.
+Coordinator owns Claude packets and real-app tester sign-in, integrates independent green
+lanes locally and raises merge blockers in chat. Leads continue through advisory notes
+and save reproduced fixes on their own branches after full tests and one passing check.
+Exercise the changed UI as a signed-in tester. Batch output checks only for core-generation changes,
+watch and review the result, and report exact dashboard job names. Release regression: all modes.
+
+## 1.11.2-acp.14-codex — 2026-12-12 (M-314, M-320, M-323)
+
+23:16 local time: [eight standing orders](handover-2026-12-12/OWNER-RULES.md) govern every lead and worker.
+Evidence per active 30 minutes, review ceiling and delta scope, delegated KB and metadata, local
+integration after green tests and real-app UI, scoped tester sign-in and capped tests. No shared tool change.
+
+Coordination correction: [refill before reporting](SESSION-COORDINATION.md#pick-claim-refill),
+lane-sized assignments, guarded 20-minute local capacity checks and [per-run admission](SESSION-COORDINATION.md#heavy-run-admission).
+No change to the shared Claude edition, release authority, project holds or test ceiling.
+
+**Local only — Rule: 20:44 local time.** Integrate approved lanes into local `dev` in `<REPO>` only. No routine push, GitHub merge or sync. Only the coordinator may push the fully assembled and tested release to GitHub `dev` after the owner reviews it and explicitly confirms that push. That approval does not authorize `master`, a deployment or production changes. This supersedes older release and handover defaults.
+
+Read [stall and loop rules](SESSION-COORDINATION.md#stall-and-loop-rules) and [lessons](LESSONS.md)
+before dispatch. One independent check and one narrow re-check; empirical tests for disputed facts.
+A blocked dependency holds only its dependent work. New: [lead preflight](SESSION-COORDINATION.md#starting-a-lead),
+[one-shot completion signals](SESSION-COORDINATION.md#completion-signals), memory limits, owner chat questions
+and section 8.4 decisions. Verify with `node scripts/codex-acp/status.mjs --self-test` and
+`node --test scripts/codex-acp/watch-receipt.test.mjs`. No global installation or change to Claude.
+
+## 1.11.1-acp.14-codex — 2026-12-12 (M-321)
+
+This edition travels with the repository. No installer is needed. It does not update Claude's
+framework or grant control of another checkout. Read [the guide](ACP-FOR-CODEX.md).
+
+- Check this checkout with `node scripts/codex-acp/status.mjs`. It reads files, never runs the
+  tracker, never installs anything, and reports the Claude marker separately. Older worktrees
+  adopt this edition only when the reviewed changes reach them and their own status passes.
+- N8: `node scripts/codex-acp/lint-plan.mjs --probe PLAN` from the lane root. Per-set eval
+  commands and absolute waiver ceilings apply from effective plan date 2026-12-13.
+- N9 held: the tracker passed isolated checks but mishandles unknown options and missing inputs.
+  No Codex tracker ships here. Keep the existing shared coordinator procedure. No ref was selected.
+- Use [session coordination](SESSION-COORDINATION.md) and [the worker brief](WORKER-BRIEF-2026-12-12.md).
+  On a completed handback, check evidence and dependencies, then pick the next eligible task.
+  Prepare a same-lane follow-up and a disjoint alternative. An open window is not proof of work.
+  Keep one writer per lane, one merge owner, four shared heavy slots and main PC-only heavy checks.
+  Prefer one bounded second-PC assignment when resources and preflight allow. Keep real-app,
+  fixture, merged and enabled status distinct. Claude's scheduling examples are advice, not new permissions.
+- M-302: `node scripts/codex-acp/secondpc-status.mjs 626` checks the existing main PC link and lane.
+  Only the reviewed status action runs in a child with RemoteSigned. No default policy change.
+  Use `--self-test` alone for offline checks. The legacy PID is not proof of Codex work.
+- Not included: automatic close, new shared gate queue, sibling discovery changes, Claude workflow
+  changes or installation elsewhere. Keep the existing queue and manual close. Shared
+  `scripts/framework/acp.mjs` reports its own version, not this one. No activation or deployment.

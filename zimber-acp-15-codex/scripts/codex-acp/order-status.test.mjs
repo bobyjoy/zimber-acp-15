@@ -1,0 +1,76 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,mkdirSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname,resolve} from 'node:path';
+import {orderGaps,orderStatus} from './order-status.mjs';
+import {currentBoard,render,boardRows} from './round-report.mjs';
+import {decode} from './round-publish.mjs';
+
+const now=Date.parse('2026-12-13T16:30:00Z'),hour=3600000;
+const docs='.planning/codex/',dev='.planning/workstreams/dev/';
+const log=dev+'OWNER-QUESTIONS.md',card=docs+'WORKER-CARD.md',handback=docs+'THURSDAY-HANDBACK.md';
+const id='2026-12-13-1633',order='<!-- acp-order:'+id+' -->',cover='<!-- acp-covers:'+id+' -->';
+function fixture(t) {
+  const root=mkdtempSync(join(tmpdir(),'acp-order20-'));
+  t.after(()=>{if(dirname(root)===resolve(tmpdir())) rmSync(root,{recursive:true,force:true});});
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid',...args],{cwd:root,windowsHide:true,encoding:'utf8',
+      env:{...process.env,GIT_AUTHOR_DATE:new Date(now-hour).toISOString(),GIT_COMMITTER_DATE:new Date(now-hour).toISOString()}});
+  const write=(file,body)=>{const path=join(root,file);mkdirSync(dirname(path),{recursive:true});writeFileSync(path,body);};
+  const commit=(...files)=>{git('add','--',...files);git('commit','-qm','fixture','--',...files);};
+  git('init','-q','-b','dev');
+  write(log,order);write(card,'# Worker card\nUse sealed tests.\n');write(handback,cover+'\nConsolidated notes.\n');
+  commit(log,card,handback);
+  return {root,git,write,commit};
+}
+test('dev time uses local time, changelog alone never covers a rule and consolidation expires at 24h',t=>{
+  const {root,write,commit}=fixture(t);
+  assert.equal(orderStatus(root,now),'ACP dev 2026-12-13 18:30 local time | dirty 0 | uncovered '+id+' | consolidate by 2026-12-14 18:30');
+  write('unrelated.txt','changed');commit('unrelated.txt');
+  assert.match(orderStatus(root,now+22*hour),/consolidate by 2026-12-14 18:30/);
+  assert.match(orderStatus(root,now+23*hour),/uncovered 2026-12-13-1633 .*consolidate DUE/);
+  write(card,'# Title\n'+cover+'\n');
+  assert.match(orderStatus(root,now),/uncovered 2026-12-13-1633/);
+  write(card,'Use one independent check per rule.\n'+cover);
+  assert.match(orderStatus(root,now),/dirty 1 WORKER-CARD .*uncovered none/);
+  unlinkSync(join(root,card));
+  assert.match(orderStatus(root,now),/uncovered 2026-12-13-1633/);
+});
+test('dirty counts include staged, unstaged, untracked and deleted rules, deduplicate mixed edits and omit generated state',t=>{
+  const {root,git,write}=fixture(t);
+  write('AGENTS.md','staged');git('add','--','AGENTS.md');write('AGENTS.md','mixed');
+  write(card,'unstaged');write(docs+'leads/628.md','new charter');unlinkSync(join(root,handback));
+  write(dev+'DISPATCH-BOARD-NOW.md','generated');write(dev+'lanes/633.json','{}');
+  const result=orderStatus(root,now);
+  assert.match(result,/dirty 4 /);
+  for (const name of ['AGENTS','WORKER-CARD','leads/628','THURSDAY-HANDBACK']) assert.ok(result.includes(name));
+  assert.doesNotMatch(result,/DISPATCH|lanes\/633/);
+});
+test('multiple IDs, newer unmarked owner decisions and ordinary recommendations stay distinct',()=>{
+  const text='## Open\n2026-12-13 19:05 local time | Owner decision pending\n## Answered\n'+
+    '<!-- acp-order:2026-12-13-1352, '+id+' 2026-12-13-1725 -->\n'+
+    '### 2026-12-13-TITLE · 18:22 local time owner decision\nYes\n'+
+    '### 2026-12-13-NEXT · 18:23 local time\nAsked in chat, awaiting owner.\n'+
+    '2026-12-13 18:24 local time | Order 21 | Owner’s direct instruction';
+  assert.deepEqual(orderGaps(text,['# Rules\n<!-- acp-covers:2026-12-13-1352 2026-12-13-1725, '+id+' -->\nFollow this instruction.']),
+    ['2026-12-13-1822*','2026-12-13-1824*']);
+});
+test('fresh runtime has 11 closed lanes and mandatory ACP line survives repeat, overflow and publisher decode',t=>{
+  const {root,write}=fixture(t);
+  write(dev+'lanes.bootstrap.json','{}');
+  const board=currentBoard(join(root,dev),now);
+  assert.equal(Object.keys(boardRows(board)).length,11);
+  assert.doesNotMatch(board,/\| Yes \|/);
+  const acp=orderStatus(root,now);
+  const sample={now,board,data:{acp},notes:[],questions:'## Open\nNone.\n',checkpoint:'DELIVERY 60m',resources:'RAM ?'};
+  const first=render(sample);
+  const pipe=Buffer.from(JSON.stringify(first)).toString('base64');
+  assert.ok(decode(pipe,{},now).report.includes(acp));
+  const many=board+Array.from({length:120},(_,i)=>'| '+(i+700)+' | status |').join('\n');
+  const next=render({...sample,now:now+1,previous:first.state,board:many});
+  assert.equal(next.report.split('\n').filter(line=>line===acp).length,1);
+  assert.ok(next.report.trim().split('\n').length<=40);
+  assert.match(next.report,/819 \| status/);
+});

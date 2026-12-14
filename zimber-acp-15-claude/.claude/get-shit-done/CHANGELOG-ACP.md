@@ -1,0 +1,629 @@
+# GSD-ACP changelog
+
+GSD-ACP is GSD 1.11.1 (get-shit-done-cc, installed in a31af2b4e and untouched until phase 189) as
+tailored for this project; `VERSION` carries the marker. Every change against 1.11.1, by file.
+Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
+`git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
+
+## 1.11.1-acp.13 (2026-12-11)
+
+The gaps found in evals, guards and harnesses on 2026-12-10 and 11 (`.planning/todos/pending/2026-12-11-acp13-evals-guards-harness.md`).
+(decision details omitted). The same day: "and next
+upcoming version of acp please adapt to codex - once we hit weekly limit on cladue code we will continue with codex our
+development so that everything has to be prepared to be handover to codex - but not now we still has 60% of weekly limits". And:
+"but we need track our development across the plans which are done which are left and etc so all are planned work has to be later
+avaialble to be readable for codex to elt him know where to start and what left to dev and how". Built on dev, main checkout, in
+parts: the tools (`scripts/framework/`), the texts, and the guards (`.planning/FAILURES.md` and `.planning/SYSTEM-MAP.md` filled,
+project files). acp.12 stays reachable as the local tag `gsd-acp-1.11.1-acp.12`. Every bullet ends with its action for another
+session.
+
+KEEP-WARM TRIAL VERDICT: KEPT. Model-priced USD per delivered plan, 3 Sonnet executors each side: 6.06 before against 4.42 with
+the helper (weighted; means 7.42 against 4.58); cold-cache USD per plan 1.19 against 0.03 (8 cold calls in 642 against 1 in 796).
+A small sample with uneven plan sizes: no sign of harm, a clear sign of saving. Detail: `.planning/research/acp-audit-2026-12/KEEPWARM-TRIAL.md`.
+action: none; wait-run.mjs stays the standard wait (default --max 170)
+
+### Added
+
+- `references/quality-rules.md` Q7 "An AI change runs its eval" (9164 to 12108 B with the C6 row and the Eval set word): a change
+  to an AI-facing text, a model or an AI step names its eval set, runs it before and after (scripted first, then a small live
+  sample; the finals on the production model path), records both scores in the SUMMARY; a worse score blocks the merge unless
+  the owner accepts it in writing; a surface with no set gets a small one first. C6, the lint's evals rule, from 2026-12-11.
+  action: re-pull only; read by planners and checkers
+- `templates/eval-set.md` (new, 3908 B): how to define an eval set for any app (cases with stable ids, a grader per case: exact,
+  rule or an AI judge with a written rubric; scripted and live modes; the baseline; the result shape eval-compare reads; cost
+  and time). `templates/evals-registry.md` (new, 2063 B): the shapes of `.planning/EVALS.md` and `.planning/ai-surfaces.json`.
+  action: re-pull only
+- `scripts/framework/eval-compare.mjs` (new, the tools half): `--before FILE --after FILE [--max-drop N]` over `{"score"}` or
+  `{"cases":[...]}`; exit 1 on a drop past N or a case from pass to fail. action: re-pull only
+- `scripts/framework/gate-slot.sh` (new, the tools half): the versioned source of the machine's heavy-run queue, first come,
+  first served (tickets), holders judged alive by their Windows pid; the same usage; deployed on this machine by dev only.
+  Deploy procedure (review B1): never write the deployed copy in place (bash re-reads a running script from its offset, so
+  running copies break); write `gate-slot.sh.new` beside it, then `mv -f gate-slot.sh.new gate-slot.sh` (a new file object;
+  running copies finish on their old text), only when no gate-slot.sh process runs; the body is wrapped in `main() { ... }`
+  and ends with `main "$@"; exit $?`, so bash parses the whole file before it runs. action: re-pull only; never copy it to
+  the deployed path from a feature branch
+- `scripts/framework/handover.mjs` (new, the tools half): writes `.planning/HANDOVER-TO-CODEX.md` (`--to codex`) or
+  `.planning/HANDBACK-TO-CLAUDE.md` (`--to claude`): worktrees, in-flight plans and their cards' next steps, the master list's
+  open rows, owner-only items. `scripts/framework/plan-tracker.mjs` (new, the tools half): `.planning/PLAN-TRACKER.md`, every
+  plan's status across sessions. action: re-pull only; run neither until the coordinator says so
+- `.planning/EVALS.md` and `.planning/ai-surfaces.json` (dev's project files, not SHARED; SHARED-APPEND): the five existing
+  eval sets (five named sets) and one prompt set
+  to be built (phase 630); 33 AI-facing globs with a note each. action: none; they come by a merge of dev
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` (the tools half): the rule evals (C6). `wait-run.mjs`: default `--max` 170 (60 to 175;
+  the harness moves a Bash call over about 180 s to the background). `usage.mjs`: `--context` and the totals also read a
+  harness task-output file (`<id>.output`). `acp.mjs`: the install checks run the new tools' self-tests. action: re-pull only
+- `agents/gsd-planner.md` 36867 to 37489 B: Quality rules names Q7 and C1-C6; the skeleton's `evals:` line and `## Evals`; the
+  `evals` field row; the revision row. `agents/gsd-plan-checker.md` 21092 to 21131 B: Dimension 10 judges Q1-Q7 (Q7 blocks from
+  2026-12-11). `agents/gsd-executor.md` 21912 to 22370 B: run the sets before and after, eval-compare exit 1 is a STOP, never
+  edit a case, grader, baseline or N, scores in the SUMMARY. `agents/gsd-verifier.md` 16395 to 16766 B: re-run eval-compare on
+  the recorded files; a missing score or an unaccepted drop is a gap. action: re-pull only
+- `templates/phase-prompt.md` 21660 to 22528 B (the `evals:` line and row, the `## Evals` section); `templates/summary.md` 5681
+  to 5825 B (the Evals line). action: re-pull only
+- `references/read-contract.md` 15950 to 16083 B: the planner reads `.planning/ai-surfaces.json` and `.planning/EVALS.md`, the
+  checker `.planning/EVALS.md`, for an AI-facing change. action: re-pull only
+- `references/standard-brief.md` 3382 to 4013 B: rule 1 heavy runs take a gate-slot (first come, first served, safe across
+  sessions); rule 3 wait-run blocks up to 170 s (the 240 s text removed); rule 12 the size from a task-output file.
+  `workflows/execute-phase.md` 26139 to 26207 B: the same for the fresh-helper size. action: re-pull only
+- `.planning/BRIEF-RULES.md` 3203 to 3823 B: the gate-slot and wait-run lines. `.planning/codex/ACP-FOR-CODEX.md` 20779 to
+  27575 B: Q7 and eval-compare in the review and execute procedures (Codex may run a scripted eval, never a live one without
+  the owner), the gate-slot queue, section 8 Codex as the developer (each role in one session; the check a separate pass;
+  the bridge is not available to Codex) and 8.1 the handover and handback. `AGENTS.md` 4851 to 5248 B: the version and the
+  handover line in Start here. action: none; they come by a merge of dev
+- `.planning/FRAMEWORK.md`: the version line; the Layout rows (the new tools, the acp.13 project files); EVALS.md and
+  ai-surfaces.json SHARED-APPEND; the planner and checker rows; For acp.13. action: re-pull only
+- `VERSION` 1.11.1-acp.12 to 1.11.1-acp.13. action: re-pull only
+
+### Grandfathering
+
+Plans created before 2026-12-11 run as written: the lint's evals rule skips them and the checker's Q7 only warns; a valid
+`created:` date decides alone (review N1), so a plan drafted under acp.12 with an earlier `created:` stays grandfathered. A session
+without `.planning/ai-surfaces.json` (not merged with dev yet) has no evals rule until it merges dev. Nothing in the OWNED files
+changes. No handover happens until the Claude Code weekly limit is reached.
+
+### Review fixes
+
+An independent review (`.planning/research/acp-audit-2026-12/ACP13-REVIEW.md`: BLOCK, 4 blockers, 10 should-fix, 13 nits)
+and its fixes, the same day; VERSION unchanged. Two halves on dev: the tools (`scripts/framework/`, the deployed gate-slot.sh)
+and the texts. Every bullet ends with its action for another session.
+
+- The owner's off switch and trial (N8; (decision details omitted)):
+  lint rules by name in `.planning/config.json` key `"acp_off"` (for example `["evals"]`): the lint skips each and prints
+  `rule NAME switched off`, an unknown name warns, and plan-phase passes the line to the checker, which does not judge that
+  rule; `GATE_SLOTS_OFF=1` runs a heavy run with no slot. The trial: the next 6 delivered plans under acp.13 against the
+  last 6 under acp.12 (USD per plan from `usage.mjs` and the ledger, blockers the plan check caught, failed criteria and
+  strikes in FAILURES.md, rework commits, hours from plan to merge, Q7 catches); the coordinator writes the verdict per
+  feature in `.planning/research/acp-audit-2026-12/ACP13-TRIAL.md`, in plain words for the owner; a feature that adds cost
+  with no catch is switched off (`.planning/FRAMEWORK.md`, Switching a feature off). action: none; acp_off is set on dev
+  and comes by a merge
+- B1 `gate-slot.sh` (the tools half): the body in `main() { ... }`, last line `main "$@"; exit $?`; the deploy procedure in
+  its Added bullet above and in FRAMEWORK.md What not to do. S1: the 4-hour rule only for an owner file without `winpid=`;
+  the slot is removed at exit only while its owner file holds our winpid. S2: a holder or ticket is alive only when
+  tasklist shows a bash.exe for its pid; each waiter touches its ticket every poll, tickets untouched for 3 polls are
+  dropped, a missing own ticket is re-created, an unwritable queue exits 3 with a message. N10: the slot count quoted.
+  S3: `gate-slot.test.sh` wraps each foreground call in `timeout 30`; `acp.mjs` kills a check over 5 minutes (N6: the
+  nodeRun docblock moved). action: re-pull only; the deployed copy is dev's, by the procedure
+- (corrected in the second review: a missing passed case exits 2, not 1; both are a STOP)
+- B2 `eval-compare.mjs` (the tools half): a before case missing after is LOST when it passed (exit 1), else exit 2 "case
+  sets differ" unless `--allow-missing ID,...`; with cases in both files the overall is the mean over the shared ids; pass
+  true to missing is LOST; a top-level score and the cases are both compared. action: re-pull only
+- S5, S6, N1 `lint-plan.mjs` (the tools half): only a folder entry (ending in / or with no extension) names a set the plan
+  builds; a "to be built" set FAILs unless the plan lists its folder; `## Evals` must not be empty and holds, for a set whose
+  compare-ready cell is yes, an eval-compare line with `--before`, `--after` and `--max-drop`, else at least one command in
+  backticks; invalid JSON in ai-surfaces.json is a FAIL naming the file; a valid `created:` date decides alone. N2
+  `usage.mjs`: a file with no assistant record exits 1, "not an agent transcript". action: re-pull only
+- B3 two coordinators: a handover counts only when `.planning/HANDOVER-TO-CODEX.md` has its `Effective:` and `Owner's word:`
+  lines filled with the owner's word quoted (handover.mjs writes placeholders in parentheses there, in the handback too) and
+  it is committed on dev after `.planning/HANDBACK-TO-CLAUDE.md` (`git log -1 --format=%ct dev -- FILE` for both); Codex
+  never writes or fills one without the owner's word (S9). The project CLAUDE.md (5835 to 6335 B) gets the line "Codex
+  handover: before resuming ANY work (a wake turn after a usage limit included), check dev ... resume nothing, tell the
+  owner, wait for the handback";
+  `AGENTS.md` (5248 to 5905 B) and `.planning/codex/ACP-FOR-CODEX.md` section 8 and 8.1 (27575 to 30894 B) say the same.
+  action: rewrite your own CLAUDE.md: add the line For acp.13 in FRAMEWORK.md quotes (once; install never writes CLAUDE.md)
+- B4, S4 `.planning/ai-surfaces.json` (4435 to 7952 B; 33 to 60 globs, each matching a tracked file): `knowledge/kb/**`
+  narrowed to the two KB folders a set measures (a feature-card edit follows Q7 by the checker's
+  judgement); the text-registry sources and the steps that build a model's input or read its output added
+  (`src/lib/**/*-call.ts`, `src/lib/**/llm.ts`, `src/lib/<feature>/**/call.ts` and named files); the prompt-table migrations by
+  the name patterns in use (the file's note), any other listed migration read by the checker. Q7 now covers 73 of the
+  251 plans added since 2026-11-25 (29%; was 175, 70%, 117 of them only through knowledge/kb). action: none; it comes by a
+  merge of dev
+- S10 `.planning/EVALS.md` (4862 to 5654 B): a last column compare-ready (yes or no; the lint reads it; no runner writes the
+  eval-compare shape yet, so every row says no); Q7 binds per set: a "no" set runs its scripted or dry mode before and after
+  and records both outcomes; the first plan that needs a gated comparison builds the converter in its own earlier task, a
+  grader the checker reviews, never written in the task it gates. N7: the handles runner merges into one report.json, so each
+  run's file is copied to a named before or after file. `templates/evals-registry.md` (2063 to 2815 B) and
+  `templates/eval-set.md` (3908 to 4307 B) carry the column, the converter rule and N9. `workflows/execute-phase.md`
+  (26207 to 26575 B): the executor brief names each live sample and its case and cost caps. action: none for the project
+  files (merge of dev); re-pull for the templates
+- S7: `templates/summary.md` (5825 to 6139 B) one Gates row per set (gate `eval-SET`, the command, both result files, before,
+  after, exit); the Evals handed-forward line keeps only an owner acceptance. `agents/gsd-verifier.md` (16766 to 16908 B)
+  and `references/read-contract.md` (16083 to 16186 B) read those rows. action: re-pull only
+- `references/quality-rules.md` (12108 to 13801 B): Q7 per set (compare-ready), the converter as a grader, the before run on
+  the base or on the commit that builds the set (N9), a type or a rename runs the scripted mode only, no live sample (N11),
+  the Gates rows, the acp_off switch; the C6 row as the lint now reads. `agents/gsd-executor.md` (22370 to 22679 B): the live
+  sample the brief names, scripted only for a type or a rename, the Gates rows. `agents/gsd-plan-checker.md`
+  (21131 to 21226 B) and `commands/gsd/plan-phase.md` (25526 to 25564 B): a switched-off rule is not judged.
+  `agents/gsd-planner.md` (37489 to 37534 B) and `templates/phase-prompt.md` (22528 to 22708 B): the Evals skeleton names
+  the caps and the compare line for a compare-ready set. N13: the plan checker also reads ai-surfaces.json. action: re-pull
+  only; a plan already checked runs as written
+- S8 keep-warm KEPT in every text: `references/standard-brief.md` (4013 to 3873 B) rule 3 is the standard wait, no trial
+  words; N4: rule 1 runs a gate in the foreground only when it ends within 170 s, a longer run starts in the background.
+  `.planning/BRIEF-RULES.md` (3823 to 4113 B) and ACP-FOR-CODEX say the same; FRAMEWORK.md Trials records the verdict.
+  action: a session with its own brief texts drops the words KEEP-WARM TRIAL; nothing else
+- S9 the other half: "after a handover (ACP-FOR-CODEX section 8) this becomes: ..." in
+  `.planning/codex/PROJECT-BRIEF-FOR-CODEX.md` (13514 to 13824 B; Codex works in the main checkout and the
+  lanes the handover lists), ACP-FOR-CODEX section 1 and 6, AGENTS.md hard rule 2 and Default role, FRAMEWORK.md's row
+  of the acp.13 project files. N3: ACP-FOR-CODEX 2.1, 2.4 step 8a and section 3 carry Q7's whole Checker blocks line;
+  N12: in developer mode the SUMMARY and the digest replace the exchange hand-back. action: none; they come by a merge of dev
+- `.planning/FRAMEWORK.md` (34230 to 38265 B): For acp.13 (the CLAUDE.md line, compare-ready, the Gates rows, the off switch),
+  the Layout rows, the checker and verifier rows, Trials (the keep-warm verdict), Switching a feature off, What not to do
+  (the gate-slot deploy). N5: the sizes above re-counted (ACP-FOR-CODEX.md and AGENTS.md were stale). action: re-pull only
+
+### Second review fixes (2026-12-11, VERSION unchanged)
+- S3 `handover.mjs`, `plan-tracker.mjs`: every git child runs with GIT_OPTIONAL_LOCKS=0 (no index rewrite, no index.lock in
+  other sessions' worktrees); the owner's <LANE_WORKTREE> worktree is skipped (no git, no read). S4: `--out` implies
+  `--no-tracker`. S5: each lane shows its own progress card (changed by its branch since dev, or uncommitted), each in-flight
+  plan goes to the lane that added it, every worktree is listed, DROPPED and ALREADY FIXED master rows are not open. S6: draft
+  phases newest first (active first), the cut line counts and names what it hides; the second PC tag only on plans the lane's
+  branch changed. N3: one scrub (NAME_KEY=, Bearer, AIza, github_pat_, signkey-), also in the tracker. N6: two vacuous tracker
+  asserts made real.
+- S1 `eval-compare.mjs` and the texts (quality-rules, gsd-executor, gsd-verifier, ACP-FOR-CODEX, eval-set, phase-prompt): exit 1
+  and exit 2 are both a STOP; `--allow-missing` only with a written reason in the plan's eval-SET Gates row, which the verifier
+  reads; the tool's message says so; the header now states that a missing passed case exits 2.
+- S7 `gate-slot.test.sh`: g17 polls a background waiter instead of `timeout 3`; the dead pid is taken fresh before g3 and g7 and
+  checked against tasklist; g7's ticket carries v=3. `gate-slot.sh` itself is unchanged (N7, the thin stale margin, left: only
+  fairness is affected and a change would need a deploy).
+- N2 `lint-plan.mjs`: acp_off is read only from dev's committed config (`git show dev:.planning/config.json`), only evals,
+  n-before and n-tests can be switched off, a branch's different copy warns. N1: a created: date more than one day older than
+  the plan's first commit (today when uncommitted) FAILs (fm) and the commit date decides.
+- N4, N5, same words in CLAUDE.md, AGENTS.md and ACP-FOR-CODEX.md 8.1: a handback counts only with its own two lines filled in; a future Effective: time means not yet. `handover.mjs` lists the other repositories' worktrees (tracker-sources.json) in their own read-only section.
+- Rule: at the weekly limit Codex continues every job. `handover.mjs` section "Other sessions' lanes": a repository with a committed `.planning/HANDOVER-TO-CODEX-LANES.md` reads "Codex continues these from the lane handover <path>", else "no lane handover yet: waits for Claude". ACP-FOR-CODEX.md section 8 and 8.1 step 1 and AGENTS.md: another session's worktree is Codex's only when the dev handover names its lane handover; 8.1 step 1 names the save procedure todo.
+- Owner's flow, same words in ACP-FOR-CODEX.md 8.1 step 2 (30894 to 31494 B), CLAUDE.md (6335 to 6762 B) and AGENTS.md (5905 to 6254 B): when Codex's limit came first, the owner tells the Claude coordinator to take development back; it runs handover.mjs --to claude, fills both lines with the owner's words, commits the handback on dev by path. Nobody writes or fills one without the owner's word. action: rewrite your own CLAUDE.md line
+- S2 done by the coordinator on agreement: global CLAUDE.md step 0, the wake hook's check; the side project A and B sessions add the line to their repositories.
+
+## 1.11.1-acp.12 (2026-12-10)
+
+The token-efficiency audit (`.planning/todos/pending/2026-11-28-acp7-token-efficiency-audit.md`; MEASUREMENT.md and
+OWNER-PAGE.md in `.planning/research/acp-audit-2026-12/`) and (decision details omitted) So the quality rules Q1-Q6 are general engineering behaviour for any
+app, and OWNER-PAGE items 1-12 ship with them; the two trials are kept only if the measured cost drops. Built in two halves on
+dev, main checkout: the tools (2347d15d63, 9f7fc88f69) and the texts. acp.11 stays reachable as the local tag
+`gsd-acp-1.11.1-acp.11`. Every bullet ends with its action for another session.
+
+### Added
+
+- `references/quality-rules.md` (new, 8716 B): Q1 prove the assumption first, Q2 failure evidence pack, Q3 two strikes then a new approach, Q4 system map, Q5 real-run smoke (doubles carry only real schema fields), Q6 user-visible acceptance; each with when it applies, what the planner writes, what the checker blocks, what the executor or verifier does; the failed-check round rule (OWNER-PAGE item 6: a diagnosis citing the pack and a cheapest-level reproduction before the next round); the C1-C5 table. action: re-pull only; read by planners and checkers
+- `references/standard-brief.md` (new, 3310 B; item 12): the generic helper rules (foreground gates, never poll, the KEEP-WARM TRIAL, commits by path, no stash, reset, restore, clean, checkout of a file or rm, no secrets printed, stop on a denied permission, one hand-back, the card per task, FRESH-NEEDED); it points to the project's `.planning/BRIEF-RULES.md`. action: re-pull only; briefs cite it instead of repeating the rules
+- `templates/failure-evidence-pack.md` (1669 B), `templates/failures-register.md` (1309 B), `templates/system-map.md` (1432 B): the pack README, `.planning/FAILURES.md` (`| date | plan | criterion | approach | pack | result |`, append only), `.planning/SYSTEM-MAP.md` (claims with path:line and the date verified). action: re-pull only
+- `scripts/framework/wait-run.mjs` (new, 8340 B, the tools half): blocks up to 240 s on an exit file or a pid and prints one line; the KEEP-WARM trial's only wait. action: re-pull only
+- `.planning/BRIEF-RULES.md` (dev's project file, not SHARED; 2825 B): this project's brief rules from the dev digest's Rules in force and LANE-NOTES.md (ports 3000 and 8288, other worktrees, files never staged, gate floors, commits). action: none; a stream appends its own rule lines
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` 43713 to 58826 B (the tools half): rules size (C1; its numbers under Review fixes), assume (C2), evidence (C3), strikes (C4), user-sees (C5), extra-plan (item 9); assume and user-sees apply to plans created from 2026-12-10. action: re-pull only
+- `scripts/framework/usage.mjs` 14879 to 17896 B (the tools half): `--cold`, the calls whose cache write is over half their context, and their USD. action: re-pull only
+- `agents/gsd-planner.md` 36123 to 38360 B: Plan File Size states the size contract; Quality rules (acp.12); the skeleton's size_waiver, follows_failure and new_approach lines, the Assumptions section and the User sees line; three frontmatter rows; the revision row quality_rules. action: re-pull only
+- `agents/gsd-plan-checker.md` 20513 to 22568 B: Dimension 8 the size contract; Dimension 10 Quality rules (blockers from 2026-12-10, warnings before); Step 1 leaves format to the lint and spends effort on money, logic and data (item 9); rows 1 to 10. action: re-pull only
+- `agents/gsd-executor.md` 20658 to 22186 B: load_plan reads the plan once, then by line range, a CHECK or sibling SUMMARY only when the brief names it (item 8), and the standard brief files; FRESH-NEEDED (item 1); START reuse (item 10); the END gate on every plan, bug-fix plans included (item 11); Waits: never poll, the acp.6 poll in calls under 200 s removed, the KEEP-WARM TRIAL only by brief (item 3); Quality rules (the probe and smoke stops, doubles from the schema, the pack on a failed check, map fixes). action: re-pull only
+- `agents/gsd-verifier.md` 16082 to 16395 B and `workflows/verify-phase.md` 19330 to 19629 B: User sees lines checked at the level named; a failed one is a gap the orchestrator turns into a pack. action: re-pull only
+- `workflows/execute-phase.md` 24831 to 25742 B: Fresh helper at about 300k (the size from the hand-back usage line or usage.mjs; FRESH-NEEDED; no cold continuation over about 150k; never split a plan checker; item 1); the spawn prompt's Standard rules line and hand-written briefs citing the two files (item 12); checkpoint step 6 never past about 300k. action: re-pull only
+- `workflows/execute-plan.md` 11201 to 11325 B: the quality and brief rules line. action: re-pull only
+- `references/read-contract.md` 15121 to 16135 B: section 3 the planner and checker rows read quality-rules.md once, a plan read once then by range (item 8); section 7 the lint's size rule; section 8 START reuse and the END gate on every plan; section 10 fresh at about 300k. action: re-pull only
+- `references/feature-phase-shape.md` 8016 to 8093 B: a feature plan's text caps (C1). action: re-pull only
+- `templates/phase-prompt.md` 20945 to 22452 B: the frontmatter lines and rows size_waiver, follows_failure, new_approach; the Assumptions section; the User sees line; the size lines. action: re-pull only
+- `templates/fact-sheet.md` 1880 to 2131 B: the System map section (Q4). `templates/baseline-card.md` 2487 to 2838 B: START reuse. `templates/summary.md` 5544 to 5681 B: the Quality handed-forward line. `templates/progress.md` 1093 to 1195 B: FRESH-NEEDED. action: re-pull only
+- `scripts/check-collaboration-inbox.js` (item 2, the tools half; not a SHARED path, so it reaches another worktree by a merge with dev, not by install): silent unless a packet is actionable, `--verbose` lists the receipts. action: none
+- `.planning/FRAMEWORK.md`: the version line; the Layout rows; FAILURES.md, BRIEF-RULES.md and SYSTEM-MAP.md SHARED-APPEND, evidence packs OWNED; the planner and checker rows; the caps line; For acp.12; Trials (acp.12), with the autoCompactWindow trial (item 4). action: re-pull only
+- `VERSION` 1.11.1-acp.11 to 1.11.1-acp.12. action: re-pull only
+
+Outside the framework (the coordinator, not re-pulled): item 7 MEMORY.md shortened; item 1's killed-helper line in the
+global CLAUDE.md and the memory note resume-after-usage-limit (`.planning/todos/pending/2026-11-28-acp7-token-efficiency-audit.md`,
+acp.12 build log).
+
+### Grandfathering
+
+Plans created before 2026-12-10 run as written: the lint's assume and user-sees skip them, their size_exception still waives
+the size FAIL, and the checker's Dimension 10 only warns. Nothing in the OWNED files changes. A session that keeps its own
+brief texts rewrites them to cite the two standard files (rewrite: the session's own briefs only).
+
+### Review fixes
+
+An independent review, the coordinator's decisions in `.planning/research/acp-audit-2026-12/ACP12-REVIEW-FIXES.md`; VERSION
+unchanged. Size (S1, the owner's decision to enforce about 150 lines): `references/quality-rules.md` C1 is the one source, every
+other text points to it; a plan created from 2026-12-10 warns over 150 lines and FAILS over 180 lines or 25000 bytes, a feature
+plan warns over 220 and FAILS over 250 lines or 40000 bytes, `size_waiver:` makes the FAIL a warning; older plans keep 250 /
+40000 (400 / 60000 with size_exception); check-sizes is one backstop, 250 / 40000, 400 / 60000 with either waiver. Strikes count
+the whole register by criterion and every row of a listed pack's criterion must be listed (S4); a plan relying on an unmapped
+flow writes its map section (S10); a failed check gets its pack before `--gaps` (S3); a helper's size is `usage.mjs --context`
+(B1); KEEP-WARM is kept on total USD per delivered plan (S8); warm is under 5 minutes, a plan checker is continued at any size
+(N9); the executor row names the brief files (N10); planner, checker, executor and BRIEF-RULES.md point instead of restating
+(T1-T6). BRIEF-RULES.md and the quiet inbox hook come by a merge of dev, not by install (S9). The tools half: lint-plan,
+check-sizes, usage, wait-run, acp.mjs. action: re-pull only; a plan already checked runs as written.
+
+## 1.11.1-acp.11 (2026-12-05)
+
+(decision details omitted). Then to the coordinator: revise the Sonnet-drafted texts with Opus,
+the most important and complicated with Fable 5.2, if it does not cost a lot of tokens; and (relayed) improvements the passes find
+ship in the next release. acp.10 stays reachable as the local tag `gsd-acp-1.11.1-acp.10`. Made on dev, main checkout.
+
+### Modified
+
+- `references/model-profiles.md` 4269 to 5074 B: the model-facing text bullet (Opus at least, never Sonnet; Fable 5.2 for a complicated or problematic text, Opus when Fable is unavailable; the words in the plan verbatim or written by an Opus or Fable pass before any paid check; a Sonnet executor copies them); Fable's one GSD use; the history line. action: re-pull only
+- `agents/gsd-planner.md` 35722 to 36123 B: the feature-phase list's model-facing text line (exact words in the plan, by the Opus planner or a Fable pass; a plan whose words must be drafted in execution runs whole on Opus). action: re-pull only
+- `agents/gsd-executor.md` 20085 to 20658 B: after the pin_retakes paragraph, Model-facing text: the plan's exact words byte for byte; a Sonnet executor never writes or rewords such prose; missing words, or words that must change to pass a gate, are a Rule 4 stop. action: re-pull only
+- `.planning/FRAMEWORK.md`: the version line; For acp.11. action: re-pull only
+- `VERSION` 1.11.1-acp.10 to 1.11.1-acp.11. action: re-pull only
+
+### Grandfathering
+
+Nothing to rewrite in the OWNED files. A plan in flight whose model-facing words were drafted by a Sonnet executor gets an Opus or Fable pass on those words; what that pass finds ships in the next release as a follow-up delta, and a merge round in progress is not held .
+
+## 1.11.1-acp.10 (2026-12-05)
+
+(decision details omitted). acp.7's split had
+Sonnet verify and check plans  and a Sonnet small-phase planner (a trial); both end. Model choice only:
+no workflow, gate or file shape changes. acp.9 stays reachable as the local tag `gsd-acp-1.11.1-acp.9`. Made on dev, main
+checkout. Every bullet ends with its action for another session.
+
+### Modified
+
+- `references/model-profiles.md` 3760 to 4269 B: This project's split rewritten: Sonnet 5.5 only executes (gsd-executor and its continuations, mergers, gate-only and sweep runners); Opus 5.5 runs every other role (planner, plan checker, verifier, researchers, debugger, integration checker, synthesizer, mapper, fact-sheet scouts, any review or analysis agent); FFmpeg and render plans on Opus whole; the owner's words; the history line. action: re-pull only; spawn checkers and verifiers on Opus from now on
+- `commands/gsd/plan-phase.md` 25533 to 25532 B and `templates/fact-sheet.md` 1881 to 1880 B: step 7c's fact-sheet scout is an Opus scout. action: re-pull only
+- `.planning/FRAMEWORK.md`: the version line; For acp.10. action: re-pull only
+- `VERSION` 1.11.1-acp.9 to 1.11.1-acp.10. action: re-pull only
+
+### Grandfathering
+
+Nothing to rewrite. A checker or verifier already running on Sonnet finishes; the next spawn uses Opus.
+
+## 1.11.1-acp.9 (2026-11-29)
+
+The coordinator's follow-up to acp.8, asked as "acp.8.1": the side project B session showed feature plans blowing the 14-file cap on
+test-only pin re-takes (the phase-gate.93xx files, pinned by many gates), which pushed a feature back to 13 plans. Named acp.9,
+not acp.8.1: `scripts/framework/acp.mjs` acpN reads `-acp.N` with N an integer (`/-acp\.(\d+)$/`), so "1.11.1-acp.8.1" would make
+every session's install refuse, and a "For acp.8.1" line would never print for a session on acp.8. acp.8 stays reachable as the
+local tag `gsd-acp-1.11.1-acp.8`. Made on dev, main checkout. Every bullet ends with its action for another session.
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` 41092 to 43713 B: frontmatter `pin_retakes: [paths]` (test files whose only change is a Rule 5 pin re-take); not in files_modified, so no file cap (f-files, f-code) counts them, feature plan or not; t-files accepts a task naming one; new rule p-retakes: each path is a test file (under __tests__/, a *.test.* or *.spec.* name, or a phase-gate file), not also in files_modified, and exists. Self-test: 22 fixture checks (4 new); three mutants (re-takes counted, the test-file check dropped, t-files without re-takes) each turn a new fixture red. A plan without the key lints byte-identically (every plan in .planning/phases, before and after compared). action: re-pull only
+- `agents/gsd-plan-checker.md` 19835 to 20513 B: Dimension 5's pin_retakes paragraph and a severity line: a pin_retakes file the plan's change does not move is a blocker; a logic change in one is a blocker. action: re-pull only
+- `agents/gsd-executor.md` 19583 to 20085 B: after RULE 5, a pin_retakes file takes only pin lines (the new value from the gate's own failure, under its WAS note); anything else there is a Rule 4 stop; the re-takes ride the task that moves them, staged by path, never deferred to the merge. action: re-pull only
+- `agents/gsd-planner.md` 35407 to 35722 B: the Plan File Size line and the frontmatter table row for pin_retakes. action: re-pull only
+- `references/read-contract.md` 14737 to 15121 B: section 9's pin_retakes line. action: re-pull only
+- `references/feature-phase-shape.md` 6799 to 8016 B: section 1's Pin re-takes paragraph, citing the standing rule "briefs pre-allow a pins-only extra file" (2026-11-16), now declared by the planner instead of recorded as a deviation. action: re-pull only
+- `templates/phase-prompt.md` 20820 to 20945 B: the pin_retakes comment line. action: re-pull only
+- `.planning/FRAMEWORK.md`: the version line; For acp.9. action: re-pull only
+- `VERSION` 1.11.1-acp.8 to 1.11.1-acp.9. action: re-pull only
+
+### Grandfathering
+
+Nothing to rewrite. Plans in flight run as written; a plan with a pins-only extra file recorded as a deviation stays valid. A
+plan written after the re-pull declares its pins-only test files in pin_retakes.
+
+## 1.11.1-acp.8 (2026-11-29)
+
+(decision details omitted) After the coordinator's proposal: "okay good
+changing and apply that for next features please too"; then: "also about our plan dev changing process you need somehow to save
+it on our proejct leve in order to let other ssesion knwo how to change plans from a lot to normal number as we do in this
+ssesion". The source of the rule: `references/feature-phase-shape.md`. acp.7 stays reachable as the local tag
+`gsd-acp-1.11.1-acp.7`. Made on dev, main checkout. Every bullet ends with its action for another session.
+
+### Added
+
+- `references/feature-phase-shape.md` (new, 6799 B): section 1 the rule (a feature phase at most 3-4 plans cut by what the user gets: CORE engine, money and AI texts behind the lever; SURFACES Create and Overview UI, re-run, KB words, with MCP, chat and the planning agent reached through settings tool, settings-update tool and the regenerate ops unless the code shows a gap; SHIP the flip, migrations, paid test round; extra plans carry extra_plan:; phase_kind: feature; up to about 6 tasks each with a progress-card step; lane runs; END gates; kits); section 2 the re-cut procedure for a phase with too many plans (in-flight plans untouched, superseded_by: and the SUPERSEDED line, NN-RECUT.md with a nothing-dropped check, the card, lint and check-sizes; phase 598 as the worked example); section 3 the plumbing kits. action: re-pull only; plan every new feature phase by it, re-cut a phase with too many plans by section 2
+- `.planning/todos/pending/2026-11-29-plumbing-kits.md` (dev's todo, not SHARED): the owner's words and the three kits (config-key footprint, money bound plus property test, Admin text registration); a direction, not built. action: none
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` 38296 to 41092 B: frontmatter `phase_kind` (absent, or `feature`; another value is FAIL fm); a feature plan skips f-code (FILES_MAX 14 still applies), f-tasks allows 6 (FEATURE_TASKS_MAX); new rule t-card: each auto task of a feature plan names its progress-card step ("progress card" or -PROGRESS.md). Self-test: 18 fixture checks (5 new). A plan without phase_kind lints byte-identically (3631 existing plans, the output before and after compared). action: re-pull only
+- `agents/gsd-planner.md` 31681 to 35407 B: scope_estimation gains Feature phases (acp.8); the 2-3 tasks and 10 files / 3 tasks lines name the feature exception (role, philosophy, Context Budget Rules, Split Signals, Depth Calibration, Plan File Size, load_project_state, group_into_plans, estimate_scope, success criteria); the frontmatter table adds phase_kind, extra_plan, superseded_by; the gate lines name the END gate. action: re-pull only
+- `agents/gsd-plan-checker.md` 18826 to 19835 B: Dimension 5's feature row (2-6 tasks, 14 files; blockers for a missing phase_kind over the standard caps, a fifth plan without extra_plan:, an entry-point plan with no file:line gap); the severity lines. action: re-pull only
+- `agents/gsd-executor.md` 18651 to 19583 B: load_plan's lane run (2-3 consecutive plans, each its own card, END gate, SUMMARY and metadata commit, one PLAN COMPLETE each); gate_economy's END gate (tsc, each touched vitest config whole with --config one at a time, test:kb, kb:impact open = 0, the build when client imports change; never the full sweep); plans first committed before acp.8 run their gates as written. action: re-pull only
+- `agents/gsd-verifier.md` 15972 to 16082 B and `workflows/verify-phase.md` 19222 to 19330 B: a plan with superseded_by: is skipped for must_haves. action: re-pull only
+- `workflows/execute-phase.md` 23455 to 24831 B and `commands/gsd/execute-phase.md` 17820 to 18449 B: Lane runs (one executor, 2-3 consecutive plans of one lane, never across a parallel wave, the ledger's first-row rule); discover_plans skips superseded_by:; aggregate_results' phase sweep (the full config sweep once, at the phase merge or the release merge; a phase run on dev, before the verifier). action: re-pull only
+- `workflows/execute-plan.md` 11155 to 11201 B: the success line names the END gate. action: re-pull only
+- `references/read-contract.md` 13257 to 14737 B: section 7 the feature-phase line and the re-cut pointer; section 8 the END gate and the phase sweep replace the per-plan full suite; section 9 the feature plan's caps; section 10 the lane run. action: re-pull only
+- `templates/phase-prompt.md` 20179 to 20820 B: the phase_kind comment, the END gate line, the feature scope lines. action: re-pull only
+- `templates/baseline-card.md` 2233 to 2487 B: the feature-phase split line. action: re-pull only
+- `.planning/FRAMEWORK.md`: the version line; For acp.8. action: re-pull only
+- `CLAUDE.md` (dev's pointer line, SHARED-APPEND): one Context Management line, Feature phases. action: none; a stream may append the same line
+- `VERSION` 1.11.1-acp.7 to 1.11.1-acp.8. action: re-pull only
+
+### Grandfathering
+
+Bug-fix and small phases are unchanged. Plans in flight run as written, gates included. A phase planned before acp.8 with too
+many not-started plans may be re-cut by feature-phase-shape.md section 2 (the owner did so for 598); that is a choice, not a
+rewrite this version orders. Nothing in the OWNED files (digest, stream roadmap, ledger shapes) changes.
+
+## 1.11.1-acp.7 (2026-10-16)
+
+(decision details omitted), after the four-phase planner-cost trial. What and why:
+`.planning/framework/ACP7-PROPOSAL.md`; the evidence (phases 330, 331, 332, 313 and the 330 executor finding):
+`.planning/framework/ACP7-TRIAL-LOG.md`. acp.6 stays reachable as the local tag `gsd-acp-1.11.1-acp.6`. Made on dev, main
+checkout. Every bullet ends with its action for another session.
+
+### Added
+
+- `.claude/get-shit-done/templates/fact-sheet.md` (new, 1881 B): the nine-item fact sheet (Built at commit, task facts with file:line, protected files, busy lanes, vitest include map, known pins, lane traps, no baseline suites, per-edited-file test grep), the delta command and the source order. action: re-pull only; new phases get a sheet
+
+### Modified
+
+- `.claude/commands/gsd/plan-phase.md` 24842 to 25533 B: step 7c picks or builds the fresh fact sheet, records its commit and inlines it in the planner prompt; planning runs no baseline suites. action: re-pull only
+- `.claude/agents/gsd-planner.md` 31018 to 31681 B: "With a fact sheet": trust it, re-read only the cited files changed since its commit, one test grep per edited file, no wide exploration. action: re-pull only
+- `.claude/get-shit-done/workflows/execute-phase.md` 23141 to 23455 B: a chain over 3 plans is split into fresh executors every 2-3 plans from the progress card and SUMMARYs. action: re-pull only
+- `.claude/get-shit-done/references/read-contract.md` 13153 to 13257 B: the planner row also reads the fact sheet and the git delta since its commit. action: re-pull only
+- `.claude/get-shit-done/references/model-profiles.md` 3433 to 3760 B: "This project's split" corrected (Opus plans and researches; Sonnet 5.5 executes, verifies and checks plans; Sonnet may plan a small phase only with a full fact sheet); acp.7 history line. action: re-pull only
+- `scripts/framework/usage.mjs` 12144 to 14879 B: prices per model id (MODEL_PRICES by prefix: Opus 5.5, Sonnet 5.5 to confirm; unknown falls back to Opus list); each line prints its model ids and "model-priced usd"; the ledger: fragment gains ", model-priced N.NN USD"; usd and the total stay at Opus list so old rows compare. Self-test: 8 cases. action: re-pull only; ledger notes copy the new fragment from acp.7 on
+- `.planning/FRAMEWORK.md` 23670 to 24112 B: the version line; the read-contract planner row copy; For acp.7. action: re-pull only
+- `VERSION` 1.11.1-acp.6 to 1.11.1-acp.7. action: re-pull only
+
+### Grandfathering
+
+Nothing to rewrite in the OWNED files. Plans in flight run as written. Older ledger rows keep their Opus-list figures.
+
+## 1.11.1-acp.6 (2026-09-27)
+
+(decision details omitted). Plans 189-10
+(the habits, docs only) and 189-11 (the tools); why and what: `.planning/phases/189-project-framework/189-ACP6-BASELINE.md`, the
+evidence `189-ACP6-RESEARCH.md` beside it. acp.5 stays reachable as the local tag `gsd-acp-1.11.1-acp.5`. Made on dev, main
+checkout. Every bullet ends with its action for another session.
+
+### Added
+
+- `scripts/framework/usage.mjs` (189-11): per transcript the model turns, input, cache read, cache write (5m, 1h), output and list-price USD from named Opus 5.5 constants, each message.id counted once with its largest output, `<synthetic>` stubs skipped, streamed in chunks (a 377 MB main transcript parses in seconds); a directory is its *.jsonl by name, with a total line; each line ends in the `ledger:` fragment the token-ledger fill rule copies; `--self-test` runs 7 cases in the OS temp dir. action: re-pull only; the orchestrator prices each agent with it for the ledger notes
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` (189-11): `--probe`, passed by plan-phase step 9b only. n-before re-counts each `(N before)` whose backticked command is grep -c (with -F -E -i -v -w -x) PATTERN FILE or wc -l / wc -c FILE, parsed without a shell: another count or a missing FILE is a FAIL. n-tests compares `(N tests before)` with the file's test( / it( lines and only WARNs, never the exit code (a line count is not the runner's); loop-made, t.test( and .each files are not probed; `(N after wave K)` never. It claims neither research blocker: 189-08 B1 was a grep -r count and 187-50 B1's 51 tests are loop-made, neither probed. Without --probe nothing changes. Self-test: 13 fixture, 6 probe and 4 usage checks. action: re-pull only; plans written after it state counts in the planner's claim forms
+- `scripts/framework/acp.mjs` (189-11): `install --ref REF` takes the six SHARED paths from a tag, branch or commit by `git checkout --no-overlay` (a file absent at REF is removed), runs the checks with REF's VERSION and commits once "GSD-ACP VER from REF" by the paths it took; it refuses an unknown ref, a REF VERSION without -acp.N and state C, runs on dev too, and says "already" at an equal VERSION. Plain install is unchanged. Self-test: 20 cases. action: re-pull only; to go back, FRAMEWORK.md How updates flow
+- `.claude/commands/gsd/plan-phase.md` 24433 to 24842 B (189-10, 189-11): gsd-planner spawned typed with no role-file read line; the planner and checker rows inlined; a revision continues by message only while warm or under about 150k; step 9b runs `lint-plan.mjs --probe`, its WARN lines to the checker after the plans block. action: re-pull only
+- `.claude/agents/gsd-planner.md` 30428 to 31018 B (189-10, 189-11): the Edit tool (flagged lines edited, a plan never re-Written whole); its row grepped when the prompt has none; the claim forms (N before), (N after wave K) and (N tests before). action: re-pull only
+- `.claude/agents/gsd-executor.md` 18682 to 18651 B (189-10): a gate over about 4 minutes runs in the background, each poll one call under 200 s; it reads its Read contract row, not the whole contract. action: re-pull only
+- `.claude/agents/gsd-plan-checker.md` 18649 to 18826 B (189-10): its row grepped when the prompt has none. action: re-pull only
+- `.claude/get-shit-done/workflows/execute-phase.md` 22336 to 23141 B (189-10): continue by message only while warm (last turn under about 4 minutes ago) or under about 150k inherited, never in a parallel wave, else a fresh agent from the progress card; EXECUTOR_ROW inlined; the digest and pause-work before an idle over an hour, a /clear at a large plan boundary. action: re-pull only
+- `.claude/get-shit-done/workflows/execute-plan.md` 11067 to 11155 B (189-10): gsd-executor.md is the executor's system prompt, never re-read. action: re-pull only
+- `.claude/commands/gsd/execute-phase.md` 17441 to 17820 B (189-10): the same continue rule, EXECUTOR_ROW and idle habits. action: re-pull only
+- `.claude/commands/gsd/research-phase.md` 7270 to 7094 B (189-10): gsd-phase-researcher spawned typed, no role-file read line. action: re-pull only
+- `.claude/get-shit-done/templates/phase-prompt.md` 20115 to 20179 B (189-10): the continue rule. action: re-pull only
+- `.claude/get-shit-done/references/read-contract.md` 12927 to 13153 B (189-10): section 10's continue rule; section 3, spawn prompts inline the role's row. action: re-pull only
+- `.claude/get-shit-done/templates/token-ledger.md` 3011 to 3270 B (189-10): the notes cell carries each role's usage.mjs spend line. action: re-pull only; the orchestrator fills it from acp.6 on
+- `VERSION` 1.11.1-acp.5 to 1.11.1-acp.6. action: re-pull only
+- `.planning/FRAMEWORK.md` 22617 to 23670 B: the version line; line 33 names usage.mjs; How updates flow gains the downgrade line (install --ref gsd-acp-1.11.1-acp.5 in each worktree, dev last, dev forward again by git revert); For acp.6. action: re-pull only
+
+### Not in this version
+
+The research's Out list stays as it is: the independent Opus checker and its code reading (no sampled checks), the executor's
+reads, the plan size caps, effort and model choices; no `experimental.cacheTtl`, and no `vitest list` (node builtins only). Plain
+install keeps its overlay checkout; only `--ref` checks out without overlay.
+
+### Grandfathering
+
+Nothing to rewrite. Plans in flight run as written (an executor's lint runs without --probe). Older ledger rows keep final
+context only; rows from acp.6 on add the usage.mjs spend line.
+
+## 1.11.1-acp.5 (2026-09-26)
+
+(decision details omitted). Plan 189-09; why and what: `.planning/phases/189-project-framework/189-09-BASELINE.md`.
+No start hook and no automatic update: a session runs one command when asked. Made on dev, main checkout. Every bullet ends
+with its action for another session.
+
+### Added
+
+- `scripts/framework/acp.mjs` (189-09): `status` and `install [--dry-run] [--trailer TEXT]` for the worktree of the current directory. Guards: a detached HEAD, a branch with a slash and no config.json override, no dev branch or a dev VERSION without -acp.N, a non-empty index, dirty SHARED paths (tracked or untracked), a plan in flight; on dev it changes nothing. Three states by WS_ID (A a digest, B no digest for WS_ID, C no `.planning/workstreams/`: STATE.md and ROADMAP.md archived first), the re-pull of the six SHARED paths, four checks (VERSION, check-sizes, the lint-plan and outline self-tests) and the porcelain, one pathspec commit, a restore of the six paths on any failure; it prints dev's For acp.N lines and the steps left; `--self-test` runs 15 cases. action: re-pull only; take later versions with node "<REPO>/scripts/framework/acp.mjs" install
+
+### Modified
+
+- `.planning/FRAMEWORK.md` 21523 to 22617 B: sections 5 and 7 open with the short way (tell the session "use the orchestration framework from dev"; it runs install and follows what it prints); section 7's second bullet runs install; For acp.5; line 33 names `scripts/framework/acp.mjs`; the version line; the three prompt blocks byte-identical. action: re-pull only
+- `VERSION` 1.11.1-acp.4 to 1.11.1-acp.5. action: re-pull only
+- `CLAUDE.md` (dev's pointer line, not SHARED): the Framework line names the installer. action: none; a stream may append the same clause to its own Framework line
+
+### Grandfathering
+
+Nothing to rewrite. Plans in flight run as written; the digest, stream roadmap and ledger shapes are unchanged. The long
+prompts in FRAMEWORK.md sections 5 and 7 stay as the fallback.
+
+## 1.11.1-acp.4 (2026-09-26)
+
+(decision details omitted). Plans 189-06 (the planning side), 189-07 (the running side) and
+189-08 (this version); why and what: `.planning/phases/189-project-framework/189-ACP4-BASELINE.md` (187-45 took four executor
+runs and 1.97M tokens). Made on dev, main checkout. Every bullet ends with its action for another session.
+
+### Added
+
+- `scripts/framework/lint-plan.mjs` (189-06): the deterministic plan lint, 11 rules (fm, f-files, f-code, f-tasks, t-files, delta, d-pins, d-old, gates, c-card, size), exit 0/1/2, `--self-test`; plan-phase step 9b runs it before the checker. action: re-pull only
+- `templates/baseline-card.md` (189-06): written before the planner (plan-phase step 7b): base counts in this environment, every registered truth measured at base, the blast radius, the split. action: re-pull only
+- `scripts/framework/outline.mjs` (189-07): a file's functions, classes, exports, headings and banners with start-end lines; the top level tiles the file; `--self-test`. action: re-pull only; read a file over about 1,500 lines by its outline first
+- `templates/progress.md` (189-07): the executor's progress card, `{phase}-{plan}-PROGRESS.md` beside the plan, updated after every task and gate, read by a continuation, deleted in the metadata commit. action: re-pull only
+
+### Modified
+
+- `references/model-profiles.md` 3035 to 3433 B (commit 41cfcd1dc, outside a plan, the owner's correction) and this plan's rows in `commands/gsd/plan-phase.md`:67 and `workflows/verify-work.md`:37: the plan checker runs on Opus, the quality column names it; no phase role (planner, checker, executor, verifier) uses Sonnet or Fable. action: re-pull only; spawn gsd-plan-checker with model opus
+- The owner-added lint rules d-old (a MODIFIED or REMOVED line carries old:, and the lint searches the tests still holding the old value outside its pins) and f-tasks (a code plan above 3 tasks fails), and `references/read-contract.md` section 7's one added bullet (MODIFIED and REMOVED lines also carry pins: and old:). action: rewrite nothing already in flight; plans written after the re-pull carry pins: and old: and pass the lint
+- A crash while linting one plan (the 189-06 deviation) prints FAIL PATH internal: message and exits 1, never a stack trace. action: re-pull only
+- `commands/gsd/plan-phase.md` 22607 to 24433 B (189-06, 189-08): step 7b, the baseline card before the planner; step 9b, the lint after every PLANNING COMPLETE and revision, a FAIL goes back to the planner without the checker; the checker row above. action: re-pull only
+- `agents/gsd-planner.md` 28945 to 30428 B and `agents/gsd-plan-checker.md` 17492 to 18649 B (189-06): both read the card; pins: and old: on every MODIFIED and REMOVED line; Dimension 5's 15+ files never waived, a code plan blocks above 10 files or 3 tasks. action: re-pull only
+- `references/read-contract.md` 10983 to 12927 B: section 9, measure before planning (189-06); section 10, resuming and big files (189-07); the Planner, Plan checker and Executor rows of section 3 read a big file's outline first, the Executor the progress card. action: re-pull only
+- `templates/phase-prompt.md` 19350 to 20115 B: the delta example carries pins: and old: (189-06); the checkpoint behaviour follows execute-phase step 6, a parallel wave restarts from NN-PROGRESS.md (189-08). action: re-pull only
+- `agents/gsd-executor.md` 16994 to 18682 B (189-07): RULE 5, stale pin (only this plan's old: literal or a card pin; the new value read from the test's failure, the old kept as a _BEFORE_ const; the stops stay); patterns B and C; a continuation reads the card only; final_commit deletes it. action: re-pull only
+- `workflows/execute-plan.md` 10699 to 11067 B (189-07): RULE 1 to 5; the checkpoint answered by message or by a continuation; the metadata commit deletes the card. action: re-pull only
+- `workflows/execute-phase.md` 21363 to 22336 B and `commands/gsd/execute-phase.md` 17204 to 17441 B (189-07): checkpoint_handling step 6, a one-line decision back to the same executor by SendMessage while its context is under about 400k tokens, in a single-plan wave or a sequential run; otherwise a fresh continuation reading the card. action: re-pull only; answer a one-line decision by message where step 6 allows
+- `templates/token-ledger.md` 2758 to 3011 B (189-07): the notes cell carries the model calls when the notification or log shows them; the token columns stay each agent's final context. action: re-pull only
+- `VERSION` 1.11.1-acp.3 to 1.11.1-acp.4. action: re-pull only
+- `.planning/FRAMEWORK.md` 20746 to 21523 B: the version line; section 3's table equals read-contract's again (189-06, 189-07); section 7's For acp.4 line; the update prompt unchanged. action: re-pull only
+
+### Not in this version
+
+- The render-repair behaviour spec, a pending todo (`.planning/todos/pending/2026-09-26-render-repair-behaviour-spec.md`), is the first use of this flow on app code. action: none
+
+### Grandfathering
+
+Plans written after the re-pull follow acp.4: the baseline card, pins: and old: in the delta, the lint before the checker, the
+progress card and RULE 5 in execution. Plans in flight run as written. An adopted session rewrites nothing: the digest, stream
+roadmap and ledger shapes are unchanged.
+
+## 1.11.1-acp.3 (2026-09-26)
+
+The Rule: Fable does not verify phases, and then: the planner runs on Opus too. Opus plans, executes and
+verifies; no GSD role uses Fable. Made on the cloud continuation of
+dev (branch claude/gracious-hawking-0llekt, which merges into dev). Every bullet ends with its action for another session.
+
+### Modified
+
+- `references/model-profiles.md`: the quality column's gsd-verifier row sonnet to opus; the quality philosophy says so; a new
+  section, This project's split: Opus plans, executes and verifies phases, with no Fable override at spawn. action: re-pull only
+- `workflows/execute-phase.md` and `commands/gsd/execute-phase.md`: the same verifier row in their lookup tables. action: re-pull only
+- `commands/gsd/set-profile.md`: the quality example's verifier line. action: re-pull only
+- `VERSION` 1.11.1-acp.2 to 1.11.1-acp.3. action: re-pull only
+- `.planning/config.json` notes (dev's, not SHARED): the split restated; the planner override to Fable is gone. action: none
+- `.planning/FRAMEWORK.md`: the memory note model-split-fable-plans-opus-executes is marked superseded. action: re-pull only
+
+### Grandfathering
+
+Nothing to rewrite. A plan in flight is unaffected; the next phase verification spawns gsd-verifier on Opus.
+The owner's local memory note model-split-fable-plans-opus-executes is superseded: a coordinator no longer spawns the
+planner on Fable. This file and model-profiles.md are the source.
+
+## 1.11.1-acp.2 (2026-09-25)
+
+Plan 189-05, option D finished. Every bullet ends with its action for another session: none, re-pull only, or rewrite WHAT.
+
+### Added
+
+- `references/read-contract.md` section 8, gate economy: the sweep once at the end (pre-registered counts), failing files only, at most 3 named mutants, the build once. action: re-pull only
+- `agents/gsd-plan-checker.md` Dimension 9, behaviour delta (a blocker after this bump, a warning before) and a Dimensions table, rows 1 to 9, in both returns. action: re-pull only
+- `agents/gsd-executor.md` gate_economy with the grandfather clause. action: re-pull only
+- `.planning/FRAMEWORK.md` section 7: the re-pull and its checks, what you rewrite yourself, the update prompt. action: re-pull only
+
+### Modified
+
+- `references/read-contract.md` 8895 to 10983 B: section 7 REQUIRED for a behaviour-changing plan, one line per change with its file and test:; path:line citations; a medium plan at most 150 lines. action: re-pull only
+- `templates/phase-prompt.md` 18662 to 19350 B: behaviour_delta required with test:; the verification pre-registers the section 8 gates; three guideline lines. action: re-pull only
+- `agents/gsd-planner.md` 45010 to 28945 B: philosophy, discovery, TDD, user setup, examples, checkpoints compressed; the delta and the gates written in; a behaviour_delta revision row. action: re-pull only
+- `agents/gsd-executor.md` 24422 to 16994 B: rule examples, example returns and the frontmatter walkthrough cut; commits by pathspec. action: re-pull only
+- `agents/gsd-plan-checker.md` 25753 to 17492 B: dimensions 1-8 verbatim but their example issues (110 rule lines, 0 missing); Steps 3-9 one line each. action: re-pull only
+- `agents/gsd-verifier.md` 23360 to 15972 B: the three levels, Step 9 and the report template verbatim; Step 5's functions to one table. action: re-pull only
+- `agents/gsd-phase-researcher.md` 18910 to 11359 B: tool how-tos and query templates cut; its read contract verbatim; commit by pathspec. action: re-pull only
+- `workflows/execute-plan.md` 56552 to 10699 B: points at gsd-executor.md for the rules instead of repeating them. action: re-pull only
+- `references/git-integration.md` 7124 to 3689 B and `references/tdd.md` 7660 to 4126 B: the pathspec and message rule; vitest with --config and --outputFile. action: re-pull only
+- `VERSION` 1.11.1-acp.1 to 1.11.1-acp.2. action: re-pull only
+- `.planning/TOKEN-LEDGER.md` (dev's data, not SHARED): one note row, bytes before and after. action: none
+
+### Removed
+
+- The examples blocks: the checker's, the planner's specificity and dependency examples, the executor's rule examples and example returns. action: re-pull only
+- `execute-plan.md`: resolve_model_profile, identify_plan, parse_segments, init_agent_tracking, segment_execution, load_prompt, previous_phase_check, issues_review_gate, offer_next, the display boxes and the duplicated deviation_rules, authentication_gates, deviation_documentation, tdd_plan_execution, task_commit. action: re-pull only
+- `tdd.md` framework_setup, test_quality, commit_pattern; `git-integration.md` example_log, commit_strategy_rationale. action: re-pull only
+- No file deleted; no path a plan or a command names removed. action: none
+
+### Grandfathering
+
+New rules apply to plans written after the re-pull. In-flight plans execute unchanged: a plan without a delta runs as written, and
+a pre-bump plan whose verify asks for more sweeps gets one at the end, noted as "gate economy" (the executor's clause); the checker
+warns, never blocks, on a plan first committed before this bump. OWNED files need no rewrite: the digest, stream roadmap and ledger
+templates are unchanged.
+
+## 1.11.1-acp.1 (2026-09-25)
+
+### Added
+
+- `.claude/get-shit-done/references/read-contract.md`: the load_workstream block (three guards), the read contract by role, the caps, test output to files, context budget rules, behaviour deltas.
+- `.claude/get-shit-done/templates/state-index.md`: the workstream index, 40 lines / 4000 B.
+- `.claude/get-shit-done/templates/workstream-state.md`: the digest, 100 lines / 12000 B, section budgets summing to 100.
+- `.claude/get-shit-done/templates/workstream-roadmap.md`: the stream roadmap, one H2 per live phase, 200 lines / 24000 B.
+- `.claude/get-shit-done/templates/token-ledger.md`: one row per plan, one section per stream.
+- `.claude/get-shit-done/CHANGELOG-ACP.md`: this file.
+- `scripts/framework/check-sizes.mjs`: the caps; --file, --digest, --cap, --self-test; "not adopted yet" and exit 0 without `.planning/workstreams/`.
+- `scripts/framework/split-roadmap.mjs`: a ROADMAP.md into index, stream and milestone with a summing accounting line; --dry-run; refuses to overwrite without --force.
+  (189-04) An OUT of `/dev/null` or `nul` is discarded before the path is resolved; before, it wrote a file named `nul`.
+- `.planning/FRAMEWORK.md`: the adoption kit: layout, SHARED / OWNED / SHARED-APPEND, the first merge, the paste prompt, how updates flow.
+
+### Modified: agents
+
+- `gsd-planner.md`: reads the digest, PHASE_ENTRY and the summary frontmatter of at most four named prior phases; plan size caps.
+- `gsd-plan-checker.md`: reads only the plans under check; Dimension 8, size (check-sizes --file); dimensions 1-7 byte-identical.
+- `gsd-executor.md`: reads the index head and the inlined digest; test output to files; appends its Digest block; check-sizes --file and --digest at close.
+- `gsd-verifier.md`: the goal from PHASE_ENTRY; summaries' frontmatter and Gates tables only; the three levels unchanged.
+- `gsd-phase-researcher.md`: states its read contract.
+- `gsd-integration-checker.md`: reads the summaries of the phases under check only.
+- `gsd-roadmapper.md`: writes phase entries to the stream roadmap and the digest's Now.
+- `gsd-debugger.md` (189-04): the fix commit stages and commits by explicit pathspec.
+
+### Modified: commands (`.claude/commands/gsd/`)
+
+- `plan-phase.md`: load_workstream; spawns carry the digest and PHASE_ENTRY; the checker gets only this run's new plans; TOKEN-LEDGER rows.
+- `execute-phase.md`: inlines the digest; the phase-close commit by pathspec; TOKEN-LEDGER rows.
+- `research-phase.md`: validates and describes the phase from PHASE_ENTRY.
+- `verify-work.md`: load_workstream first; fix plans listed by ls.
+- `discuss-phase.md`: load_workstream before validating the phase.
+- `list-phase-assumptions.md`: load_workstream; validates by PHASE_ENTRY.
+- `add-phase.md`: writes the stream roadmap; bumps the index's next free number.
+- `insert-phase.md`: finds the target by PHASE_ENTRY; checks the next free number, never bumps it (a decimal takes no integer).
+- `remove-phase.md`: validates by PHASE_ENTRY; edits the stream files; staged by path.
+- `add-todo.md`: load_workstream; commits only the todo file.
+- `check-todos.md`: matches todos against the stream roadmap headings.
+- `new-milestone.md`: writes the stream roadmap and the digest.
+- `plan-milestone-gaps.md`: gap phases go to the stream roadmap.
+- `audit-milestone.md`: scoped to the milestone's own phases.
+- `complete-milestone.md`: names the two indexes and the stream files.
+- `pause-work.md`: writes the digest's Session continuity; runs check-sizes (the default set).
+- `resume-work.md`: the index-then-digest load.
+- `progress.md`: reads the index, the digest and the stream roadmap.
+- `quick.md`: passes the digest to its planner and executor; pathspec staging.
+- `help.md`: points at the digest and the stream roadmap.
+- `update.md` (189-04): a first step refuses on an -acp version and points at `.planning/FRAMEWORK.md`.
+
+### Modified: workflows (`.claude/get-shit-done/workflows/`)
+
+- `execute-phase.md`: reads the index head and the digest.
+- `execute-plan.md`: reads the digest; writes the stream files; routes by the stream roadmap.
+- `verify-phase.md`: the goal from PHASE_ENTRY.
+- `verify-work.md`: passes the digest, PHASE_ENTRY and the fix plans by path.
+- `discuss-phase.md`: validates and names the phase from PHASE_ENTRY.
+- `list-phase-assumptions.md`: validates by PHASE_ENTRY.
+- `complete-milestone.md`: summary frontmatter only; moves closed phase sections out; counts the milestone's own summaries; pathspec staging.
+- `resume-project.md`: the index, then the digest.
+- `transition.md`: the index, then the digest; writes the stream files.
+
+### Modified: references, templates, the rest
+
+- `references/continuation-format.md`: phase context from the stream roadmap.
+- `references/git-integration.md`: the plan-close commit stages the SUMMARY, the digest and the stream roadmap by pathspec; (189-04) the initialization commit names its five files.
+- `references/planning-config.md`: the workstream and notes keys; the commit_docs example commits the digest by pathspec.
+- `references/tdd.md`: the TDD plan example drops the ROADMAP.md include.
+- `templates/phase-prompt.md`: a plan's context names the digest and PHASE_ENTRY.
+- `templates/planner-subagent-prompt.md`: names the digest and the phase entry.
+- `templates/summary.md`: rewritten to the 120-line skeleton ending in the Digest block (246 to 150 lines).
+- `VERSION` (189-04): 1.11.1 to 1.11.1-acp.1.
+- `.claude/hooks/gsd-check-update.js` (189-04): on an -acp version writes update_available false and skips npm; the upstream child is byte-unchanged.
+- `.planning/config.json`: the notes key (the model split); no workstream key on dev.
+- `CLAUDE.md`: Context Management points at the index, the digest, the contract and FRAMEWORK.md.
+
+### Removed
+
+- Whole-file inlining into spawns: `STATE_CONTENT=$(cat .planning/STATE.md)` and `ROADMAP_CONTENT=$(cat .planning/ROADMAP.md)`.
+- Plan and summary globs into a prompt: `cat .planning/phases/*/*-SUMMARY.md`, `@...*-PLAN.md`, the audit's Glob of every summary.
+- `@.planning/STATE.md` and `@.planning/ROADMAP.md` in the plan template and the TDD example.
+- Broad staging: `git add -A` (gsd-debugger, twice), `git add .planning/` (remove-phase, git-integration), `git add -u`
+  (execute-phase, the complete-milestone workflow), glob adds (pause-work, planner revision), index adds (quick, todos).
+- No file was deleted.
+
+### Unchanged on purpose
+
+- `commands/gsd/new-project.md` and the templates `roadmap.md`, `state.md`, `milestone-archive.md` keep 1.11.1 shapes:
+  a brand-new project starts from them, then adopts the workstream layout (`.planning/FRAMEWORK.md` section 5).
+- `.claude/settings.json`, `.claude/settings.local.json`, `hooks/check-codex-reviews.js`, `hooks/gsd-statusline.js`.
+- The roles, the checker's dimensions 1-7, the verifier's levels, the teeth and build gates.
+- Project data migrated by 189-02 (the indexes, the dev digest and stream roadmap, the archives, the ledger) is dev's,
+  not the framework's; it is not re-pulled by other sessions.
+
+## How to bump
+
+- Only dev bumps. In one pause: set `VERSION` to the next `1.11.1-acp.N`; add a `## 1.11.1-acp.N (date)` section above
+  the previous one with Added, Modified, Removed per file; commit each file alone by pathspec.
+- Other sessions re-pull at their next pause: compare `cat .claude/get-shit-done/VERSION` with
+  `git show dev:.claude/get-shit-done/VERSION`; when they differ, run the re-pull of `.planning/FRAMEWORK.md` section 7
+  and read the new section here.
+- Never `/gsd:update` or `npx get-shit-done-cc`: the upstream package (deprecated at 1.42.3) overwrites the tailored
+  files; `@opengsd/gsd-core` needs Node 24 and rewrites `.claude/settings.json`, where the Codex-exchange hooks live.
