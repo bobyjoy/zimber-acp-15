@@ -103,7 +103,7 @@ for (const t of trees) {
     const [head, ...files] = blk.trim().split("\n"); const code = files.some((f) => /^(src|scripts|knowledge|supabase|tests?)\//.test(f) && !/\.planning\//.test(f));
     code ? codeCommits++ : recCommits++; commitLines.push(`  ${path.basename(t)} ${code ? "CODE" : "rec "} ${head.slice(0, 90)}`);
   }
-  const w = git(t, ["status", "--short"]).split("\n").filter((l) => l && !l.startsWith("??") && /src\/|render-service\/|scripts\//.test(l)).length;
+  const w = git(t, ["status", "--short"]).split("\n").filter((l) => l && !l.startsWith("??") && /src\/|scripts\//.test(l)).length;
   if (w) dirty.push(`${path.basename(t)}:${w}`);
 }
 const devMerges = git(MAIN_REPO, ["log", "dev", `--since=${sinceArg}`, "--format=%h %s"]).trim().split("\n").filter(Boolean);
