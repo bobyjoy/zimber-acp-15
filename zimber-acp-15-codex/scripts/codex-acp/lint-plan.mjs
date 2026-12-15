@@ -12,7 +12,8 @@ import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
 import { execFileSync } from 'node:child_process';
-import { countLines, PLAN_EXCEPTION } from '../framework/check-sizes.mjs';
+import { frameworkUrl } from './layout.mjs';
+const { countLines, PLAN_EXCEPTION } = await import(frameworkUrl('check-sizes.mjs'));
 
 /** Rule ids, as printed on FAIL lines. */
 export const RULES = ['fm', 'f-files', 'f-code', 'f-tasks', 't-files', 't-card', 'p-retakes', 'delta', 'd-pins', 'd-old', 'gates',

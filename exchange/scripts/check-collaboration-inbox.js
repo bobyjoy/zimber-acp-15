@@ -2,11 +2,12 @@
 /*
  * Surface incomplete Claude <-> Codex handoff packets.
  *
- * This script is intentionally read-only. A packet remains pending until the
+ * The scanner is read-only. A packet remains pending until the
  * receiving agent has copied the same relative path into its own `in` folder.
  * For Codex, completion additionally requires an immutable review containing
  * the packet's exact path/hash binding and a Review-Verdict. Hook stdout becomes
- * agent context; no output means no work.
+ * agent context; no output means no work. Only an explicit codex --round KEY
+ * continues to the coordinator after a successful, empty inbox scan.
  */
 'use strict'
 
@@ -35,6 +36,11 @@ const roleName = String(process.argv[2] || '').toLowerCase()
 // and summarises normalised receipts in one line otherwise.
 const verbose = process.argv.slice(3).includes('--verbose')
 const role = roles[roleName]
+const round = process.argv.slice(3).includes('--round')
+if (round && (roleName !== 'codex' || process.argv[3] !== '--round' || process.argv.length !== 5)) {
+  console.error('Usage: node scripts/check-collaboration-inbox.js codex --round EXACT_DELIVERED_KEY')
+  process.exit(1)
+}
 
 if (!role) {
   console.error('Usage: node scripts/check-collaboration-inbox.js <claude|codex>')
@@ -51,7 +57,7 @@ const responseRoot = path.join(root, role.response)
 const reviewBindingBaselinePath = path.join(__dirname, 'collaboration-review-binding-baseline.json')
 
 let hookInput = {}
-if (!process.stdin.isTTY) {
+if (!round && !process.stdin.isTTY) {
   try {
     const rawInput = fs.readFileSync(0, 'utf8').trim()
     if (rawInput) hookInput = JSON.parse(rawInput)
@@ -89,14 +95,17 @@ function recordInvocation(pendingCount, scannerState = 'ok') {
 
 if (!fs.existsSync(incomingRoot)) {
   recordInvocation(0, 'incoming-missing')
-  process.exit(0)
+  if (round) console.error('HOLD. Missing collaboration inbox.')
+  process.exit(round ? 1 : 0)
 }
 
+let incomplete = false
 function walkMarkdownFiles(dir, output = []) {
   let entries
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true })
   } catch {
+    incomplete = true
     return output
   }
 
@@ -440,10 +449,12 @@ function modifiedPackets() {
     const out = require('child_process')
       .execFileSync('git', ['-C', root, 'diff', '--name-only', 'HEAD', '--', 'Claude out', 'Claude in', 'Codex out', 'Codex in'], {
         stdio: ['ignore', 'pipe', 'ignore'],
+        ...(round ? { timeout: 5000 } : {}),
       })
       .toString('utf8')
     return out.split('\n').map((l) => l.trim()).filter(Boolean)
   } catch {
+    incomplete = true
     return [] // no git, or no HEAD — the guard stays silent rather than blocking discovery
   }
 }
@@ -649,7 +660,19 @@ const tombstoneDiagnosticLines =
         '',
       ]
 
-if (pending.length === 0) {
+if (round && !pending.length && !incomplete && !rewritten.length && !tombstoneDiagnostics.length) {
+  console.log(`COLLABORATION INBOX: 0 pending Claude packet(s). ${retired.length} RETIRED, ${normalisedReceipts.length} RECEIPT_NORMALISED.`)
+  // Installed next to scripts/codex-acp in the project; in this package the Codex scripts are a sibling folder.
+  const wake = [path.join(__dirname, 'codex-acp', 'round-wake.mjs'),
+    path.join(__dirname, '..', '..', 'zimber-acp-15-codex', 'scripts', 'codex-acp', 'round-wake.mjs')].find((f) => fs.existsSync(f))
+  import(require('url').pathToFileURL(wake || path.join(__dirname, 'codex-acp', 'round-wake.mjs')).href)
+    .then(({ runDelivery }) => runDelivery(root, process.argv[4]))
+    .then(result => console.log(result))
+    .catch(error => {
+      console.error(error.message)
+      process.exitCode = 1
+    })
+} else if (pending.length === 0) {
   // ‼ The rewrite guard must reach BOTH output paths. An immutability violation with an empty
   // inbox is the LIKELIEST case — it is exactly what happened: I overwrote two committed packets
   // while the inbox was clear, and a guard wired only into the pending path would have said nothing.
@@ -659,35 +682,37 @@ if (pending.length === 0) {
       [`COLLABORATION INBOX: 0 pending ${role.sender} packet(s).`, '', ...rewrittenLines, ...tombstoneDiagnosticLines, ...retiredLines, ...normalisedLines].join('\n'),
     )
   }
-  process.exit(0)
-}
+  if (round) console.error('HOLD. Resolve the incomplete inbox scan or packet guard before pickup.')
+  process.exit(round ? 1 : 0)
+} else {
+  const output = [
+    `COLLABORATION INBOX: ${pending.length} pending ${role.sender} packet(s).`,
+    `Authoritative inbox: ${role.incoming}/`,
+    '',
+    ...rewrittenLines,
+    ...tombstoneDiagnosticLines,
+    ...retiredLines,
+    ...normalisedLines,
+  ]
 
-const output = [
-  `COLLABORATION INBOX: ${pending.length} pending ${role.sender} packet(s).`,
-  `Authoritative inbox: ${role.incoming}/`,
-  '',
-  ...rewrittenLines,
-  ...tombstoneDiagnosticLines,
-  ...retiredLines,
-  ...normalisedLines,
-]
-
-for (const packet of pending) {
-  output.push(`- [${packet.state}] ${relativeForDisplay(packet.incomingPath)}`)
-  output.push(`  Receipt target: ${relativeForDisplay(packet.receivedPath)}`)
-  if (roleName === 'codex') {
-    try {
-      output.push(`  Expected review binding: Packet-SHA256: ${relativeForDisplay(packet.incomingPath)} ${sha256(packet.incomingPath)}`)
-    } catch {}
+  for (const packet of pending) {
+    output.push(`- [${packet.state}] ${relativeForDisplay(packet.incomingPath)}`)
+    output.push(`  Receipt target: ${relativeForDisplay(packet.receivedPath)}`)
+    if (roleName === 'codex') {
+      try {
+        output.push(`  Expected review binding: Packet-SHA256: ${relativeForDisplay(packet.incomingPath)} ${sha256(packet.incomingPath)}`)
+      } catch {}
+    }
   }
+
+  output.push(
+    '',
+    `Required: read every pending authoritative packet completely and verify its references against the live repository before unrelated phase work. After reading a NEW packet, copy it unchanged to the listed receipt target, then publish the response/review as a new revision under ${role.response}/.`,
+    'For RECEIPTED_NO_REVIEW, hash-verify the existing receipt and publish a NEW immutable review containing both `Review-Verdict: GO|NO-GO|BLOCKED` and the exact `Packet-SHA256: <path> <sha256>` binding. Do not copy or overwrite the receipt again.',
+    'For RECEIPT_MISMATCH, do not overwrite either file: determine which copy changed, preserve the archive, and require a newly revisioned sender packet when the authoritative output was altered.',
+    'Do not treat this hook notice, a summary, or a receipt copy as evidence that the packet findings are resolved.'
+  )
+
+  console.log(output.join('\n'))
+  if (round) console.log('Round paused before pickup. Resolve pending packets first, then resume the same delivered key.')
 }
-
-output.push(
-  '',
-  `Required: read every pending authoritative packet completely and verify its references against the live repository before unrelated phase work. After reading a NEW packet, copy it unchanged to the listed receipt target, then publish the response/review as a new revision under ${role.response}/.`,
-  'For RECEIPTED_NO_REVIEW, hash-verify the existing receipt and publish a NEW immutable review containing both `Review-Verdict: GO|NO-GO|BLOCKED` and the exact `Packet-SHA256: <path> <sha256>` binding. Do not copy or overwrite the receipt again.',
-  'For RECEIPT_MISMATCH, do not overwrite either file: determine which copy changed, preserve the archive, and require a newly revisioned sender packet when the authoritative output was altered.',
-  'Do not treat this hook notice, a summary, or a receipt copy as evidence that the packet findings are resolved.'
-)
-
-console.log(output.join('\n'))

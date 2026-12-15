@@ -1,5 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
@@ -7,7 +9,7 @@ import {join} from 'node:path';
 import {coordinatorIdle, idleSince, coordinator, edges, watchRounds, publish, restoreTransfer, routeSlot, selectQueue} from './round-wake.mjs';
 import {slots, workers, completions, groups} from './round-events.mjs';
 import {wakeMessage} from './round-wake.mjs';
-import {retireOrphan,supervise} from './round-supervisor.mjs';
+import {retireOrphan,stalledWatcher,supervise} from './round-supervisor.mjs';
 import {createHash} from 'node:crypto';
 import {lstatSync} from 'node:fs';
 
@@ -525,7 +527,7 @@ test('active G1 and lane receive one advisory, exact receipt prevents a coordina
   for(const dir of [group,inbox]){
     const text=readFileSync(join(dir,'handoff.md'),'utf8');
     assert.equal(text.match(/Slot-only/g).length,1);
-    assert.match(text,/disk space before and inside.*One heavy job.*safely stop the active run.*below 4 GiB/);
+    assert.match(text,/disk space before and inside.*measured peaks.*exclusive.*memory guard/);
     assert.match(text,/No authority/);
   }
   appendFileSync(join(group,'status.md'),'\nRECEIVED '+event.id);
@@ -625,7 +627,7 @@ test('slot-only owner activity between admission and dispatch wins, with no repo
   assert.equal(state().lastFull,0);
 });
 
-test('idle safety check carries a short exit and stays quiet through bad data and incidental edits',async t=>{
+test('every idle safety check still reports and fills idle capacity without spurious early wakes',async t=>{
   const {options,run,lane,lanes,file,state,ack}=fixture(t);
   const notices=[];
   options.send=(_r,_t,key,batch)=>notices.push([Date.now()-start,batch.safetyOnly,wakeMessage(key,batch)]);
@@ -638,13 +640,18 @@ test('idle safety check carries a short exit and stays quiet through bad data an
     if(age===61) throw Error('done');
   }),/done/);
   assert.deepEqual(notices.map(([when,quiet])=>[when/minute,quiet]),[[30,true],[60,true]]);
-  assert.match(notices[0][2],/Even when pickup says QUIET, check every machine/);
+  for (const [,,message] of notices) {
+    assert.match(message,/one functions.exec.*node scripts\/check-collaboration-inbox\.js codex --round ROUND-\d{13}-[a-f0-9]{12}/);
+    assert.match(message,/yield_time_ms=30000.*session.*write_stdin.*QUIET.*report.*workers.*10 minutes/);
+    assert.doesNotMatch(message,/--arm|--ack|--report|skip the report|end immediately/);
+  }
+  assert.match(notices[0][2],/Even on QUIET, check every machine/);
   assert.doesNotMatch(notices[0][2],/skip the report and dispatch/);
   assert.equal(state().armedUntil,start+180*minute);
 });
 
-test('supervisor restarts exactly its stopped watcher and preserves outstanding keys',async t=>{
-  const {root,file,state}=fixture(t);
+test('supervisor recovers a stalled watcher after confirmed delivery, preserving lease, key and ACK',async t=>{
+  const {root,file,state,options,ack,sent}=fixture(t);
   const lease=start+60*minute, pending='ROUND-'+start+'-112233445566';
   const calls=[];
   await supervise(root,thread,async recovery=>{
@@ -653,13 +660,30 @@ test('supervisor restarts exactly its stopped watcher and preserves outstanding 
       assert.equal(state().pending,pending);
       assert.equal(state().armedUntil,lease);
       assert.ok(!existsSync(file('capacity-watch.lock')));
+      await assert.rejects(watchRounds(['--arm'],{...options,recovery:true,supervisorPid:process.pid,
+        sleep:async()=>{throw Error('recovered');}}),/recovered/);
+      assert.equal(state().pending,null);
+      assert.equal(state().lastAck,pending);
+      assert.equal(state().armedUntil,lease);
+      assert.equal(state().due,start+30*minute);
+      assert.ok(existsSync(file(pending+'.ack')));
+      assert.deepEqual(sent,[]);
       return {code:0};
     }
     const p=file('capacity-watch.lock');
     mkdirSync(p);
     publish(file('round-wake.json'),{owner:createHash('sha256').update(thread).digest('hex'),
       id:lstatSync(p,{bigint:true}).ino.toString(),supervisorPid:process.pid,
-      pid:99999999,armedUntil:lease,pending,queuedAt:start});
+      pid:99999999,armedUntil:lease,pending,queuedAt:start,firedAt:start,heartbeat:start,
+      renewedAt:start,due:start+30*minute,awaiting:[],activity:{},ready:[]});
+    writeFileSync(file(pending+'.claim'),new Date(start).toISOString());
+    t.mock.timers.tick(90000);
+    assert.equal(stalledWatcher(state(),thread,99999999),false);
+    t.mock.timers.tick(1);
+    assert.equal(stalledWatcher(state(),thread,99999999),true);
+    assert.equal(stalledWatcher(state(),thread,23),false);
+    assert.equal(stalledWatcher(state(),'other',99999999),false);
+    ack(); // receipt arrived before the stalled watcher had persisted pickup
     assert.throws(()=>retireOrphan(root,thread,99999999,()=>true),/Unconfirmed/);
     assert.throws(()=>retireOrphan(root,thread,23,()=>false),/Unconfirmed/);
     return {code:1,pid:99999999,elapsed:100};
@@ -671,7 +695,13 @@ test('a supervisor never takes a lock with an uncertain send or another owner',t
   const {root,file}=fixture(t),p=file('capacity-watch.lock');
   mkdirSync(p);
   const row={owner:createHash('sha256').update(thread).digest('hex'),
-    id:lstatSync(p,{bigint:true}).ino.toString(),pid:99999999,pending:'claimed'};
+    id:lstatSync(p,{bigint:true}).ino.toString(),pid:99999999,pending:'claimed',
+    supervisorPid:process.pid,heartbeat:start,firedAt:start-1000};
+  t.mock.timers.tick(90001);
+  assert.equal(stalledWatcher({...row,pending:null},thread,row.pid),true);
+  for (const queuedAt of [null,undefined,0,true,start-1001,start+1]) {
+    assert.equal(stalledWatcher({...row,queuedAt},thread,row.pid),false);
+  }
   publish(file('round-wake.json'),row);
   assert.throws(()=>retireOrphan(root,thread,row.pid,()=>false),/Unconfirmed/);
   publish(file('round-wake.json'),{...row,owner:'foreign',pending:null});
@@ -692,11 +722,179 @@ test('the 30-minute pickup distinguishes a quiet interval from a late handback',
       next.lastAck=queued.pending;
       publish(join(options.root,'.deploy-temp/receipt-notices/round-wake.json'),next);
     }});
-    assert.match(result,/QUIET/);
+    assert.doesNotMatch(result,/QUIET/);
+    assert.match(result,/Safety check.*--report.*main PC and second PC.*dispatch.*handback/);
     acknowledged=true;
     throw Error('done');
   }),/done/);
   assert.ok(acknowledged);
+});
+
+test('one automatic safety pickup wins an exact key once, publishes once and confirms renewal',async t=>{
+  const {run,options,file,state}=fixture(t);
+  let release, result, key, reports=0;
+  const pickup=key=>watchRounds(['--round',key],{
+    ...options,foreground:true,sleep:()=>new Promise(resolve=>{release=resolve;}),
+    report:()=>{
+      assert.equal(state().lastAck,key);
+      assert.equal(state().pending,null);
+      reports++;
+      return 'one published report\n';
+    }
+  });
+  await assert.rejects(run(async age=>{
+    if (age===31) {
+      key=state().pending;
+      assert.ok(state().batch.safetyOnly);
+      const stale='ROUND-'+start+'-aaaaaaaaaaaa';
+      assert.match(await pickup(stale),/STALE/);
+      assert.ok(!existsSync(file(stale+'.ack')));
+      await assert.rejects(pickup(key+' '),/Usage/);
+      await assert.rejects(watchRounds(['--round',key],options),/Usage/);
+      const prior=state();
+      publish(file('round-wake.json'),{...prior,queuedAt:null});
+      await assert.rejects(pickup(key),/matching queued/);
+      publish(file('round-wake.json'),prior);
+      assert.ok(!existsSync(file(key+'.ack')));
+      result=pickup(key);
+      assert.match(await pickup(key),/STALE/);
+      assert.ok(existsSync(file(key+'.ack')));
+      assert.equal(reports,0);
+    }
+    if (age===32) {
+      release();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(reports,1);
+      assert.ok(existsSync(file('renew-'+state().id+'.json')));
+    }
+    if (age===33) {
+      release();
+      assert.match(await result,/one published report\nWAKE armed.*\nCheck main PC and second PC, dispatch/);
+      assert.equal(state().armedUntil,start+212*minute);
+      assert.equal(state().due,start+60*minute);
+      assert.match(await pickup(key),/STALE/);
+      assert.equal(reports,1);
+      throw Error('done');
+    }
+  }),/done/);
+});
+
+test('report failure still confirms renewal, returns a hold and cannot publish twice',async t=>{
+  const {run,options,lane,state}=fixture(t);
+  lane({decision:'waiting'});
+  let release, result, key, reports=0;
+  const pickup=()=>watchRounds(['--round',key],{...options,foreground:true,
+    sleep:()=>new Promise(resolve=>{release=resolve;}),
+    report:()=>{ reports++; throw Error('private reporter error'); }});
+  await assert.rejects(run(async age=>{
+    if(age===1) {
+      key=state().pending;
+      result=assert.rejects(pickup(),/HOLD.*publication unconfirmed.*\nWAKE armed/);
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    if(age===2) {
+      release();
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    if(age===3) {
+      release();
+      await result;
+      assert.equal(state().armedUntil,start+182*minute);
+      assert.match(await pickup(),/STALE/);
+      assert.equal(reports,1);
+      throw Error('done');
+    }
+  }),/done/);
+});
+
+test('slot-only automatic pickup preserves the direct release and never publishes a full report',async t=>{
+  const {run,options,lane,state,file}=fixture(t);
+  options.handoff=(_root,_thread,event)=>{event.lane='main';return 'slot buffered';};
+  lane({state:'working'});
+  let release,result;
+  await assert.rejects(run(async age=>{
+    if (age===1) lane({state:'released to 628'});
+    if (age===2) {
+      const {pending,batch}=state();
+      assert.equal(batch.full,false);
+      assert.equal(batch.slots[0].direct,'627 to 628');
+      result=watchRounds(['--round',pending],{...options,foreground:true,
+        sleep:()=>new Promise(resolve=>{release=resolve;}),
+        report:()=>assert.fail('no report on a slot pickup')});
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    if (age===3) {
+      release();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.ok(existsSync(file('renew-'+state().id+'.json')));
+    }
+    if (age===4) {
+      release();
+      assert.match(await result,/WAKE armed.*\nVerify explicit handoffs .*627 to 628.*gates.*Slot only.*authorized waiting lead/);
+      throw Error('done');
+    }
+  }),/done/);
+});
+
+for (const stop of ['weekly limit','watcher change']) {
+  test('automatic pickup retains the successful report and avoids renewal after '+stop,async t=>{
+    const {run,options,file,state,lane}=fixture(t);
+    lane({question:'pickup'});
+    let result,release;
+    await assert.rejects(run(async age=>{
+      if (age===1) {
+        result=watchRounds(['--round',state().pending],{...options,foreground:true,
+          sleep:()=>new Promise(resolve=>{release=resolve;}),
+          report:()=>{
+            const row=state();
+            if (stop==='weekly limit') row.activity.weeklyStopUntil=Date.now()+minute;
+            else row.id='changed';
+            publish(file('round-wake.json'),row);
+            return 'published';
+          }});
+        await new Promise(resolve=>setImmediate(resolve));
+      }
+      if (age===2) {
+        const {id}=state();
+        release();
+        if (stop==='weekly limit') assert.match(await result,/^published\nWeekly limit.*--finish\.$/);
+        else await assert.rejects(result,/published[\s\S]*HOLD.*renewal unconfirmed/);
+        assert.ok(!existsSync(file('renew-'+id+'.json')));
+        throw Error('done');
+      }
+    }),/done/);
+  });
+}
+
+test('inbox-first entry never enters pickup with pending packets, incomplete input or ambiguous arguments',t=>{
+  const {root,file}=fixture(t);
+  // The inbox scanner sits in scripts/ in the project and in exchange/scripts/ in this package.
+  const scanner=['../check-collaboration-inbox.js','../../../exchange/scripts/check-collaboration-inbox.js']
+    .map(p=>fileURLToPath(new URL(p,import.meta.url))).find(p=>existsSync(p));
+  const key='ROUND-'+start+'-aaaaaaaaaaaa';
+  const scan=(...args)=>spawnSync(process.execPath,['--no-warnings',scanner,'codex','--round',key,...args],{
+    cwd:root,encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe'],
+    env:{...process.env,COLLABORATION_SCANNER_NO_AUDIT:'1',AI_CONTENT_COLLAB_ROOT:root,
+      CODEX_THREAD_ID:'',CODEX_SESSION_ID:''}
+  });
+  assert.match(scan().stderr,/Missing collaboration inbox/);
+  assert.match(scan(key).stderr,/Usage/);
+  mkdirSync(join(root,'Claude out'));
+  assert.match(scan().stderr,/incomplete inbox/);
+  writeFileSync(join(root,'Claude out/test.md'),'pending');
+  const incoming=scan();
+  assert.equal(incoming.status,0);
+  assert.match(incoming.stdout,/1 pending Claude packet[\s\S]*Expected review binding: Packet-SHA256: Claude out\/test.md [a-f0-9]{64}/);
+  assert.match(incoming.stdout,/paused before pickup.*resume the same delivered key/);
+  assert.equal(incoming.stderr,'');
+  assert.ok(!existsSync(file(key+'.ack')));
+});
+
+test('a foreground renewal cannot become a three-hour watcher if the lock disappears',async t=>{
+  const {options,file}=fixture(t);
+  await assert.rejects(watchRounds(['--arm'],{...options,foreground:true,
+    sleep:async()=>assert.fail('entered the long watch loop')}),/supervisor/i);
+  assert.ok(!existsSync(file('capacity-watch.lock')));
 });
 
 test('restart keeps the prior lease, schedule, and idle cursor, never extends a stopped lease',async t=>{

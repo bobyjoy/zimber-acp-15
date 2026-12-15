@@ -1,0 +1,141 @@
+// One local command owns the verification and the path-limited commit.
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isAcpFile } from './acp-files.mjs'
+
+const here = fileURLToPath(import.meta.url)
+const root = resolve(dirname(here), '../..')
+const suite = 'scripts/codex-acp/'
+
+function git(cwd, ...args) {
+  const result = spawnSync('git', ['--literal-pathspecs', ...args], {
+    cwd, encoding: 'utf8', windowsHide: true, timeout: 60000
+  })
+  if (result.status !== 0) throw new Error(result.error?.message || result.stderr.trim().slice(-400) ||
+    result.stdout.trim().slice(-400) || 'Git failed')
+  return result.stdout.trimEnd()
+}
+
+function checkPaths(cwd, files) {
+  if (!files.length) throw new Error('Provide the ACP paths you own after --')
+  for (const file of files) {
+    if (!/^[\w. /-]+$/.test(file) || file.startsWith('-') ||
+        file.split('/').some(part => !part || part === '.' || part === '..') || !isAcpFile(file)) {
+      throw new Error('Not an explicit ACP source path: ' + file)
+    }
+    const full = join(cwd, file)
+    if (!lstatSync(full).isFile() || relative(realpathSync(cwd), realpathSync(full)).replaceAll('\\', '/') !== file) {
+      throw new Error('Expected a regular file in this checkout: ' + file)
+    }
+  }
+}
+
+function snapshot(cwd, files) {
+  if (git(cwd, 'branch', '--show-current') !== 'dev' ||
+      relative(realpathSync(cwd), realpathSync(git(cwd, 'rev-parse', '--show-toplevel'))) !== '') {
+    throw new Error('Use the local dev checkout')
+  }
+  for (const name of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge']) {
+    if (existsSync(resolve(cwd, git(cwd, 'rev-parse', '--git-path', name)))) {
+      throw new Error('Finish the existing Git operation first')
+    }
+  }
+  checkPaths(cwd, files)
+  const staged = git(cwd, 'diff', '--cached', '--name-only', '-z', '--', ...files).split('\0')
+  for (const file of staged.filter(Boolean)) {
+    if (git(cwd, 'diff', '--name-only', '--', file)) throw new Error('Partially staged: ' + file)
+  }
+  const hash = createHash('sha256')
+  for (const file of files) {
+    hash.update(file).update('\0').update(createHash('sha256').update(readFileSync(join(cwd, file))).digest())
+  }
+  return git(cwd, 'rev-parse', 'HEAD') + ':' + hash.digest('hex')
+}
+
+export function verificationPlan(cwd, files) {
+  const tests = new Set()
+  const checks = []
+  for (const file of files) {
+    if (file.endsWith('.md')) {
+      tests.add(suite + 'order-status.test.mjs')
+      continue
+    }
+    if (file === 'scripts/framework/gate-slot.sh') {
+      tests.add('scripts/framework/heavy-priority.test.cjs')
+      tests.add('scripts/framework/heavy-run.test.cjs')
+      continue
+    }
+    if (file === 'scripts/framework/landing-build.sh') {
+      // Includes bash -n and parity with the detached full type checker.
+      tests.add('scripts/framework/heavy-detached.test.cjs')
+      continue
+    }
+    if (!/\.[cm]?js$/.test(file)) throw new Error('No verification mapping for ' + file)
+    checks.push(['--check', file])
+    const test = file.replace(/(?:\.test)?(\.[cm]?js)$/, '.test$1')
+    if (existsSync(join(cwd, test))) tests.add(test)
+    else if (file.startsWith(suite)) tests.add(suite + 'round-report.test.mjs')
+    else throw new Error('Missing test for ' + file)
+  }
+  return checks.concat([['--test', '--test-reporter=tap', '--test-concurrency=1', ...tests]])
+}
+
+function verify(cwd, files) {
+  const folder = join(cwd, '.deploy-temp')
+  mkdirSync(folder, { recursive: true })
+  const log = join(folder, 'acp-save-' + Date.now() + '-' + process.pid + '.log')
+  const fd = openSync(log, 'wx')
+  console.log('Verification log ' + log)
+  const env = { ...process.env, TEST_MODE: 'true', NODE_ENV: 'test' }
+  delete env.NODE_TEST_CONTEXT
+  let totals
+  try {
+    for (const args of verificationPlan(cwd, files)) {
+      const run = spawnSync(process.execPath, args, {
+        cwd, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd],
+        env
+      })
+      if (run.status !== 0) throw new Error(run.error?.message || 'Verification failed (' + run.status + ')')
+    }
+  } finally {
+    closeSync(fd)
+    totals = readFileSync(log, 'utf8')
+    console.log(totals.split(/\r?\n/).filter(line =>
+      /^(not ok |# (tests|pass|fail|skipped|cancelled) )/.test(line)).slice(-20).join('\n'))
+  }
+  if (!/^# pass [1-9]\d*\s*$/m.test(totals) || /^# (fail|cancelled) [1-9]/m.test(totals)) {
+    throw new Error('No confirmed passing test run')
+  }
+}
+
+export function saveAcp(cwd, input) {
+  const files = [...new Set(input)].sort()
+  const before = snapshot(cwd, files)
+  if (!git(cwd, 'status', '--porcelain', '--untracked-files=all', '--', ...files)) {
+    console.log('No ACP edits in the requested paths')
+    return
+  }
+  verify(cwd, files)
+  if (snapshot(cwd, files) !== before) throw new Error('HEAD or tested files changed during verification')
+  git(cwd, 'add', '--', ...files)
+  git(cwd, 'diff', '--cached', '--check', '--', ...files)
+  if (snapshot(cwd, files) !== before) throw new Error('HEAD or tested files changed before commit')
+  const message = 'acp: verify and save ' + files.map(file => file.split('/').at(-1)).join(', ')
+  console.log(git(cwd, 'commit', '--only', '-m', message.slice(0, 120), '--', ...files))
+  const changed = git(cwd, 'diff-tree', '--no-commit-id', '-r', '--name-only', '-z', 'HEAD').split('\0').filter(Boolean)
+  if (changed.some(file => !files.includes(file))) throw new Error('Unexpected path in commit, inspect HEAD')
+  console.log('Saved on local dev ' + git(cwd, 'rev-parse', '--short=10', 'HEAD') + ' (' + changed.length + ' paths)')
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === here) {
+  try {
+    if (process.argv[2] !== '--') throw new Error('Usage: node scripts/codex-acp/acp-save.mjs -- <relative paths>')
+    saveAcp(root, process.argv.slice(3))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
+}

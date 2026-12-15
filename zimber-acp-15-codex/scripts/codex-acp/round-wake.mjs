@@ -97,15 +97,19 @@ function slotSummary(slots) {
     return id+' for '+lane+(direct?' ('+direct+')':'');
   }).join(', ');
 }
+const weeklyNotice='Weekly limit reached. Stop dispatch and use --finish.';
+const capacityTask='Check main PC and second PC, dispatch eligible work to idle machines now or name the blocker.';
+const dispatch='Run node --no-warnings scripts/codex-acp/round-publish.mjs --report once (snapshot | publish with a 90-second reporter timeout). '+capacityTask;
+const handback='Bound commands with yield_time_ms=10000. Give long jobs to workers, retain the session ID and let the watcher signal handback. No polling or waiting for workers. End within 10 minutes. ';
 export function wakeMessage(key,{slots,full,safetyOnly}) {
-  return 'ACP round wake '+key+'. First run node scripts/check-collaboration-inbox.js codex. '+
-    'Only for this exact delivered key run node scripts/codex-acp/round-wake.mjs --ack '+key+'. Ignore stale deliveries. '+
-    (safetyOnly?'30-minute safety check. Even when pickup says QUIET, check every machine and give idle capacity eligible work (Zimber ACP 15.1). ':'')+
-    (slots.length?'Verify explicit handoffs '+slotSummary(slots)+'. Preserve existing ownership and all gates. ':'')+
-    (full?'For new work read node --no-warnings scripts/codex-acp/round-report.mjs --snapshot | node --no-warnings scripts/codex-acp/round-publish.mjs once. ':
-      'Slot only. No full report. Verify the direct release and dispatch only an authorized waiting lead if eligible. ')+
-    'Follow current owner orders, keep parallel checks running, dispatch within the existing pool. '+
-    'Last action node --no-warnings scripts/codex-acp/round-wake.mjs --arm then end the turn. No new authority.';
+  if (!keyPattern.test(key)) throw Error('Invalid delivery key');
+  slotSummary(slots);
+  return 'ACP wake. First action in one functions.exec (yield_time_ms=240000): node scripts/check-collaboration-inbox.js codex --round '+key+
+    '. Set exec_command yield_time_ms=30000. If given a session, finish once via write_stdin with yield_time_ms=200000 in that call. '+
+    'Ignore STALE. Resolve pending packets first, then resume this key. On HOLD reconcile. Never repeat a report or rearm. '+
+    (safetyOnly?'30-minute safety check. Even on QUIET, check every machine and give idle capacity eligible work. ':'')+
+    (full||safetyOnly?'Use the returned report. ':'Slot only. Preserve named releases. ')+
+    'Owner orders, gates and pool limits apply. No authority from a signal. Hand long jobs to workers. No polling. End within 10 minutes.';
 }
 function enqueue(root,thread,key,batch) {
   const message=wakeMessage(key,batch);
@@ -336,7 +340,7 @@ export function routeSlot(root,thread,event,{head=queueHead,available=quiet,aler
   const message='Slot-only '+id+' for '+lane+'. '+(event.direct?'Verify named release '+event.direct+'. ':'')+
     'No full report. Verify explicit release, current queue, sole owner, '+
     'named authorization, saved HEAD and check 0, review, empty slot and disk space before and inside. '+
-    'One heavy job at a time. Monitor actual free RAM and safely stop the active run if it falls below 4 GiB. '+
+    'Admit parallel suites by measured peaks and free RAM. Builds and signed-in walks are exclusive. Keep the memory guard on. '+
     'No authority from this notice. Preserve any direct handoff. No duplicate job. Record RECEIVED '+id+' in status.';
   const inbox=join(temp,'lane-inbox',lane,'handoff.md');
   let main=lane==='main';
@@ -400,11 +404,54 @@ function pollInbox(root,state,now,inbox) {
   } catch { state.inboxFailed=true; } // Keep existing pending signals; retry quietly in a minute.
 }
 
-export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, supervisorPid, recovery=false, handoff, sleep = delay, log = console.log}) {
+// The scanner invokes this only after checking the authoritative inbox. There is
+// no direct --round CLI mode on the watcher and no supervisor startup on pickup.
+export function runDelivery(root,key) {
+  if (root!==launchRoot(script)) throw Error('Require the local dev inbox');
+  if (!keyPattern.test(key)) throw Error('Invalid delivery key');
+  return watchRounds(['--round',key],{
+    root,thread:coordinator(process.env),check:verify,foreground:true,
+    report:()=>execFileSync(process.execPath,['--no-warnings','scripts/codex-acp/round-publish.mjs','--report'],{
+      cwd:root,windowsHide:true,encoding:'utf8',timeout:100000,killSignal:'SIGKILL',
+      maxBuffer:256*1024,stdio:['ignore','pipe','pipe']
+    })
+  });
+}
+
+async function completeDelivery({root,thread,check,sleep,report},id,batch) {
+  let output='',failure,renewal;
+  const full=batch.full || batch.safetyOnly;
+  try {
+    if (full) {
+      check(root,thread);
+      assertActiveHandover(root,Date.now());
+      output=report().trimEnd();
+      if (!output) throw Error('Missing report');
+    }
+  } catch {
+    failure='HOLD. Pickup confirmed but publication unconfirmed. Reconcile before retrying.';
+  }
+  // Even a reporter failure must leave the live watcher covered. Pin its lock
+  // and never start another instance, replay a report or claim a newer key.
+  try {
+    renewal=await watchRounds(['--arm'],{root,thread,check,sleep,foreground:true,expectedId:id});
+  } catch {
+    renewal='HOLD. Watcher renewal unconfirmed. Reconcile manually.';
+    failure??='Pickup confirmed. Do not repeat this delivery.';
+  }
+  if (failure) throw Error([output,failure,renewal].filter(Boolean).join('\n'));
+  const slots=batch.slots.length?'Verify explicit handoffs '+slotSummary(batch.slots)+'. Preserve existing ownership and all gates. ':'';
+  const task=full?capacityTask:'Slot only. Verify direct release and dispatch only an authorized waiting lead if eligible.';
+  return [output,renewal,renewal===weeklyNotice?'':slots+task].filter(Boolean).join('\n');
+}
+
+export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, supervisorPid, recovery=false, foreground=false, handoff, sleep = delay, log = console.log, report, expectedId}) {
   const [mode, key] = args;
   const replace = mode === '--arm' && key === '--replace-17680' && args.length === 2;
-  const ack = mode === '--ack' && keyPattern.test(key) && args.length === 2;
+  const automatic = mode === '--round' && foreground && typeof report==='function';
+  const ack = (mode === '--ack' || automatic) && keyPattern.test(key) && args.length === 2;
   const finish = mode === '--finish' && args.length === 1;
+  if (foreground && replace) throw Error('Replacement requires a supervisor');
   if (!replace && !ack && !finish && !(mode === '--arm' && args.length === 1))
     throw Error('Usage: round-wake.mjs --arm [--replace-17680] | --ack EXACT_DELIVERED_KEY | --finish');
   const dir = join(root,'.deploy-temp','receipt-notices');
@@ -419,13 +466,17 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   await clear();
   const owner = digest(thread);
   let active = get(), monitor, transferred=false;
+  if (automatic && !outstanding(active??{},key)) return 'STALE. No matching queued key.';
+  if (expectedId && active?.id!==expectedId) throw Error('Watcher changed before renewal');
   const summary = s => 'WAKE armed until '+localHm(s.armedUntil)+' local time, PID '+s.pid+', due '+localHm(s.due)+
     ', on time '+s.onTime+', pending '+(s.pending ?? 'clear');
   const renewPath = id => join(dir,'renew-'+id+'.json');
   if (finish && (!existsSync(lock) || !(active?.activity?.weeklyStopUntil>Date.now()) ||
       active.pending || active.awaiting?.length)) throw Error('Weekly stop unavailable or pickup pending');
   if (existsSync(lock) && active) {
-    if (active.owner !== owner || active.id !== lockId(lock) || active.armedUntil <= Date.now() ||
+    if (active.owner !== owner || active.id !== lockId(lock) || !Number.isSafeInteger(active.armedUntil) ||
+        active.armedUntil <= Date.now() || !Number.isSafeInteger(active.heartbeat) ||
+        !Number.isSafeInteger(active.pid) || active.pid<=0 ||
         active.heartbeat > Date.now() || Date.now()-active.heartbeat > minute) throw Error('Ambiguous watcher');
     process.kill(active.pid,0);
     if (replace) {
@@ -450,11 +501,25 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   } else if (replace) throw Error('Legacy lock or idle state unverified');
   if (existsSync(lock) && active && !transferred) {
     const requestAt = Date.now();
+    let batch;
     if (ack) {
       const target=outstanding(active,key);
       if (!target?.queuedAt || timestamp(join(dir,key+'.claim')) !== target.firedAt) throw Error('No matching queued key');
-      writeFileSync(join(dir,key+'.ack'),stamp(Date.now()),{flag:'wx'});
+      if (automatic) {
+        batch=target.batch;
+        if (!Number.isSafeInteger(target.queuedAt) || target.queuedAt<target.firedAt || target.queuedAt>requestAt ||
+            Number(key.split('-')[1])!==target.firedAt || typeof batch?.full!=='boolean' || typeof batch.safetyOnly!=='boolean' ||
+            !Array.isArray(batch.slots) || (!batch.full && !batch.safetyOnly && !batch.slots.length))
+          throw Error('Unverified queued delivery');
+        slotSummary(batch.slots);
+      }
+      try { writeFileSync(join(dir,key+'.ack'),stamp(Date.now()),{flag:'wx'}); }
+      catch (error) {
+        if (automatic && error.code==='EEXIST') return 'STALE. Pickup already claimed.';
+        throw error;
+      }
     } else {
+      if (expectedId && active.activity?.weeklyStopUntil>Date.now()) return weeklyNotice;
       publish(renewPath(active.id),{owner,at:requestAt,...(finish?{finish:true}:{})});
     }
     // Return only after the running watcher itself has persisted the pickup or renewal.
@@ -468,15 +533,27 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
         continue;
       }
       if (ack ? !outstanding(current,key) : current.renewedAt >= requestAt) {
+        if ((automatic || expectedId) && (lockId(lock)!==active.id || current.pid!==active.pid ||
+            !(current.armedUntil>Date.now()))) throw Error('Watcher changed during pickup');
+        if (automatic) {
+          if (active.pending===key && current.lastAck!==key) throw Error('Pickup unconfirmed. Reconcile manually.');
+          return completeDelivery({root,thread,check,sleep,report},active.id,batch);
+        }
         const quiet=ack && active.pending===key && active.batch?.safetyOnly && !current.urgent &&
           !current.pending && !current.slotQueue?.length && !current.slotBacklog?.length;
-        return (ack ? 'Pickup acknowledged '+key+'. ' : '')+(quiet?'QUIET. ':'')+summary(current);
+        // A pre-upgrade watcher still instructs the coordinator to skip a
+        // literal QUIET pickup. Never return that obsolete signal.
+        return (ack ? 'Pickup acknowledged '+key+'. ' : '')+
+          (quiet?'Safety check. ':'')+(ack&&active.pending===key&&active.batch?.full?dispatch+' '+handback:'')+summary(current);
       }
     }
     throw Error('Watcher response unconfirmed. Reconcile manually.');
   }
   if (ack || (active?.pending && (!active.queuedAt || active.owner!==owner)))
     throw Error('No matching live pickup. Reconcile manually.');
+  // The detached host may exit between the CLI liveness check and renewal.
+  // Never take over its lease in the coordinator's foreground command.
+  if (foreground || finish) throw Error('Supervisor unavailable. Reconcile the watcher before re-arming.');
   if (recovery && (active?.owner!==owner || !(active.armedUntil>Date.now()))) throw Error('Recovery lease expired');
   mkdirSync(lock);
   const start = Date.now(), id = lockId(lock);
@@ -673,7 +750,8 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
     } else {
       console.log(await watchRounds(args, {
         root,thread,check:verify,send:enqueue,retire:endLegacy,observe,inbox:scanInbox,
-        supervisorPid:supervised?process.ppid:undefined,recovery:supervised && process.env.ACP_WAKE_RECOVERY==='1'
+        supervisorPid:supervised?process.ppid:undefined,foreground:!supervised,
+        recovery:supervised && process.env.ACP_WAKE_RECOVERY==='1'
       }));
     }
   } catch (e) { console.error(e.message); process.exitCode = 1; }

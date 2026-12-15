@@ -14,7 +14,12 @@ export function sampleCall(meta,at,now,cursor) {
   if (at<=now-hour||at>now) return;
   // input_tokens already includes cached_input_tokens. Output is excluded.
   const input=Number(/"last_token_usage":\{[^{}]*?"input_tokens":(\d+)(?:,|\})/.exec(meta)?.[1]);
-  if (Number.isSafeInteger(input)&&input>0) (cursor.calls??=[]).push([at,input]);
+  if (Number.isSafeInteger(input)&&input>0) {
+    const call=[at,input];
+    (cursor.calls??=[]).push(call);
+    return call;
+  }
+  cursor.missingInputAt=at;
 }
 
 export function contextLine({sum,count}={}) {

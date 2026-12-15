@@ -1,0 +1,91 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { saveAcp, verificationPlan } from './acp-save.mjs'
+
+const card = '.planning/codex/WORKER-CARD.md'
+const spec = 'scripts/codex-acp/order-status.test.mjs'
+const passing = "import test from 'node:test'; test('card', () => {})\n"
+
+function scratch(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-save-'))
+  t.after(() => rmSync(cwd, { force: true, recursive: true }))
+  const git = (...args) => execFileSync('git', args, {
+    cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+  }).trim()
+  git('init', '-q', '-b', 'dev')
+  git('config', 'user.name', 'Local test')
+  git('config', 'user.email', 'local@example.invalid')
+  git('config', 'commit.gpgSign', 'false')
+  git('config', 'core.hooksPath', '.git/empty-hooks')
+  const put = (path, text) => writeFileSync(join(cwd, path), text)
+  mkdirSync(join(cwd, '.planning/codex'), {recursive:true})
+  mkdirSync(join(cwd, 'scripts/codex-acp'), {recursive:true})
+  put(card, 'initial\n')
+  put(spec, passing)
+  git('add', '--', card, spec)
+  git('commit', '-qm', 'seed')
+  put(card, 'updated\n')
+  return { cwd, git, put }
+}
+
+test('one invocation saves selected green paths and leaves other staged work intact', t => {
+  const {cwd, git, put} = scratch(t)
+  put('separate.txt', 'other\n')
+  git('add', '--', 'separate.txt')
+  put('scripts/codex-acp/round-report.mjs', 'export const value = 1\n')
+  put('scripts/codex-acp/round-report.test.mjs', passing)
+  const files = [card, 'scripts/codex-acp/round-report.mjs', 'scripts/codex-acp/round-report.test.mjs']
+  saveAcp(cwd, files)
+  assert.deepEqual(git('diff', '--name-only', 'HEAD~', 'HEAD').split('\n'), files)
+  assert.equal(git('diff', '--cached', '--name-only'), 'separate.txt')
+  saveAcp(cwd, files)
+  assert.equal(git('rev-list', '--count', 'HEAD'), '2')
+})
+
+test('red or empty tests and edits during the run cannot save a card', t => {
+  const {cwd, git, put} = scratch(t)
+  for (const body of [
+    "import test from 'node:test'; test('red', () => { throw Error('failed') })\n",
+    "import test from 'node:test'; test.skip('no checks', () => {})\n",
+    passing + "import fs from 'node:fs'; fs.appendFileSync('" + card + "', 'concurrent')\n"
+  ]) {
+    put(spec, body)
+    assert.throws(() => saveAcp(cwd, [card]), /Verification failed|confirmed passing|changed during/)
+    assert.equal(git('rev-list', '--count', 'HEAD'), '1')
+    assert.equal(git('diff', '--cached', '--name-only'), '')
+  }
+})
+
+test('no broad selection, traversal, partial staging or lane branches', t => {
+  const {cwd, git, put} = scratch(t)
+  for (const path of ['.', 'scripts/codex-acp/*.mjs', '../WORKER-CARD.md', 'src/app.ts', ':/*']) {
+    assert.throws(() => saveAcp(cwd, [path]), /explicit ACP/)
+  }
+  git('add', '--', card)
+  put(card, 'later\n')
+  assert.throws(() => saveAcp(cwd, [card]), /Partially staged/)
+  git('branch', '-m', 'lane')
+  assert.throws(() => saveAcp(cwd, [card]), /local dev/)
+})
+
+test('deduplicates suites when several paths use the same test', t => {
+  const {cwd} = scratch(t)
+  assert.deepEqual(verificationPlan(cwd, [card, spec]).at(-1).filter(p => p === spec), [spec])
+  assert.equal(verificationPlan(cwd, ['scripts/framework/landing-build.sh']).at(-1).at(-1),
+    'scripts/framework/heavy-detached.test.cjs')
+  assert.deepEqual(verificationPlan(cwd, ['scripts/framework/gate-slot.sh']).at(-1).slice(-2),
+    ['scripts/framework/heavy-priority.test.cjs','scripts/framework/heavy-run.test.cjs'])
+  assert.throws(() => verificationPlan(cwd, ['scripts/framework/unknown.sh']), /No verification/)
+})
+
+test('a script syntax error leaves the entire selection out of the index', t => {
+  const {cwd, git, put} = scratch(t)
+  put(spec, 'export const ???\n')
+  assert.throws(() => saveAcp(cwd, [card, spec]), /Verification failed/)
+  assert.equal(git('diff', '--cached', '--name-only'), '')
+  assert.equal(git('rev-list', '--count', 'HEAD'), '1')
+})

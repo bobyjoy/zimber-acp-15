@@ -10,6 +10,7 @@ paste-text for Codex.
 |---|---|
 | `tick.sh` | Sleeps 30 minutes, prints the checklist and the report, then exits. The exit wakes the Claude session. |
 | `coord-health.cjs` | The report covers the coordinator's context size and compactions, its reads, loops and polling, and its workers (idle, silent, context). It also covers landings and the time since the last one, how far each lane is behind the base branch, idle capacity on the second PC, free memory and the heavy-job slot, open owner questions, whether rule files are committed, and gaps between turns. |
+| `speed-check.mjs` | New in 15.2. The speed rules, measured from records: build and walk minutes per lane, a rebuild after a passed build with no app file changed (REUSE MISS), dev merges into lanes that carry no app files, landings and the time since the last one, rule and ACP-script commits since the rules were sent and ACP files left uncommitted, workers and tokens per lane against the step-aside budget, and the heavy-job slot and queue. `tick.sh` runs it after `coord-health.cjs`. |
 | `codex-eff.mjs` | Token efficiency for the last 30 minutes, per thread: cache hit %, average and peak context, cache misses, unchanged rereads, repeated identical calls, short waits, outputs over 30 KB and the weekly-usage pace. `coord-health.cjs` runs it. |
 
 ## Setup
@@ -26,8 +27,16 @@ Node 22.5 or newer is required (`node:sqlite`). Set these variables:
 | `ACP_SECOND_PC_LINK` | `~/.claude/second-pc-link` | The shared folder of the second PC (jobs-sent, results, heartbeat-secondpc.txt) |
 | `ACP_MERGE_SINCE` | `7.days` | How far back to count lane merges |
 | `ACP_TZ_OFFSET_HOURS` | this PC's offset | The time zone used in the report |
+| `ACP_RULES_SINCE` | the start of the window | speed-check: when the current speed rules were sent (ISO time); work after it is marked, and a miss after it counts |
+| `ACP_EVIDENCE_DIR` | `.deploy-temp` | speed-check: the evidence folder in each tree where heavy-detached writes `run.json` and `result.json` |
+| `ACP_RULE_PATHS` | `.planning/codex,scripts/codex-acp,scripts/framework` | speed-check: the rule and ACP-script paths whose commits and uncommitted edits it reports |
+| `ACP_NON_APP` | none | speed-check: more path prefixes that are not app input, comma-separated (planning, scripts, agent folders and the exchange folders are built in) |
+| `ACP_LANE_PATTERN` | `(\d{3,4})` | speed-check: the regular expression that finds the lane number in a worker's agent path |
+| `ACP_LANE_TOKEN_BUDGET_M` | `70` | speed-check: the step-aside token budget per lane, in millions |
 
-Start it from the monitoring session as a background command:
+The speed check can also run alone: `node tools/codex-health/speed-check.mjs [sinceISO]` (default: today from local midnight).
+
+Start the tick from the monitoring session as a background command:
 
 ```bash
 bash tools/codex-health/tick.sh 1800

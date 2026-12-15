@@ -28,6 +28,19 @@ function alive(pid) {
   catch (e) { if (e.code==='ESRCH') return false; throw e; }
 }
 
+// Pending means either delivery is in flight or an ACK is outstanding.
+// Only the latter has a persisted send time and can survive a restart.
+function deliveryKnown(row) {
+  return !row.pending || Number.isSafeInteger(row.queuedAt) && row.queuedAt>0 &&
+    row.queuedAt<=row.heartbeat && row.queuedAt>=row.firedAt;
+}
+
+export function stalledWatcher(row,thread,pid,now=Date.now()) {
+  return row?.pid===pid && Number.isSafeInteger(pid) && pid>0 &&
+    row.supervisorPid===process.pid && row.owner===owner(thread) &&
+    Number.isSafeInteger(row.heartbeat) && now-row.heartbeat>90000 && deliveryKnown(row);
+}
+
 // Retire only a verifiably abandoned lock. Never erase the queue, receipts,
 // schedule, cursor, or a claim whose delivery may have been interrupted.
 export function retireOrphan(root,thread,expected,live=alive) {
@@ -36,7 +49,7 @@ export function retireOrphan(root,thread,expected,live=alive) {
   const current=state(root), st=lstatSync(path,{bigint:true});
   if (current?.owner!==owner(thread) || current.pid!==expected ||
       live(expected) || current.id!==st.ino.toString() || !st.isDirectory() ||
-      st.isSymbolicLink() || readdirSync(path).length || current.pending && !current.queuedAt)
+      st.isSymbolicLink() || readdirSync(path).length || !deliveryKnown(current))
     throw Error('Unconfirmed watcher ownership or delivery');
   renameSync(path,join(notices(root),'ended-'+current.id+'-'+expected+'.lock'));
 }
@@ -53,7 +66,7 @@ export async function supervise(root,thread,run,sleep=delay) {
     if (result.code===0 && (!result.pid || current?.pid!==result.pid || current.armedUntil<=Date.now())) return;
     if (current?.owner!==owner(thread) || current.pid!==result.pid ||
         current.supervisorPid!==process.pid || !(current.armedUntil>Date.now()) ||
-        current.pending && !current.queuedAt) throw Error('Restart not safe');
+        !deliveryKnown(current)) throw Error('Restart not safe');
     retireOrphan(root,thread,result.pid);
     if (result.elapsed>60000) failed=0;
     // Back off without starting a second delivery or extending the lease.
@@ -74,9 +87,7 @@ function runWatcher(root,thread,cli,recovery) {
     // The ChildProcess handle belongs to this launch, never a PID found in a file.
     const monitor=setInterval(()=>{
       try {
-        const row=state(root);
-        if (row?.pid===child.pid && row.supervisorPid===process.pid && row.owner===owner(thread) &&
-            Date.now()-row.heartbeat>90000 && !row.pending) child.kill();
+        if (stalledWatcher(state(root),thread,child.pid)) child.kill();
       } catch { /* An unreadable state is not authority to terminate a process. */ }
     },15000);
     child.once('error',e=>{clearInterval(monitor);reject(e);});
@@ -92,7 +103,7 @@ export async function armDetached(root,thread) {
   const prior=state(root);
   if (prior?.owner && prior.owner!==owner(thread)) throw Error('Watcher owner changed');
   if (prior?.pid && alive(prior.pid)) throw Error('Watcher still present');
-  const cli=execFileSync('where.exe',['codex.exe'],{windowsHide:true,encoding:'utf8'}).split(/\r?\n/)[0];
+  const cli=execFileSync('where.exe',['codex.exe'],{windowsHide:true,encoding:'utf8',timeout:5000}).split(/\r?\n/)[0];
   if (!/\\codex\.exe$/i.test(cli) || !existsSync(cli)) throw Error('No coordinator CLI');
   const args=[process.execPath,supervisor,thread,Buffer.from(cli).toString('hex')];
   const command='"'+args[0]+'" --no-warnings '+args.slice(1).join(' ');

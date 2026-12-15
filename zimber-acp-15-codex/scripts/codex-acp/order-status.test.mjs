@@ -1,16 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync,mkdirSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,unlinkSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
-import {orderGaps,orderStatus} from './order-status.mjs';
+import {orderGaps,orderSnapshot,orderStatus} from './order-status.mjs';
 import {currentBoard,render,boardRows} from './round-report.mjs';
 import {decode} from './round-publish.mjs';
 
 const now=Date.parse('2026-12-13T16:30:00Z'),hour=3600000;
 const docs='.planning/codex/',dev='.planning/workstreams/dev/';
-const log=dev+'OWNER-QUESTIONS.md',card=docs+'WORKER-CARD.md',handback=docs+'THURSDAY-HANDBACK.md';
+const log=dev+'OWNER-QUESTIONS.md',card=docs+'WORKER-CARD.md',handback=docs+'HANDBACK-NOTES.md';
 const id='2026-12-13-1633',order='<!-- acp-order:'+id+' -->',cover='<!-- acp-covers:'+id+' -->';
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'acp-order20-'));
@@ -44,10 +44,31 @@ test('dirty counts include staged, unstaged, untracked and deleted rules, dedupl
   write(card,'unstaged');write(docs+'leads/628.md','new charter');unlinkSync(join(root,handback));
   write(dev+'DISPATCH-BOARD-NOW.md','generated');write(dev+'lanes/633.json','{}');
   const result=orderStatus(root,now);
-  assert.match(result,/dirty 3 /);
-  assert.doesNotMatch(result,/THURSDAY-HANDBACK/);
+  assert.match(result,/dirty 4 /);
+  assert.match(result,/HANDBACK-NOTES/);
   for (const name of ['AGENTS','WORKER-CARD','leads/628']) assert.ok(result.includes(name));
   assert.doesNotMatch(result,/DISPATCH|lanes\/633/);
+});
+test('a stale untracked tool keeps its first observation through publish and re-edit, then clears on commit',t=>{
+  const {root,write,commit}=fixture(t);
+  const tool='scripts/codex-acp/New Decision.mjs';
+  write(dev+'lanes.bootstrap.json','{}');
+  write(tool,'// rule');utimesSync(join(root,tool),new Date(now),new Date(now-hour));
+  const sample={board:currentBoard(join(root,dev),now),notes:[],questions:'## Open\nNone.\n',checkpoint:'DELIVERY 60m',resources:'RAM ?'};
+  const round=(at,previous={})=>{
+    const data=orderSnapshot(root,at,undefined,previous.acpSince);
+    const result=render({...sample,now:at,previous,data});
+    return decode(Buffer.from(JSON.stringify(result)).toString('base64'),previous,at);
+  };
+  const first=round(now);
+  assert.match(first.report,/^ACP dev .*dirty 1 New\?Decision.mjs 60m MISS/m);
+  write(tool,'// additional edit');utimesSync(join(root,tool),new Date(now),new Date(now));
+  const second=round(now+60000,first.state);
+  assert.match(second.report,/^ACP dev .*dirty 1 New\?Decision.mjs 61m MISS/m);
+  commit(tool);
+  const third=round(now+120000,second.state);
+  assert.match(third.report,/^ACP dev .*dirty 0 \|/m);
+  assert.deepEqual(third.state.acpSince,{});
 });
 test('active card budgets count exact on-disk bytes, including UTF-8 and local edits',t=>{
   const {root,write}=fixture(t),coordinator=docs+'COORDINATOR-START.md';

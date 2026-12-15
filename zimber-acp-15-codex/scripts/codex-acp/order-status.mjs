@@ -2,6 +2,7 @@
 import {execFileSync} from 'node:child_process';
 import {lstatSync,readFileSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
+import {dirtyAcp} from './acp-files.mjs';
 
 const docs='.planning/codex/', log='.planning/workstreams/dev/OWNER-QUESTIONS.md';
 const cards=['COORDINATOR-START.md','WORKER-CARD.md','LESSONS.md','handover-2026-12-12/OWNER-RULES.md'].map(s=>docs+s);
@@ -70,6 +71,9 @@ function read(root,file,over) {
   return readFileSync(path,'utf8');
 }
 export function orderStatus(root,now,decisions) {
+  return orderSnapshot(root,now,decisions).acp;
+}
+export function orderSnapshot(root,now,decisions,previous) {
   const over=[];
   const git=(...args)=>execFileSync('git',['--no-optional-locks',...args],{cwd:root,windowsHide:true,
     timeout:5000,encoding:'utf8',stdio:['ignore','pipe','pipe']});
@@ -77,24 +81,20 @@ export function orderStatus(root,now,decisions) {
     const seconds=git('log','-1','--format=%ct','refs/heads/dev','--',...files).trim();
     return /^\d+$/.test(seconds)?Number(seconds)*1000:undefined;
   };
-  let dev='?',dirty='?',missing='?',due='?';
+  let dev='?',missing='?',due='?';
   try {
     const at=last(paths);
     if (at) dev=stamp(at);
     const consolidated=last(cards);
     due=!consolidated?'DUE':consolidated>now?'?':consolidated+period<=now?'DUE':'by '+stamp(consolidated+period);
   } catch { /* never infer a recent consolidation */ }
-  try {
-    const changed=git('status','--porcelain=v1','-z','--no-renames','--untracked-files=all','--',...paths)
-      .split('\0').filter(Boolean).map(s=>s.slice(3).replace(docs,'').replace('.planning/workstreams/dev/','')
-        .replace('handover-2026-12-12/','').replace(/\.md$/,'').replace(/[^\w./-]/g,'?'));
-    dirty=String(changed.length)+(changed.length?' '+changed.slice(0,4).join(',')+(changed.length>4?' +'+(changed.length-4):''):'');
-  } catch { /* unknown */ }
+  const {dirty,since}=dirtyAcp(root,git,now,previous);
   try {
     const sources=cards.map(path=>{try { return read(root,path,over); } catch { return ''; }});
     const gaps=orderGaps(decisions??read(root,log),sources);
     missing=gaps.length?gaps.join(',')+(gaps.some(id=>id.endsWith('*'))?' (*unmarked)':''):'none';
   } catch { /* unknown */ }
-  return 'ACP dev '+dev+' local time | dirty '+dirty+' | uncovered '+missing+' | consolidate '+due+
+  const acp='ACP dev '+dev+' local time | dirty '+dirty+' | uncovered '+missing+' | consolidate '+due+
     (over.length?' | OVER BUDGET '+over.join(', '):'');
+  return {acp,acpSince:since};
 }

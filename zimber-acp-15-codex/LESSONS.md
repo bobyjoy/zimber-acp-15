@@ -271,3 +271,72 @@ Use the approved test account and its limits for safety. Follow [Testing a runni
 At 19:55 the second PC had received no new job since 01:04. The report showed a current heartbeat, zero recent unresolved jobs and twelve older records without their names or ages. One review had been reporting “running” for over two days. The card consolidation had removed the second PC from both active cards.
 
 Report the last dispatch, idle time and every overdue result. Check the remote evidence before retrying or closing a job. Assign eligible work to idle resources each round. When consolidating cards, compare the before and after inventories of orders, machines, services and accounts.
+
+## 2026-12-15 | Speed and cost rules, with their reasons (Zimber ACP 15.2)
+
+These rules came from one day of measured delivery: a landing at 05:31 local time, then about 14 hours with no landing while
+the weekly meter rose from 2% to 24%. The live wording is in COORDINATOR-START.md and WORKER-CARD.md.
+
+**Long jobs survive their launcher.** A build's recorder vanished with the worker that started it; only the shared gate's own
+record kept the exit code. Start long builds and signed-in walks under a detached supervisor. Save the command, candidate,
+start identity and evidence path at launch, and publish the exact exit and end time atomically on success, failure or guard
+stop. The watcher picks up finished or interrupted jobs after a restart. A missing process or a free slot proves no result.
+
+**The coordinator decides; workers inspect.** 487 of 1,007 coordinator calls inspected logs, evidence and code at about 176k
+tokens each: about 86M tokens, half of the coordinator's input. Decide from owner messages and one report, and send inspection
+to small fresh workers that return at most 15 lines. Many tiny helpers only move the cost (helper starts and follow-ups later
+used 63% of coordinator input), so give one named worker each topic through execution, verification, save and result.
+
+**One call per wake.** Four routine calls per wake cost 205 calls and 36M tokens, about 700k per quiet wake. One
+`check-collaboration-inbox.js codex --round <KEY>` call now does inbox, acknowledgement, report and re-arm.
+
+**Count every kind of poll.** Two workers spent 55% and 33% of their tokens re-checking running tests while the short-wait
+counter showed zero, because it missed wait-cell and empty write_stdin polls. Wait once or hand the job to the watcher.
+Unchanged rereads (43 in 30 minutes) are fixed the same way: keep the last revision you read and read only the changes.
+
+**Re-reading is the main cost.** Fitting the weekly meter over 38 two-hour windows, weighting cached input at 1/20 of fresh
+input explained it best (R² 0.944, about 1.2 points of error per 2 hours, against 1.7 with cached input free). By that weight
+about 60% of the cost was cached input, 24% fresh input and 16% output. This is an estimate, not a billing rule. On one day
+about 9,100 model steps averaged 102k tokens read for 340 written, and 62% wrote under 300. Every poll and every small step
+pays for the whole context again, so fewer, larger steps and short contexts save the most.
+
+**Remove waits, not only check time.** One lane showed 862 minutes elapsed: 358 with an active receipt, 505 without one (423 of
+them between steps). Builds took 157 minutes over seven runs, walks 91 over six, sweeps about 126. Faster checks leave the
+waits between steps intact. Report elapsed time, work and gaps apart, remove the largest evidenced delay daily, and start the
+next eligible step as soon as one finishes. A gap is an upper bound: it does not prove that nobody was working.
+
+**Reuse by input key.** A quick walk build (3 minutes) followed by full type checks reusing it (5.6 minutes) cut the pre-walk
+build path from about 28 minutes to about 9. Rebuild only when app inputs change. Test keys include every tracked file,
+because many tests read planning text directly and an import graph misses those changes. At landing, green results on
+identical input keys count; run only the missing or mismatched parts. Partial evidence never replaces full coverage.
+
+**Step aside instead of retrying.** The earlier pause gated only walks, and a lane could lift its own pause. That day one lane
+used about 207M tokens and about 60 workers, and 7 of its 9 walks failed, while a ready lane waited behind it. A lane now steps
+aside at 3 hours from landing prep, 3 completed feature walks or 70M tokens without a new pass (70M rounds up the costlier
+measured landing, about 69M). LOW CHANGE (2 hours and at most 50 changed app lines) is checked first. A stepped-aside lane
+keeps one diagnosing worker, records the observed cause and the changed next step, and yields the shared gate to lanes closer
+to landing; overtaking is bounded to tickets within 30 minutes so the fix cannot starve. The first return follows the written
+plan; a second return the same day needs an independent reviewer's yes or the lanes ahead to have landed. The rule never
+stops running jobs, never changes merge criteria and never blocks a green merge.
+
+**Every hold needs a step that can clear it.** A lane was held for a check whose own forecast already exceeded its deadline, so
+waiting could never clear it. Fix such a risk or log it as a product risk, and give the slot to the next lane.
+
+**Setup errors are fixed that round.** Windows settings, missing tools and blocked scripts (a script policy blocked the second
+PC's job submission, so one machine sat idle) are setup errors: repair the setup or report the exact issue in one line.
+
+**Safeguards cost less than the loss they prevent.** Test-only safety code added to the app during acceptance widens the scope,
+reopens passed checks and ships test machinery. Use external tools instead.
+
+**Failures are classified at once.** Fix lane regressions on the lane. Compare against one exercised dev control per build and
+track identical dev failures apart. Retry a flake once and investigate a recurrence before a third attempt. Each new failure
+kind gets a card rule and an automatic check. Quote the first failure verbatim and link the full log, so a summary cannot hide
+the cause.
+
+**Save rules at once.** Rule and ACP-script edits were batched for a daily commit and sat uncommitted. `acp-save.mjs` now runs
+the mapped tests and commits the named paths as soon as they pass. A file uncommitted for over 30 minutes is reported as a
+MISS; the threshold is for reporting only, so never wait for a timer, a landing or a daily batch.
+
+**Free reversible work does not wait for the owner.** On the approved test account, record why a free, reversible read is
+needed and proceed. Use the stored provider keys through the app's own reader; never ask the owner to create or copy a key for
+a check, because the manual work costs more than the risk it removes.

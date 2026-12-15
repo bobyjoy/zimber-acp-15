@@ -5,23 +5,242 @@ const { spawn } = require('node:child_process')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
-const { run, launch } = require('./heavy-run.cjs')
+const { run, launch, queueGate, groupBytes, timedStage } = require('./heavy-run.cjs')
 const { withMemory, supervise, pauseAlert, jobType, needFor } = require('./heavy-memory.cjs')
 
 const shell = process.platform === 'win32'
   ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '/bin/bash'
 const boundary = 4 * 1024 ** 3
 
+test('record each admitted build stage even on failure, preserving exit and error', async () => {
+  const rows = [], log = (...args) => rows.push(args)
+  for (const stage of ['compile', 'types', 'generate']) {
+    assert.equal(await timedStage('build-' + stage, () => 1, log), 1)
+  }
+  await assert.rejects(timedStage('build-types', () => { throw Error('failed') }, log), /failed/)
+  await timedStage('test:chat', () => 0, log)
+  assert.deepEqual(rows.map(row => row[1]), ['compile','types','generate','types'])
+  assert.ok(rows.every(([tag,,start,end]) => tag === '[landing-stage]' && start > 0 && end >= start))
+})
+
+function ledger(t, data) {
+  const root = mkdtempSync(join(tmpdir(), 'shared gate '))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const dev = join(root, '.planning', 'workstreams', 'dev')
+  mkdirSync(dev, {recursive:true})
+  const file = join(dev, 'HEAVY-PAUSES.json')
+  writeFileSync(file, JSON.stringify({ pauses: [], ...data }))
+  return { root, load: () => JSON.parse(readFileSync(file)) }
+}
+
+test('only measured named suites share, with the live floor plus every reserved peak', async t => {
+  const peak = {bytes:1000}
+  const {root,load} = ledger(t, {peaks:{
+    'test:a':{...peak, stopped:true}, 'test:b':peak, 'test:c':peak,
+    'test:e2e:window':peak, 'signed-in-walk':peak, build:peak, suite:peak,
+  }})
+  assert.equal(jobType(false,['npm.cmd','run','test:a','--','--maxWorkers=1']), 'test:a')
+  assert.equal(jobType(false,['bash','-c','npm run test:a && next build']), 'build')
+  assert.equal(jobType(false,['bash','-c','npm run test:a']), 'suite')
+  const never = () => assert.fail('should have stayed queued')
+  const free = () => boundary + 5000
+  const result = await withMemory(root,'A','test:a',async sample => {
+    sample(3000)
+    for (const type of ['test:new','suite','build','signed-in-walk','signed-in-walk:next-start','test:e2e:window']) {
+      assert.equal(await withMemory(root,'waiter',type,never,free), 76)
+    }
+    assert.equal(await withMemory(root,'B','test:b',never,() => boundary+2099), 76)
+    const rc = await withMemory(root,'B','test:b',async (observe, stop) => {
+      assert.equal(stop,4)
+      assert.equal(load().peers[0].reserved,1100)
+      assert.match(pauseAlert(root),/A stop 4.*B stop 4/)
+      assert.equal(await withMemory(root,'C','test:c',never,() => boundary+3099), 76)
+      observe(2000)
+      return 125
+    },() => boundary+2100)
+    assert.equal(rc,125)
+    assert.equal(load().active.label,'A')
+    return 0
+  },free)
+  assert.equal(result,0)
+  assert.equal(load().active,null)
+  assert.deepEqual(load().peers,[])
+  assert.equal(load().peaks['test:a'].bytes,3000)
+  assert.equal(load().peaks['test:b'].stopped,true)
+})
+
+test('FIFO head retains exclusive or unmeasured turns and blocks legacy slots even with gaps', async t => {
+  const {root,load} = ledger(t, {peaks:{'test:a':{bytes:1000}}})
+  const queue = join(root,'queue')
+  mkdirSync(queue)
+  const ticket = (n,slot) => {
+    const path = join(queue,String(n))
+    writeFileSync(path,'')
+    return queueGate(path,join(root,'slot-'+slot),'job'+n)
+  }
+  const first = ticket(1,1)
+  let second = ticket(2,2)
+  const free = () => boundary+5000
+  const never = () => assert.fail('started out of turn')
+  const enter = (type,gate,fn) => withMemory(root,type,type,fn,free,undefined,gate)
+  mkdirSync(join(root,'slot-3'))
+  assert.equal(await enter('test:a',first,never),76)
+  rmSync(join(root,'slot-3'),{recursive:true})
+  assert.equal(await enter('test:a',second,never),76)
+  assert.equal(await enter('test:a',first,async () => {
+    assert.equal(await enter('test:a',second,async () => 0),0)
+    rmSync(join(root,'slot-2'),{recursive:true})
+    second = ticket(2,2)
+    assert.equal(await enter('build',second,never),76)
+    const third = ticket(3,3)
+    assert.equal(await enter('test:a',third,never),76)
+    assert.ok(existsSync(join(queue,'2')))
+    return 0
+  }),0)
+  rmSync(join(root,'slot-1'),{recursive:true})
+  assert.equal(await enter('build',second,async () => {
+    assert.equal(await enter('test:a',queueGate(join(queue,'3'),join(root,'slot-1'),'third'),never),76)
+    return 76
+  }),76)
+  assert.match(readFileSync(join(queue,'2'),'utf8'),/^gate-held /)
+  rmSync(join(root,'slot-2'),{recursive:true})
+  const third = queueGate(join(queue,'3'),join(root,'slot-1'),'third')
+  assert.equal(await enter('test:first-run',third,async () => {
+    assert.equal(await enter('test:a',ticket(4,2),never),76)
+    return 0
+  }),0)
+  assert.equal(load().active,null)
+})
+
+test('separate processes cannot spend the same memory or overwrite a surviving peer', {timeout:15000}, async t => {
+  const {root,load} = ledger(t,{peaks:{'test:a':{bytes:1000},'test:b':{bytes:1000},'test:c':{bytes:1000}}})
+  const child = name => {
+    const proc = spawn(process.execPath,['-e',[
+      "const [modulePath, root, name] = process.argv.slice(1)",
+      "require(modulePath).withMemory(root,name,'test:'+name,async sample=>{",
+      "  sample(2000); process.send('running')",
+      "  return await new Promise(resolve=>process.once('message',resolve))",
+      "},()=>4*1024**3+2000).then(code=>{process.send(code);process.disconnect()})"
+    ].join('\n'),require.resolve('./heavy-memory.cjs'),root,name],{stdio:['ignore','ignore','inherit','ipc']})
+    t.after(() => { if (proc.exitCode === null) proc.kill() })
+    const exited = new Promise(resolve => proc.once('exit',resolve))
+    const reply = new Promise(resolve => proc.once('message',resolve))
+    return {proc,exited,reply}
+  }
+  const jobs = ['a','b','c'].map(child)
+  const replies = await Promise.all(jobs.map(j => j.reply))
+  assert.deepEqual(replies.sort(),[76,'running','running'])
+  const {active,peers} = load()
+  const first = jobs.find(j => j.proc.pid === active.pid)
+  first.proc.send(0)
+  assert.equal(await first.exited,0)
+  assert.equal(load().active.id,peers[0].id)
+  const survivor = jobs.find(j => j.proc.pid === peers[0].pid)
+  survivor.proc.send(0)
+  assert.equal(await survivor.exited,0)
+  assert.equal(load().peaks[active.type].bytes,2000)
+  assert.equal(load().peaks[peers[0].type].bytes,2000)
+  assert.equal(load().active,null)
+})
+
+test('reports detect orphan pauses without flagging live secondary holders', t => {
+  const {root} = ledger(t, {
+    active:{pid:-1,id:'old'}, peers:[{pid:process.pid,id:'live',label:'B',stopGiB:4}],
+    pauses:[{job:'old',what:'repair',by:'A'},{job:'live',what:'still paused',by:'B'}]
+  })
+  assert.equal(pauseAlert(root),'B stop 4 GiB | RESUME REQUIRED repair (A ended)')
+})
+
 test('only an explicitly selected signed-in walk shell selects the walk measurement', () => {
   const flag = '--signed-in-walk'
   const interactive = ['bash', '--noprofile', '--norc', '-i']
   assert.equal(launch([flag, shell, ...interactive]).signedInWalk, true)
+  assert.equal(launch([flag, shell, ...interactive]).nextStart, false)
+  const prod = launch([flag, shell, '--next-start', ...interactive])
+  assert.equal(prod.signedInWalk, true)
+  assert.equal(prod.nextStart, true)
+  assert.deepEqual(prod.stages, [interactive])
+  assert.equal(launch([shell, '--next-start', ...interactive]).nextStart, false)
+  assert.throws(() => launch([flag, shell, '--other-profile', ...interactive]), /only with bash/)
   assert.equal(launch([shell, ...interactive]).signedInWalk, false)
   for (const command of [['npm', 'test'], ['node', 'next', 'build']]) {
     assert.equal(launch([shell, ...command, flag]).signedInWalk, false)
     assert.throws(() => launch([flag, shell, ...command]), /only with bash/)
+    assert.throws(() => launch([flag, shell, '--next-start', ...command]), /only with bash/)
   }
 })
+
+test('next start uses a documented fallback until measured and retains every prior walk profile', async t => {
+  const type = 'signed-in-walk:next-start'
+  const baseline = 13330804736
+  const reserve = 2 * 1024 ** 3
+  const historical = {
+    'signed-in-walk': {bytes:13751357440, stopped:true, label:'617-walk'},
+    'signed-in-walk:627-webpack': {bytes:14090854400, stopped:false},
+    'test:a': {bytes:1000},
+  }
+  const prior = [{change:'previous profile'}]
+  const {root,load} = ledger(t, {peaks:historical, walkProfileChanges:prior})
+  const never = () => assert.fail('walk must stay queued or fail admission')
+  const walk = (bytes, fn = never) => withMemory(root,'617',type,fn,() => bytes,() => 'fixture')
+  assert.equal(await walk(baseline + reserve - 1),75)
+  assert.deepEqual(load().peaks,historical)
+  assert.deepEqual(load().walkProfileChanges,prior)
+  assert.equal(await walk(baseline + reserve, async (sample,stop) => {
+    assert.equal(stop,2)
+    assert.equal(load().active.shared,false)
+    assert.equal(await withMemory(root,'suite','test:a',never,() => boundary*5),76)
+    sample(10000)
+    return 125
+  }),125)
+  const {walkProfileChanges,peaks} = load()
+  assert.deepEqual(walkProfileChanges[0],prior[0])
+  assert.equal(walkProfileChanges[1].baseline.label,'627-dev-ui-ed61c97f9c')
+  assert.equal(walkProfileChanges[1].baseline.bytes,baseline)
+  assert.deepEqual(peaks,{...historical,[type]:{bytes:10000,stopped:true,label:'617',time:peaks[type].time}})
+  assert.equal(await walk(reserve + 10999),75)
+  assert.equal(await walk(reserve + 11000,async sample => { sample(8000); return 0 }),0)
+  assert.equal(await walk(reserve + 8000,async () => 0),0)
+  assert.equal(load().last.need,8000)
+  assert.deepEqual(load().walkProfileChanges,walkProfileChanges)
+})
+
+test('only explicit walk preparation can omit types from a multi-stage reservation', () => {
+  const command = ['--landing-build',shell,'next','build','--experimental-build-mode','compile',
+    '--next-stage','node','next-16-typecheck.cjs','--next-stage','next','build','--experimental-build-mode','generate']
+  assert.equal(launch(command).stages.length,3)
+  const app = command.map(x => x === 'next' ? 'node_modules/next/dist/bin/next' : x)
+  assert.deepEqual(launch(app).stages.map(stage => jobType(false, stage)),
+    ['typescript', 'build-compile', 'build-types', 'build-generate'])
+  const walk = [...command.slice(0,6), ...command.slice(9)]
+  assert.throws(() => launch(walk), /requires compile/)
+  walk.splice(2, 0, '--walk-build')
+  assert.deepEqual(launch(walk).stages.map(stage => jobType(false, stage)), ['build-compile', 'build-generate'])
+  assert.throws(() => launch(walk.slice(0, 7)), /requires compile/)
+  assert.throws(() => launch([...walk, '--next-stage', 'node', 'next-16-typecheck.cjs']), /requires compile/)
+  assert.throws(() => launch(command.slice(0,-1)),/requires compile/)
+  assert.throws(() => launch(['--landing-build',shell,'npm','run','test:media']),/requires compile/)
+  assert.equal(launch([shell,'echo','--next-stage']).stages.length,1)
+})
+
+test('POSIX samples isolate the owned process group from overlapping peers', () => {
+  assert.equal(groupBytes(41,' 41  1024\n   42  99999\n 41    3\n'),1027*1024)
+  assert.equal(groupBytes(43,' 41  1024\n   42  99999\n'),0)
+})
+
+test('POSIX guard kills a descendant ignoring TERM after its leader exits',
+  {skip:process.platform === 'win32'}, async t => {
+    const root = mkdtempSync(join(tmpdir(),'heavy-group-'))
+    t.after(() => rmSync(root,{recursive:true,force:true}))
+    const ready = join(root,'ready')
+    const escaped = join(root,'escaped')
+    const rc = await run(shell,['bash','-c',
+      '(trap "" TERM; touch "$1"; sleep 1; touch "$2") & wait', '_', ready, escaped],
+      () => existsSync(ready) ? boundary-1 : boundary, 25)
+    assert.equal(rc,125)
+    await new Promise(resolve => setTimeout(resolve,1250))
+    assert.equal(existsSync(escaped),false)
+  })
 
 test('admission adds the job stop to its measured peak and passes that stop to the monitor', async t => {
   const root = mkdtempSync(join(tmpdir(), 'walk-admission-'))
@@ -53,7 +272,7 @@ test('admission adds the job stop to its measured peak and passes that stop to t
 
 test('walk has its own peak and stops one byte below 2 GiB', async () => {
   assert.equal(jobType(true, ['bash']), 'signed-in-walk')
-  assert.equal(jobType(false, ['npm','run','test:motion']), 'test:motion')
+  assert.equal(jobType(false, ['npm','run','test:media']), 'test:media')
   assert.equal(needFor({bytes:1000,stopped:true}),1100)
   let samples = 0
   const code = await run(shell, ['bash', '-c', 'sleep 7; exit 9'],

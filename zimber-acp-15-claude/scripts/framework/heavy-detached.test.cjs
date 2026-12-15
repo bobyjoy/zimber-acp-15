@@ -1,0 +1,276 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { tmpdir } = require('node:os')
+const { createHash, randomUUID } = require('node:crypto')
+const { spawnSync, execFileSync } = require('node:child_process')
+const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout,
+  buildKey, reusableBuild } = require('./heavy-detached.cjs')
+const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '4b2a70e2c0' }
+
+function isolated(t) {
+  const cwd = fs.mkdtempSync(path.join(tmpdir(), 'acp detached '))
+  t.after(() => {
+    if (path.dirname(cwd) === path.resolve(tmpdir())) fs.rmSync(cwd, { recursive: true, force: true })
+  })
+  const evidence = path.join(cwd, 'evidence')
+  const destination = path.join(cwd, 'markers')
+  fs.mkdirSync(evidence)
+  fs.mkdirSync(destination)
+  const id = randomUUID()
+  return { job: { ...base, id, cwd, evidence }, destination }
+}
+
+function laneCheckout(t) {
+  const { job, destination } = isolated(t)
+  const { cwd } = job
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.git/no-hooks', ...args],
+  { cwd, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const digest = value => createHash('sha256').update(value).digest('hex')
+  const write = (file, value) => {
+    const full = path.join(cwd, file)
+    fs.mkdirSync(path.dirname(full), { recursive: true })
+    fs.writeFileSync(full, value)
+    return digest(value)
+  }
+  const plan = '.planning/phases/626-example/626-04-PLAN.md'
+  const image = '.review-artifacts/187/before.png'
+  const log = '.deploy-temp-npmci.log'
+  git('init', '-b', '626-example-lane')
+  write('.gitignore', '/evidence/\n/markers/\n/.deploy-temp/\n/.next/\n/.env.local\n')
+  for (const file of [plan, image, 'app.js']) write(file, 'original')
+  git('add', '--', '.gitignore', plan, image, 'app.js')
+  git('commit', '-qm', 'base')
+  const head = git('rev-parse', 'HEAD')
+  const input = { [plan]: write(plan, 'plan'), [image]: write(image, 'image'), [log]: write(log, 'log') }
+  const pin = (overrides = {}) => {
+    const dir = 'ACP-626-BUILD-1-run'
+    const hash = write('.deploy-temp/' + dir + '/build.json', JSON.stringify({ head, code: 0, input, ...overrides }))
+    return dir + '@' + hash
+  }
+  Object.assign(job, { mode: 'build', lane: '626', sha: head, protectedInput: pin() })
+  return { job, git, write, plan, input, pin, destination }
+}
+
+test('only opt-in builds, types and walk accept the exact historical file set on a newer lane tip', t => {
+  const { job, git, write, plan } = laneCheckout(t)
+  write('app.js', 'committed change')
+  git('commit', '-qm', 'advance the lane', '--', 'app.js')
+  assert.throws(() => verifyCheckout(job))
+  job.sha = git('rev-parse', 'HEAD')
+  assert.equal(verifyCheckout(job), job.sha)
+  assert.equal(verifyCheckout({ ...job, mode: 'walk' }), job.sha)
+  assert.equal(verifyCheckout({ ...job, mode: 'walk-build' }), job.sha)
+  assert.equal(verifyCheckout({ ...job, mode: 'types' }), job.sha)
+  assert.throws(() => verifyCheckout({ ...job, protectedInput: undefined }))
+  assert.throws(() => verifyCheckout({ ...job, mode: 'generate' }))
+  write(plan, 'plan changed')
+  assert.throws(() => verifyCheckout(job))
+  write(plan, 'plan')
+  git('add', '--', plan)
+  assert.throws(() => verifyCheckout(job))
+})
+
+test('the receipt cannot authorize app inputs, new files, redirects or a different branch', t => {
+  const { job, git, write, input, pin } = laneCheckout(t)
+  assert.throws(() => verifyCheckout({ ...job, protectedInput: '../' + job.protectedInput }))
+  const different = pin({ code: 1 })
+  assert.throws(() => verifyCheckout(job)) // Same path, changed receipt.
+  assert.throws(() => verifyCheckout({ ...job, protectedInput: different }))
+  job.protectedInput = pin()
+  git('branch', '-m', '626-other')
+  assert.throws(() => verifyCheckout(job))
+  git('branch', '-m', '626-example-lane')
+  assert.equal(verifyCheckout(job), job.sha)
+  const app = write('app.js', 'dirty')
+  assert.throws(() => verifyCheckout(job))
+  assert.throws(() => verifyCheckout({ ...job, protectedInput: pin({ input: { ...input, 'app.js': app } }) }))
+  write('app.js', 'original')
+  job.protectedInput = pin()
+  write('untracked.js', 'unknown')
+  assert.throws(() => verifyCheckout(job))
+})
+
+test('successful child cannot pass after a protected input changed during the job', async t => {
+  const { job, plan, destination } = laneCheckout(t)
+  verifyCheckout(job)
+  const marker = await record(job, process.execPath,
+    ['-e', 'require("node:fs").appendFileSync(process.argv[1],"changed")', plan],
+    'ignore', process.env, destination, path.join(job.cwd, 'markers/no-ledger'))
+  const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json')))
+  assert.equal(result.shellCode, 0)
+  assert.equal(result.error, 'CHECKOUT_CHANGED')
+  assert.equal(marker.outcome, 'failed')
+  assert.equal(marker.code, 126)
+})
+
+test('only a matching registered supervisor holding its lease can acknowledge a PID', t => {
+  const { job, destination } = isolated(t)
+  const pid = { kind: 'pid', value: process.pid }
+  assert.throws(() => acknowledge(job, pid, destination), /not confirmed/)
+  const release = register(job, destination)
+  try {
+    assert.equal(acknowledge(job, pid, destination).supervisorPid, process.pid)
+    assert.throws(() => acknowledge({ ...job, lane: '628' }, pid, destination), /not confirmed/)
+  } finally { release() }
+  assert.throws(() => acknowledge(job, pid, destination), /not confirmed/)
+})
+
+test('death before registration persists both startup failure and completion instead of returning a PID', t => {
+  const { job, destination } = isolated(t)
+  const early = spawnSync(process.execPath, ['-e', 'process.exit(41)'], { windowsHide: true })
+  assert.equal(early.status, 41)
+  const result = acknowledge(job, { kind: 'pid', value: early.pid }, destination)
+  assert.equal(result.outcome, 'startup-failed')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'))).code, 126)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(destination, job.id + '.json'))), result)
+})
+
+for (const code of [null, 0, 37]) {
+  test('interactive walk requires command proof for ' + (code === null ? 'empty stdin' : 'exit ' + code), async t => {
+    const { job, destination } = isolated(t)
+    const { cwd, evidence } = job
+    Object.assign(job, { mode: 'walk', extra: 'scripts/test.mjs' })
+    fs.mkdirSync(path.join(cwd, 'scripts'))
+    fs.writeFileSync(path.join(cwd, job.extra), 'process.exitCode = ' + (code ?? 0))
+    const shell = process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash'
+    const stdin = code === null ? 'ignore' : walkInput(job)
+    try {
+      const marker = await record(job, shell, ['--noprofile', '--norc', '-i'], stdin,
+        { ...process.env, ACP_WALK_EVIDENCE: evidence }, destination, path.join(cwd, 'no-ledger'))
+      assert.equal(marker.code, code ?? 126)
+      assert.equal(marker.outcome, code === null ? 'startup-failed' : code ? 'failed' : 'passed')
+      if (code === null) {
+        const result = JSON.parse(fs.readFileSync(path.join(evidence, 'result.json')))
+        assert.equal(result.shellCode, 0)
+        assert.equal(result.error, 'WALK_NOT_CONFIRMED')
+      }
+    } finally { if (typeof stdin === 'number') fs.closeSync(stdin) }
+  })
+}
+
+for (const code of [0, 37, 127]) {
+  test('private evidence and one atomic marker for ' + (code === 127 ? 'missing executable' : 'exit ' + code), async t => {
+    const { job, destination } = isolated(t)
+    const { id, cwd, evidence } = job
+    const release = register(job, destination)
+    assert.ok(fs.existsSync(path.join(destination, id + '.running.json')))
+    const marker = await record(job, code === 127 ? path.join(cwd, 'absent') : process.execPath,
+      ['-e', 'console.log("private output"); console.error("private error"); process.exitCode=' + code],
+      'ignore', process.env, destination, path.join(cwd, 'no-ledger'))
+    release()
+    assert.deepEqual(fs.readdirSync(destination), [id + '.json'])
+    const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.deepEqual(json(path.join(destination, id + '.json')), marker)
+    assert.equal(marker.code, code)
+    assert.equal(marker.outcome, code === 0 ? 'passed' : code === 127 ? 'startup-failed' : 'failed')
+    assert.deepEqual(Object.keys(marker).sort(), ['code', 'endedAt', 'id', 'label', 'lane', 'outcome', 'startedAt'])
+    assert.equal(json(path.join(evidence, 'result.json')).code, code)
+    const owner = json(path.join(evidence, 'owner.json'))
+    assert.equal(marker.startedAt, owner.startedAt)
+    assert.equal(owner.supervisorPid, process.pid)
+    assert.ok(Date.parse(owner.supervisorStartedAt))
+    if (code !== 127) {
+      assert.ok(owner.childPid && Date.parse(owner.childStartedAt))
+      assert.match(fs.readFileSync(path.join(evidence, 'heavy.log'), 'utf8'), /private output[\s\S]*private error/)
+    }
+  })
+}
+
+test('preserves the full Windows status only from the right job', () => {
+  const start = new Date().toISOString()
+  const last = { label: base.label, code: 0xc0000142, startedAt: start }
+  assert.equal(gateResult(base, last, start).code, 3221225794)
+  assert.equal(gateResult(base, { ...last, label: 'other' }, start), undefined)
+  assert.equal(gateResult(base, last, new Date(Date.parse(start) + 1).toISOString()), undefined)
+})
+
+test('build, generate and signed-in walk use the existing exclusive routes', () => {
+  const [gate, ...args] = command(base)
+  assert.match(gate, /\/framework\/gate-slot.sh$/)
+  assert.deepEqual(args.slice(-3), ['build', '--experimental-build-mode', 'generate'])
+  assert.match(command({ ...base, mode: 'build' })[0], /\/framework\/landing-build.sh$/)
+  assert.deepEqual(command({ ...base, mode: 'walk' }), [gate, '--signed-in-walk', base.label,
+    '--next-start', 'bash', '--noprofile', '--norc', '-i'])
+})
+
+test('walk preparation uses guarded compile + generate, with a separate full Next types command', () => {
+  const { launch } = require('./heavy-run.cjs')
+  const job = { ...base, mode: 'walk-build', label: '617-walk-build-4b2a70e2c0-abcdef12' }
+  const [gate, flag, label, ...args] = command(job)
+  assert.match(gate, /\/framework\/gate-slot.sh$/)
+  assert.equal(flag, '--landing-build')
+  assert.equal(label, job.label)
+  const [early, ...stages] = launch([flag, 'bash', ...args]).stages
+  assert.equal(path.basename(early.at(-1)), 'heavy-tsc-changes.cjs')
+  assert.deepEqual(stages.map(stage => stage.at(-1)), ['compile', 'generate'])
+  const startedAt = new Date().toISOString()
+  for (const stage of ['preflight', 'compile', 'generate']) {
+    const last = { label: label.replace('-build-', '-build-' + stage + '-'), code: 125, startedAt }
+    assert.equal(gateResult(job, last, startedAt), last)
+  }
+  const types = command({ ...job, mode: 'types', label: '617-types' })
+  assert.deepEqual(types.slice(0, -1), [gate, '617-types', 'node', '--max-old-space-size=12288'])
+  assert.match(types.at(-1), /\/framework\/next-16-typecheck.cjs$/)
+})
+
+test('split landing uses the same full checker and Node heap as independent types', () => {
+  const [file] = command({ ...base, mode: 'build' })
+  execFileSync(process.platform === 'win32' ? 'C:/Program Files/Git/bin/bash.exe' : 'bash',
+    ['-n', file], { windowsHide: true })
+  const body = fs.readFileSync(file, 'utf8')
+  const [, , ...types] = command({ ...base, mode: 'types' })
+  const invocation = [...types.slice(0, -1), '"$framework/' + path.basename(types.at(-1)) + '"'].join(' ')
+  const middle = body.indexOf('--next-stage ' + invocation)
+  const first = body.indexOf('--experimental-build-mode compile')
+  assert.ok(first > 0 && first < middle && middle < body.indexOf('--experimental-build-mode generate'))
+})
+
+test('reuse needs a passed result and the exact local app, environment, manifests and generated types', async t => {
+  const { job, git, write, destination } = laneCheckout(t)
+  const env = { ...process.env, ACP_WALK_EVIDENCE: 'first', NEXT_PUBLIC_FLAG: 'one' }
+  Object.assign(job, { mode: 'walk-build', app: '3123', inngest: '8123',
+    evidence: path.join(job.cwd, '.deploy-temp', 'result') })
+  fs.mkdirSync(job.evidence)
+  job.buildKey = buildKey(job, job.sha, env)
+  assert.equal(reusableBuild(job), null)
+  write('.next/BUILD_ID', 'output')
+  for (const file of ['routes-manifest.json', 'build-manifest.json', 'server/app-paths-manifest.json',
+    'types/validator.ts', 'types/routes.d.ts']) write('.next/' + file, 'content')
+  assert.equal(reusableBuild(job), null)
+  const marker = await record(job, process.execPath, ['-e', 'process.exitCode=0'], 'ignore', env, destination,
+    path.join(job.cwd, 'no-ledger'))
+  assert.equal(marker.code, 0)
+  assert.equal(reusableBuild(job).reusedFrom, job.id)
+  assert.equal(buildKey(job, job.sha, { ...env, ACP_WALK_EVIDENCE: 'second' }), job.buildKey)
+  for (const key of [buildKey(job, job.sha, env, 'other node'),
+    buildKey({ ...job, app: '3124' }, job.sha, env), buildKey({ ...job, inngest: '8124' }, job.sha, env),
+    buildKey(job, job.sha, { ...env, NEXT_PUBLIC_FLAG: 'two' })]) {
+    assert.equal(reusableBuild({ ...job, buildKey: key }), null)
+  }
+  write('scripts/framework/change.cjs', 'framework change')
+  git('add', '--', 'scripts/framework/change.cjs')
+  git('commit', '-qm', 'framework', '--', 'scripts/framework/change.cjs')
+  assert.equal(buildKey(job, git('rev-parse', 'HEAD'), env), job.buildKey)
+  write('app.js', 'changed')
+  git('commit', '-qm', 'app', '--', 'app.js')
+  assert.notEqual(buildKey(job, git('rev-parse', 'HEAD'), env), job.buildKey)
+  write('.env.local', 'NEXT_PUBLIC_FLAG=changed')
+  assert.notEqual(buildKey(job, job.sha, env), job.buildKey)
+  for (const file of ['BUILD_ID', 'types/validator.ts', 'build-manifest.json']) {
+    write('.next/' + file, 'different')
+    assert.equal(reusableBuild(job), null)
+    write('.next/' + file, file === 'BUILD_ID' ? 'output' : 'content')
+  }
+  assert.equal(reusableBuild(job).buildId, 'output')
+  const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json')))
+  write('.deploy-temp/result/result.json', JSON.stringify({ ...result, code: 125 }))
+  assert.equal(reusableBuild(job), null)
+})
+
+test('hidden WMI launch returns early nonzero status', { skip: process.platform !== 'win32' }, () => {
+  assert.deepEqual(detach('"' + process.execPath + '" -e "setTimeout(()=>process.exit(41),300)"'), { kind: 'exit', value: 41 })
+})

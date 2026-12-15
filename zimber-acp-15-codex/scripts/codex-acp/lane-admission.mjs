@@ -1,5 +1,6 @@
 // Order 19. Read local commit trees only. Full-run and landing check zero.
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
@@ -23,11 +24,36 @@ function tips(cwd,branch) {
   if (!hash.test(head)||!hash.test(dev)) throw Error('Missing local ref');
   return {head,dev};
 }
-// Exclude only the owner's exact top-level record paths. Walk history, not
-// just the net diff: a mixed commit or a later revert still changes code.
-const records=['.planning','Claude in','Claude out','Codex in','Codex out']
-  .map(dir=>':(top,exclude,glob)'+dir+'/**');
-records.push(':(top,exclude,literal)AGENTS.md');
+// Keep unknown scripts relevant. A mixed commit or a reverted app edit still
+// counts for catch-up. Resolve overlaps even when a framework update is exempt.
+const dirs=['.planning','Claude in','Claude out','Codex in','Codex out',
+  'scripts/framework','scripts/codex-acp'];
+const files=['AGENTS.md','scripts/check-collaboration-inbox.js','scripts/codex-collaboration-monitor.js'];
+const records=[...dirs.map(dir=>':(top,exclude,glob)'+dir+'/**'),
+  ...files.map(file=>':(top,exclude,literal)'+file)];
+
+// Use paths, modes and blob IDs, independent of commit ancestry or timestamps.
+// Runtime scripts and configuration remain inputs unless explicitly excluded.
+export function appInput(file) {
+  return !files.includes(file)&&!dirs.some(dir=>file.startsWith(dir+'/'))&&
+    !/^(?:scripts\/(?:e2e-autotest|__tests__)|\.review-artifacts)\//.test(file)&&
+    !/(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
+}
+export function appVersion(cwd,sha) {
+  if (!hash.test(sha)) throw Error('Expected full commit');
+  const tree=execTree(cwd,sha);
+  const digest=createHash('sha256');
+  for (const row of tree.split('\0')) {
+    if (row&&appInput(row.slice(row.indexOf('\t')+1))) digest.update(row).update('\0');
+  }
+  return digest.digest('hex');
+}
+function execTree(cwd,sha) {
+  const result=spawnSync('git',['--no-replace-objects','ls-tree','-r','-z',sha],{
+    cwd,encoding:'utf8',timeout:15000,maxBuffer:64*1024*1024,windowsHide:true});
+  if (result.status!==0||!result.stdout) throw Error('Cannot identify app inputs');
+  return result.stdout;
+}
 function count(cwd,head,dev) {
   const value=git(cwd,'rev-list','--full-history','--count',head+'..'+dev,'--',...records);
   if (!/^\d+$/.test(value)) throw Error('Missing count');

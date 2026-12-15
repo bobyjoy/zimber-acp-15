@@ -8,23 +8,25 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 15.1** (15 December 2026). What is new in 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+**Current version: 15.2** (15 December 2026). What is new in 15.2, 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
 ## Folder map
 
 | Folder | What is in it |
 |---|---|
 | `zimber-acp-15-claude/.claude/` | GSD-ACP commands (`commands/gsd/`), agents (`agents/gsd-*.md`), workflows, templates, references, changelog |
-| `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock, plan tracker, installer (`acp.mjs`), handover writer |
+| `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock, detached build and walk supervisor, plan tracker, installer (`acp.mjs`), handover writer |
 | `zimber-acp-15-claude/FRAMEWORK.md` | The adoption guide for the Claude side |
 | `zimber-acp-15-claude/hooks/` | A hook that wakes a Claude Code session after a usage limit resets, and its installer |
 | `zimber-acp-15-codex/` | `AGENTS.md`, coordinator card, worker card, topic index, lessons, changelog, version |
 | `zimber-acp-15-codex/leads/` | One example lane charter |
-| `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools |
+| `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools, landing timeline, step aside, test-group planning, rule saving |
 | `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
 | `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
 | `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
-| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1) |
+| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1; the speed check `speed-check.mjs` is new in 15.2) |
+| `tools/acp-overhead.mjs` | Where Codex input tokens went in a time window: coordinator and worker roles, split by purpose (read-only, new in 15.2) |
+| `tools/weekly-meter-fit.mjs` | Fits the weekly usage meter against fresh input, cached input and output tokens (read-only, new in 15.2) |
 | `docs/` | The research comparing popular Codex frameworks with this one |
 | `WHATS-NEW-IN-15.md` | What changed in version 15 and why |
 
@@ -56,6 +58,7 @@ Between them
   constant, for example `ACP_MAIN_REPO`, `ACP_DEV_ROOT`).
 - Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
   of how the original project was organised.
-- Version strings inside files (for example `1.11.1-acp.13`) are kept from the original project. "Zimber ACP 15" is the package name.
+- Version strings inside files (for example `1.11.1-acp.13`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
+  which holds the package version (15.2). "Zimber ACP 15" is the package name.
 - This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
   and expect to adapt it.

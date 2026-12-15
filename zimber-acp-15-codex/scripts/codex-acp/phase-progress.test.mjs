@@ -6,6 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {appProgress,blocker,phaseLines,planCounts,reportedPlans} from './phase-progress.mjs';
 import {render,start,hour} from './round-report.mjs';
+import {devArrival} from './landing-time.mjs';
 
 test('only unique plan IDs count; no credit for extra summary, side project A, phase-only card, planning or release notes',()=>{
   const files=['01-PLAN','01-SUMMARY','01-PROGRESS','02-PLAN','02-SUMMARY','03-PLAN','04-SUMMARY','01-PLAN','PROGRESS'];
@@ -59,7 +60,12 @@ test('new registered branch is active until it lands even with zero plans left, 
   const status={'717':{sha:git('rev-parse','HEAD'),mergeReady:true,docFreeze:true}};
   assert.match(phaseLines(appProgress(cwd,status,registry))[0],/DOC FREEZE 717/);
   git('update-ref','refs/heads/dev',status['717'].sha);
-  assert.equal(appProgress(cwd,status,registry).open,0);
+  const merged=appProgress(cwd,status,registry);
+  assert.equal(merged.open,0);
+  const tip=merged.landedHeads['717'];
+  assert.equal(tip,status['717'].sha);
+  assert.deepEqual(devArrival(cwd,tip),{commit:tip,at:Number(git('reflog','show','-1','--date=unix',
+    '--format=%gD','dev').match(/\d+/)[0])*1000});
   assert.equal(appProgress(cwd,{},['718-missing']).open,undefined);
 });
 test('blocker uses matching evidence, separates release-only work and does not repeat outdated landing dependency',()=>{

@@ -57,11 +57,55 @@ function compilerChild(dir,sent,key,now,online) {
   return child;
 }
 
+// Joint light jobs list lanes and SHA prefixes in matching order. Each lane
+// runs its own suites and closes before the next lane starts.
+const dispatchId=stem=>stem.replace(/^(?:acp|codex)-/,'');
+const jointLight=/^((?:\d{3,4}-)+\d{3,4})-light-(.*)$/;
+function jointStart([job,ids,suffix],text,written,exit) {
+  const lanes=ids.split('-'), prefixes=suffix.split('-'), retry=prefixes.pop();
+  if (new Set(lanes).size!==lanes.length||prefixes.length!==lanes.length||
+      !/^r\d+$/.test(retry)||prefixes.some(p=>!/^[a-f0-9]{10}$/.test(p))) return;
+  let index=0, head, latest, ended=false;
+  for (const match of text.matchAll(/^(?:START \d|ACP-END )[^\r\n]*/gm)) {
+    const line=match[0];
+    if (index===lanes.length) {
+      if (ended||line!=='ACP-END '+job+' exit='+exit) return;
+      ended=true;
+      continue;
+    }
+    const lane=lanes[index], prefix=prefixes[index], child=lane+'-light-'+prefix+'-'+retry;
+    if (line.startsWith('ACP-END ')) {
+      const end=/^ACP-END (\S+) HEAD=([a-f0-9]{40}) exit=(-?\d+)$/.exec(line);
+      if (!head||end?.[1]!==child||end[2]!==head||exit==='0'&&end[3]!=='0') return;
+      head=undefined;
+      index++;
+      continue;
+    }
+    const start=/^START (\S+) ([\w-]{1,80}) HEAD=([a-f0-9]{40})\b/.exec(line);
+    if (!start||start[1]!==child||!start[3].startsWith(prefix)||head&&head!==start[3]) return;
+    head=start[3];
+    latest={lane,suite:lane+'/'+start[2],text:text.slice(match.index),written};
+  }
+  if (ended||exit==='running') return latest;
+}
+
 // A generic host START precedes admission even on sync and projection jobs.
 // Match the same suite evidence for live work and completed tests.
-function suiteStart(path,stem,at,exitAt) {
+function suiteStart(path,stem,at,exit) {
   const {text,at:written}=metadata(path+'.out.txt',1024*1024);
-  if (written<at||written>exitAt) return;
+  if (written<at||written>exit.at) return;
+  const dispatch=dispatchId(stem), joint=jointLight.exec(dispatch);
+  if (joint) return jointStart(joint,text,written,exit.text);
+  // One signed job can run several suites. Bind the entire batch to the
+  // dispatched retry and commit. Earlier VITEST_EXIT lines end only their
+  // own suite. The caller still requires a terminal receipt to start idle.
+  let latest;
+  for (const launch of text.matchAll(/^START ((\d{3,4})-[\w-]+-([a-f0-9]{10})-r\d+) ([\w-]{1,80}) HEAD=([a-f0-9]{40})\b/gm)) {
+    const [,job,,prefix,,head]=launch;
+    if (dispatch!==job||!head.startsWith(prefix)||latest&&head!==latest[5]) return;
+    latest=launch;
+  }
+  if (latest) return {suite:latest[2]+'/'+latest[4],text:text.slice(latest.index),written};
   const suite=/^(?:ACP-)?START[ \t]+((?:acp-(?:g2-)?)?\d{3,4}-[\w-]+)[ \t]+(?:HEAD|SHA|TREE)=[a-f0-9]+\b/mi.exec(text)?.[1];
   const launch=/^START (acp-g2-full-([\w-]+)-([a-f0-9]{10})-r\d+) sha=([a-f0-9]{40}) PID=[1-9]\d*\b/m.exec(text);
   if (launch?.[1]===stem&&launch[4].startsWith(launch[3])) return {full:launch,text,written};
@@ -139,7 +183,7 @@ export function oldComputer(dir,now) {
           diagnostics.get(stem).push({key,at,end:exit.at});
         }
         if (work&&exit.at>lastEnd) {
-          try { if (suiteStart(path,stem,at,exit.at)) lastEnd=exit.at; }
+          try { if (suiteStart(path,stem,at,exit)) lastEnd=exit.at; }
           catch { /* No matching test evidence. */ }
         }
         if (exit.text!=='0'&&/^\d{8}-\d{6}-acp-g2-full-tsc-[a-f0-9]{10}-r\d+$/.test(key)&&
@@ -167,7 +211,7 @@ export function oldComputer(dir,now) {
       // first. Neither a sent script nor a refreshing "running" marker proves START.
       if (online&&work&&exit?.text==='running'&&recent(now,exit.at,3*minute)) {
         try {
-          const output=suiteStart(path,stem,at,exit.at);
+          const output=suiteStart(path,stem,at,exit);
           if (output&&recent(now,output.written,3*minute)&&
             !/^(?:ACP-)?(?:END|STOP|HOLD)\b|\bSTOPPED\b(?!\s*=false)|\b\w*EXIT(?:_CODE)?=-?\d+\b/im.test(output.text)) started=output;
         } catch { /* missing, changing or oversized result */ }
@@ -176,8 +220,11 @@ export function oldComputer(dir,now) {
       if (full) {
         const id=syncedLane(dir,sent,full[4]);
         running.push({key,lane:id,suite:(id??'?')+'/'+full[2]});
-      } else if (suite) running.push({key,lane:lane??laneId(suite),suite});
-      else uncertain.add(lane??'?');
+      } else if (suite) running.push({key,lane:started.lane??lane??laneId(suite),suite});
+      else {
+        const joint=jointLight.exec(dispatchId(stem))?.[1];
+        for (const id of joint?.split('-')??[lane??'?']) uncertain.add(id);
+      }
     }
     const older=unresolved.filter(job=>job.minutes>=720).length;
     const superseded=unresolved.filter(job=>job.supersededBy).length;
@@ -199,7 +246,7 @@ function alive(pid) {
 }
 export function localClaims(dir,now,isLive=alive) {
   const busy=new Set(), waiting=new Set(), uncertain=new Set();
-  const result={busy,waiting,uncertain};
+  const result={busy,waiting,uncertain,tickets:[]};
   try {
     const slots=readdirSync(dir).filter(name=>/^slot-[1-4]$/.test(name));
     const queue=readdirSync(join(dir,'queue'));
@@ -213,6 +260,15 @@ export function localClaims(dir,now,isLive=alive) {
         uncertain.add(lane??'?');continue;
       }
       (queued?waiting:busy).add(lane);
+      // Only a live v3 gate-slot ticket with a lane prefix proves elapsed
+      // queue time. Its nanosecond filename follows the whole-second stamp.
+      if (!queued||!marker[1].startsWith(lane+'-')||
+          text!==marker[1]+' winpid='+marker[2]+' start='+marker[3]+' v=3') continue;
+      const start=Number(/^(\d{13})\d{6}-\d+$/.exec(name)?.[1]);
+      const stamped=Date.parse(marker[3]);
+      if (start>=stamped&&start-stamped<2000&&start<=at&&
+          new Date(stamped).toISOString().slice(0,19)+'Z'===marker[3])
+        result.tickets.push({lane,start,end:now});
     }
   } catch {uncertain.add('?');}
   return result;

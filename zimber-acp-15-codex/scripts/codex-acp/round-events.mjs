@@ -1,6 +1,6 @@
 // Read-only local lifecycle counters. No transcript parsing, commands, or child processes.
 import {createHash} from 'node:crypto';
-import {closeSync,lstatSync,openSync,readFileSync,readSync,readdirSync,realpathSync,watch} from 'node:fs';
+import {closeSync,fstatSync,lstatSync,openSync,opendirSync,readFileSync,readSync,readdirSync,realpathSync,watch} from 'node:fs';
 import {homedir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {rolloutPath} from './round-report.mjs';
@@ -8,6 +8,95 @@ import {sampleWeekly,weeklyStop} from './weekly-usage.mjs';
 
 const hash = id => createHash('sha256').update(id).digest('hex').slice(0,24);
 const slot = /^slot-[1-4]$/;
+const jobName=/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})(\.running)?\.json$/;
+const direct=path=>realpathSync.native(path).toLowerCase()===resolve(path).toLowerCase();
+function jobRecord(path,id,running,now) {
+  const st=lstatSync(path);
+  if (!st.isFile() || st.nlink!==1 || st.size>2048 || !direct(path)) return;
+  const fd=openSync(path,'r');
+  let row;
+  try {
+    const opened=fstatSync(fd), bytes=Buffer.alloc(st.size);
+    if (opened.ino!==st.ino || opened.size!==st.size || opened.nlink!==1 ||
+        readSync(fd,bytes)!==bytes.length) return;
+    row=JSON.parse(bytes.toString());
+  } finally { closeSync(fd); }
+  if (row?.id!==id || typeof row.lane!=='string' || !/^\d{3,4}$/.test(row.lane) ||
+      typeof row.label!=='string' || !new RegExp('^'+row.lane+'-(split|generate|walk-build|types|walk)-[a-f0-9]{10}-'+id.slice(0,8)+'$').test(row.label)) return;
+  const date=running?row.supervisorStartedAt:row.endedAt, at=Date.parse(date);
+  if (!(at>0 && at<=now) || new Date(at).toISOString()!==date) return;
+  if (running) {
+    if (!Number.isSafeInteger(row.supervisorPid) || row.supervisorPid<=0) return;
+    return {id,lane:row.lane,at,outcome:'interrupted',code:null};
+  }
+  const {code,outcome}=row;
+  if (!Number.isInteger(code) || code< -2147483648 || code>4294967295 ||
+      !['passed','failed','guard-stop','startup-failed'].includes(outcome) ||
+      (code===0)!==(outcome==='passed') || (outcome==='guard-stop' && code!==125)) return;
+  return {id,lane:row.lane,at,outcome,code};
+}
+
+// An unlocked, empty lease proves the exact supervisor is gone. A busy or
+// unreadable file proves nothing. Recheck the terminal after observing unlock.
+function interrupted(dir,id,DatabaseSync) {
+  const file=join(dir,id+'.lease'), st=lstatSync(file);
+  if (!st.isFile() || st.nlink!==1 || st.size!==0 || !direct(file)) return false;
+  const db=new DatabaseSync(file,{readOnly:true});
+  try { db.prepare('SELECT count(*) FROM sqlite_schema').get(); }
+  finally { db.close(); }
+  try { lstatSync(join(dir,id+'.json')); return false; }
+  catch (error) { return error.code==='ENOENT'; }
+}
+
+// Inherit receipts through the normal atomic watcher checkpoint. Include
+// completions written before installation or during downtime on the first scan.
+export function heavyEvents(root,state,DatabaseSync) {
+  const dir=join(root,'.deploy-temp/heavy-completions');
+  const receipt=(at,id)=>String(at).padStart(16,'0')+id;
+  let cursor, floor;
+  function close() { cursor?.closeSync(); cursor=undefined; }
+  return {
+    sample(now=Date.now()) {
+      let n=0;
+      try {
+        if (!cursor) {
+          if (!lstatSync(dir).isDirectory() || !direct(dir)) return 0;
+          cursor=opendirSync(dir);
+          floor=state.heavy?.through??'';
+        }
+        // Bound each pass even when a damaged producer leaves many files.
+        for (let i=0;i<64;i++) {
+          const entry=cursor.readSync();
+          if (!entry) { close(); break; }
+          const match=jobName.exec(entry.name);
+          if (!match || !entry.isFile()) continue;
+          const [,id,running]=match;
+          if (state.heavy?.seen[id]) continue;
+          try {
+            const job=jobRecord(join(dir,entry.name),id,running,now);
+            if (!job || receipt(job.at,id)<=floor || (running && !interrupted(dir,id,DatabaseSync))) continue;
+            const h=state.heavy??={seen:{},latest:[]};
+            h.seen[id]=job.at;
+            // Retain a bounded overlap for out-of-order results, plus the
+            // newest status per lane. Never let a late old failure replace it.
+            const ids=Object.keys(h.seen);
+            if (ids.length>256) {
+              const oldest=ids.reduce((a,b)=>receipt(h.seen[a],a)<receipt(h.seen[b],b)?a:b);
+              const cutoff=receipt(h.seen[oldest],oldest);
+              if (!h.through || h.through<cutoff) h.through=cutoff;
+              delete h.seen[oldest];
+            }
+            if (!h.latest.some(j=>j.lane===job.lane && j.at>job.at))
+              h.latest=[job,...h.latest.filter(j=>j.lane!==job.lane)].sort((a,b)=>b.at-a.at).slice(0,32);
+            n++;
+          } catch { /* Missing, busy, indirect or malformed job. Retry on the next pass. */ }
+        }
+      } catch { close(); } // A missing marker directory is normal before first use.
+      return n;
+    },
+    close
+  };
+}
 function identity(path) {
   try {
     const stat=lstatSync(path,{bigint:true});
@@ -152,6 +241,7 @@ export async function observe(root,thread,state) {
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(home,'.codex/state_5.sqlite'),{readOnly:true});
   const coordinator=db.prepare('SELECT rollout_path FROM threads WHERE id=? AND agent_path IS NULL').get(thread);
+  const heavy=heavyEvents(root,state,DatabaseSync);
   state.slots??={}; // restoreTransfer also accepts pre-self-service snapshots.
   const base=join(home,'.codex/sessions');
   let next=0, rows;
@@ -164,10 +254,10 @@ export async function observe(root,thread,state) {
         next=now+2000;
       }
       const previous=state.weeklyStopUntil;
-      const n=completions(rows,base,state,now);
+      const n=completions(rows,base,state,now)+heavy.sample(now);
       state.finishes=(state.finishes??0)+n;
       return n>0 || previous!==state.weeklyStopUntil;
     },
-    close() { db.close(); }
+    close() { heavy.close(); db.close(); }
   };
 }

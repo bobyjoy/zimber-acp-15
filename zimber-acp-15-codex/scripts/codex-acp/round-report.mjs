@@ -9,12 +9,15 @@ import {checkpointReport, requireDev} from './capacity-watch.mjs';
 import {countDelivery, repositories} from './delivery-alarm.mjs';
 import {assertActiveHandover} from './watch-receipt.mjs';
 import {laneReport} from './lane-admission.mjs';
+import {devArrival,landingSummary} from './landing-time.mjs';
+import {acceptanceReport,readyEvidence} from './acceptance.mjs';
+import {outcomes} from './outcomes.mjs';
 import {capacityAlert,oldPcAlert} from './capacity-alert.mjs';
-import {latestRule,orderStatus} from './order-status.mjs';
+import {latestRule,orderSnapshot} from './order-status.mjs';
 import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './phase-progress.mjs';
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
-import {countActivity,purposeLine} from './round-efficiency.mjs';
+import {activityLines,countActivity,purposeLine} from './round-efficiency.mjs';
 
 export const start = Date.parse('2026-12-13T10:43:53Z'), hour = 3600000;
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -60,7 +63,10 @@ export function counters(data, from, to, lifecycle=[],meter,cursor={},points) {
       const meta=data.toString('latin1',i,Math.min(end,i+2048));
       if (points && head[2]==='event_msg') {
         sampleWeekly(meta,at,points);
-        sampleCall(meta,at,to,cursor);
+        // Tie each accepted model call to its exact event, including when a
+        // limit refresh and several calls share the same millisecond.
+        const call=sampleCall(meta,at,to,cursor);
+        if (call) call.push(null,i);
       }
       const usage=/"last_token_usage":\{[\w":, ]*?"total_tokens":(\d+)/.exec(meta);
       if (usage) {
@@ -97,10 +103,13 @@ export function asyncProof(root,leads,probe) {
   }
 }
 function sessionRows(db,root) {
+  const columns=db.prepare('PRAGMA table_info(threads)').all().map(row=>row.name);
+  const creation=columns.includes('created_at_ms')?'created_at_ms':
+    columns.includes('created_at')?'(created_at+1)*1000':'NULL'; // conservative if rounded to seconds
   return db.prepare(`WITH RECURSIVE team(id) AS (
       SELECT id FROM threads WHERE id=? AND agent_path IS NULL
       UNION SELECT child_thread_id FROM thread_spawn_edges JOIN team ON parent_thread_id=team.id
-    ) SELECT id,agent_path,rollout_path FROM threads JOIN team USING (id)
+    ) SELECT id,agent_path,rollout_path,${creation} AS created FROM threads JOIN team USING (id)
       WHERE archived=0 ORDER BY agent_path,id`).all(root);
 }
 export function rolloutPath(file,dir) {
@@ -110,9 +119,9 @@ export function rolloutPath(file,dir) {
   if (!relative(dir,resolved).match(/^\d{4}[\\/]\d\d[\\/]\d\d[\\/]rollout-[\w-]+\.jsonl$/)) throw Error('Missing local metadata');
   return resolved;
 }
-export function sessionReader(dir,cache,now) {
+export function sessionReader(dir,cache,now,coordinator) {
   const files=new Map();
-  function read(path,current) {
+  function read(path,current,id) {
     const file=rolloutPath(path,dir);
     // A worker can belong to both inventories. Its cursor already includes
     // this round's events. Keep the original bytes for the one efficiency pass.
@@ -121,7 +130,11 @@ export function sessionReader(dir,cache,now) {
     const source=cache.read(file,sha(path).slice(0,20));
     if (current) {
       const stat=lstatSync(file);
-      if (stat.nlink===1&&stat.mtimeMs>=now-hour) files.set(file,{data:source.data,cursor:source.cursor});
+      if (stat.nlink===1&&stat.mtimeMs>=now-hour) {
+        const item={data:source.data,cursor:source.cursor};
+        if (id&&id===coordinator) item.coordinator=true;
+        files.set(file,item);
+      }
     }
     return source;
   }
@@ -141,7 +154,7 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
       let counter={},sum=0,count=0;
       const events=[];
       try {
-        const source=read(row.rollout_path,id===root);
+        const source=read(row.rollout_path,id===root,row.id);
         const bytes=source.data??source;
         counter=counters(bytes,from,now,events,lead?meter:undefined,source.cursor,source.points);
         for (const [at,input] of source.cursor?.calls??[]) {
@@ -166,7 +179,13 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
         /^merge/i.test(name)?'merge':/^plan/i.test(name)?'plan':'helper';
       const status=counter.active===false?'idle':counter.active && now-counter.last<hour?'active':'unknown';
       if (role==='lead') for (const [at,type] of events) leads.push([at,type,name.match(/\d+/)[0]]);
-      sessions.push({id:row.id,name:/^[a-z0-9_-]{1,32}$/i.test(name??'')?name:role,role,status,sum,count,
+      const periods=[];
+      for (const [at,kind] of events) {
+        if (kind==='task_started') periods.push([at]);
+        else if ((kind==='task_complete'||kind==='turn_aborted')&&periods.at(-1)?.length===1) periods.at(-1).push(at);
+      }
+      sessions.push({id:row.id,name:/^[a-z0-9_-]{1,32}$/i.test(name??'')?name:role,role,status,sum,count,periods,
+        created:row.created>=from?row.created:undefined,
         started:events.findLast(([,event])=>event==='task_started')?.[0],
         context:counter.context,compactions:counter.compactions});
     }
@@ -200,7 +219,7 @@ async function localSessions(previous,from,now,probe,captureFirst,root,encoded) 
     const db=new DatabaseSync(join(dir,'state_5.sqlite'),{readOnly:true});
     try {
       const cache=sessionCache(captureFirst?undefined:encoded);
-      const {files,read}=sessionReader(join(dir,'sessions'),cache,now);
+      const {files,read}=sessionReader(join(dir,'sessions'),cache,now,id);
       const data=inventory(db,id,previous,from,now,read,probe,captureFirst);
       for (const [group,dirName] of [[groupId,'G1-1455'],[group2Id,'G2-1804']]) {
         if (id===group) continue;
@@ -244,6 +263,7 @@ function saved(root,from,now) {
 
 export const lanes=[...appIds,'9326'];
 const fields=['tree','sha','state','tests','next','blocker','decision','question','time'];
+const fieldLimit=1200;
 function jsonFile(path,limit=16384) {
   const stat=lstatSync(path);
   if (!stat.isFile()||stat.nlink!==1||stat.size>limit||realpathSync.native(path)!==path) throw Error('Invalid input');
@@ -251,7 +271,8 @@ function jsonFile(path,limit=16384) {
 }
 export function compileBoard(seed,read,now,holds,statuses,invalidLanes) {
   const lines=['# Dispatch board NOW | local dev','',
-    'Generated from lane status files. Edit only your own lanes/<id>.json. Inherited rows have no live claim.','',
+    'Generated from lane status files. Edit only your own lanes/<id>.json. Keep fields ≤'+fieldLimit+
+      ' characters and link longer evidence. Inherited rows and previews have no live claim.','',
     '| Lane | Tree | Saved SHA | State | Tests | Next | Blocker | Decision | Question | Time | Merge-ready |',
     '|---|---|---|---|---|---|---|---|---|---|---|'];
   for (const lane of lanes) {
@@ -264,15 +285,27 @@ export function compileBoard(seed,read,now,holds,statuses,invalidLanes) {
     }
     if (status===undefined && seed[lane]) {
       status={...seed[lane],state:'Inherited · '+seed[lane].state,mergeReady:false};
-    } else if (status?.lane!==lane || fields.some(k=>typeof status[k]!=='string'||status[k].length>1200) ||
+    } else if (status?.lane!==lane || fields.some(k=>typeof status[k]!=='string') ||
+      status.tree.length>fieldLimit||status.time.length>fieldLimit||
       typeof status.mergeReady!=='boolean'||!/^[a-f0-9]{7,40}$/i.test(status.sha)||
       !/(Z|[+-]\d\d:\d\d)$/.test(status.time)||!(Date.parse(status.time)<=(typeof now==='function'?now():now))) {
       if (!invalidLanes) throw Error('Incomplete lane '+lane);
       invalidLanes.push(lane);
       status={state:'Invalid lane status',blocker:'Confirm lane status before dispatch',mergeReady:false};
     } else {
-      if (status.capacityHold) holds?.push(status);
-      if (statuses) statuses[lane]=status;
+      const long=fields.filter(k=>status[k].length>fieldLimit);
+      if (long.length) {
+        if (!invalidLanes) throw Error('Incomplete lane '+lane);
+        invalidLanes.push(lane);
+        // Display only. Never publish clipped text as a validated status,
+        // capacity hold, decision or readiness signal.
+        status={...status,mergeReady:false};
+        for (const key of long) status[key]=Array.from(compact(status[key])).slice(0,220).join('')+'…';
+        status.state='WARNING preview only · lanes/'+lane+'.json · '+long.join(',')+' >'+fieldLimit+' · '+status.state;
+      } else {
+        if (status.capacityHold) holds?.push(status);
+        if (statuses) statuses[lane]=status;
+      }
     }
     const cells=fields.map(k=>compact(status[k]??'').replaceAll('|','&#124;').replaceAll('<','&lt;')||'—');
     lines.push('| ['+lane+'](../../codex/leads/'+lane+'.md) | '+cells.join(' | ')+' | '+(status.mergeReady?'Yes':'No')+' |');
@@ -349,8 +382,23 @@ function watchers() {
 export const slotCount=names=>names.filter(s=>/^slot-[1-4]$/.test(s)).length;
 export function resourceLine(freeBytes,slots,alert='') {
   const status='RAM free '+(freeBytes/2**30).toFixed(2)+' GiB | main PC locks '+(slots??unknown)+
-    '/4, big-test limit 1, peak plus stop line: exclusive signed-in walk 2 GiB, builds and suites 4 GiB';
+    '/4 | parallel suites by measured peaks and free RAM, exclusive builds and signed-in walks'+
+    ' | guard floors for exclusive signed-in walk 2 GiB, builds and suites 4 GiB';
   return [status,compact(alert)].filter(Boolean).join(' | ');
+}
+function heavyStatus(latest,now) {
+  if (!Array.isArray(latest) || latest.length>32) return '';
+  const jobs=latest.filter(j=>typeof j?.id==='string' && /^[a-f0-9-]{36}$/.test(j.id) &&
+    typeof j.lane==='string' && /^\d{3,4}$/.test(j.lane) && Number.isSafeInteger(j.at) && j.at>0 && j.at<=now &&
+    (j.outcome==='interrupted'?j.code===null:['passed','guard-stop','failed','startup-failed'].includes(j.outcome) &&
+      Number.isInteger(j.code) && (j.code===0)===(j.outcome==='passed')));
+  const last=jobs[0];
+  if (!last) return '';
+  const green=jobs.filter(j=>j.outcome==='passed').length;
+  const interrupted=jobs.filter(j=>j.outcome==='interrupted').length;
+  return ' | heavy latest per lane green/failed/interrupted '+[green,jobs.length-green-interrupted,interrupted].join('/')+
+    ' | '+last.lane+' '+last.id+' '+last.outcome+' code='+(last.code??'?')+
+    (last.code===null?' started ':' ended ')+format(last.at)+' local time';
 }
 export function wakeStatus(record,pids,now,from,sampledAt=now,invalidLanes=[]) {
   const {pid,supervisorPid,armedUntil,heartbeat,onTime,onTimeAt,due}=record??{};
@@ -361,7 +409,8 @@ export function wakeStatus(record,pids,now,from,sampledAt=now,invalidLanes=[]) {
     .filter(id=>['string','number'].includes(typeof id)&&/^\d{3,4}$/.test(id)).map(String));
   const details=' | PID '+(validPid(pid)?pid:unknown)+(validPid(supervisorPid)?' supervisor PID '+supervisorPid:'')+
     ' | heartbeat '+(timestamp(heartbeat)?new Date(heartbeat+3*hour).toISOString().slice(0,19).replace('T',' ')+' local time':unknown)+
-    ' age='+(age>=0?Math.floor(age/1000)+'s':unknown)+(invalid.size?' | invalid lanes '+[...invalid].join(','):'');
+    ' age='+(age>=0?Math.floor(age/1000)+'s':unknown)+(invalid.size?' | invalid lanes '+[...invalid].join(','):'')+
+    heavyStatus(record?.activity?.heavy?.latest,sampledAt);
   const lease=(timestamp(armedUntil)?' until '+format(armedUntil).slice(0,5)+' local time':'')+
     (timestamp(due)?' due '+format(due).slice(0,5):'');
   // Session discovery may cross a 5s heartbeat. Check freshness at the read,
@@ -426,7 +475,7 @@ export function queueLines(checkpoint,inventory,now,rows,lookup) {
   }).join('\n');
 }
 function lightWaiting({phases,statuses},now) {
-  const rows=phases?.rows??[], queue=rows.filter(r=>landingOrder.includes(r.id));
+  const rows=phases?.rows??[], queue=rows.filter(r=>(phases.queue??landingOrder).includes(r.id));
   const blocked=queue.length>0&&phases.open<=limits.app&&queue.every(({id,blocker})=>
     statuses?.[id]?.mergeReady===false&&blocker&&!/^(?:unknown|none)/i.test(blocker));
   const ready=[];
@@ -444,7 +493,7 @@ function lightWaiting({phases,statuses},now) {
   }
   return ready;
 }
-function loadSummary(data,counts,now,previous) {
+function loadSummary(data,counts,now,previous,landing) {
   const {sessions}=data;
   const live=sessions?.filter(s=>s.status==='active');
   const roles=['coord','group','lead','helper','merge','plan'];
@@ -453,7 +502,11 @@ function loadSummary(data,counts,now,previous) {
   const short=name=>name.replace(/^lead(\d+)$/,'L$1').replace(/^review(\d+)$/,'R$1').replace(/^g1_([a-z])_(\d+)$/,'G1$1$2');
   const unique=sessions&&new Set(sessions.map(s=>short(s.name))).size===sessions.length;
   const busy=live?.filter(s=>!['coord','group'].includes(s.role)).length;
-  const ready=lightWaiting(data,now);
+  // Keep the full staffing and landing inventory visible. Withhold routine
+  // refill suggestions on both machines while only diagnosis is eligible.
+  const eligible={...data,statuses:Object.fromEntries(Object.entries(data.statuses??{})
+    .filter(([id])=>!landing[id]?.aside?.waiting))};
+  const ready=lightWaiting(eligible,now);
   const averages=sessions?.filter(s=>s.count>0).map(s=>
     (unique?short(s.name):s.name)+'='+Math.round(s.sum/s.count)+'/'+s.count);
   const workers='CTX 60m avg input tokens/calls '+(averages?.length?averages.join(' ')+' others':'all')+
@@ -464,7 +517,7 @@ function loadSummary(data,counts,now,previous) {
     return group?.length?['CTX '+status+' '+group.map(s=>
       (unique?short(s.name):s.name)+'='+(s.context??unknown)+'/'+(s.compactions??unknown)).join(' ')]:[];
   });
-  const alert=oldPcAlert(data,now,previous);
+  const alert=oldPcAlert(eligible,now,previous);
   const pc=(data.remote?.summary??data.secondPC)?.replace('heartbeat=','beat=')??('secondPC='+(counts.secondpc??unknown));
   return ['LOAD '+load.join(' ')+' light='+(counts.light??unknown)+' '+pc+
     ' idle work='+(counts.idle??unknown)+(alert?' | '+alert:''), staffing(data,now), workers,
@@ -556,15 +609,32 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     firstHour.eligible=qualifies(firstHour);
   }
   const proof=previous.proof??data.proof;
+  // Include already merged refs on first observation. Resolve their dev
+  // reflog once, even when the reporter never saw an open lane.
+  const observed={...previous.landing};
+  for (const id of data.phases?.landed??[]) observed[id]??={};
+  const landing=landingSummary(data,observed,now,data.arrival);
+  for (const [id,v] of Object.entries(landing.state)) {
+    if (v.first||previous.landing?.[id]?.closed) continue;
+    const ready=readyEvidence(data.acceptanceRoot,id,data.statuses?.[id],v.arrival?.at??now);
+    if (ready) v.first=ready;
+  }
+  const delivery=outcomes(landing.state,data,previous.weeklyBase,now);
+  let costs;
+  if (data.acceptanceRoot) {
+    try { costs=acceptanceReport(data.acceptanceRoot,data,landing.state,previous,now); }
+    catch { costs='ACCEPT timing unavailable — check local event files'; }
+  }
   const details=['OWNER '+(compact(open??'')||unknown),
     ...compactGates(checkpoint),'ASYNC '+(proof?'PASS '+proof.map(format).join('<')+' local time':'unproven'),
-    ...loadSummary(data,counts,now,previous), resources];
+    ...loadSummary(data,counts,now,previous,landing.state), resources];
   const hashes=details.map(sha);
   const usage=usageLine(data.weekly,now)+' | '+contextLine(data.contextCalls);
   const pair=data.efficiency;
   const efficiency=Array.isArray(pair)&&pair.length===2&&[pair[0],pair[1]].every(n=>Number.isSafeInteger(n)&&n>=0)
     ?pair.join(' '):'0 0';
-  const lines=[wake.line,usage,efficiency,purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
+  const lines=[wake.line,usage,efficiency,...activityLines(data.activity),
+    purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? AGE UNKNOWN | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
     line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
     !previous.details?.includes(hashes[i]))];
   if (firstHour&&!previous.firstHour) lines.push('FIRST 60m '+format(start)+'–'+format(start+hour)+
@@ -583,6 +653,8 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   if (capacity.line) lines.push(capacity.line);
   const [title,...progress]=phaseLines(data.phases);
   if (data.check) lines.push(data.check.line);
+  if (landing.line) lines.push(landing.line);
+  if (costs) lines.push(costs);
   lines.push(title);
   const batch=Math.max(1,Math.ceil(progress.length/Math.max(1,38-lines.length)));
   for (let i=0;i<progress.length;i+=batch) lines.push(progress.slice(i,i+batch).join(' / '));
@@ -611,7 +683,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     const balance=measured?(budget<0?'over=':'left=')+String(Math.abs(budget)).padStart(6):'left=?';
     const eligible=qualifies({from,now,bytes,compactions:data.compactions,restart:data.restart,fixes,wakes:wake.credit,loops});
     const nextOK=from>=groupStart&&eligible;
-    stage=marker+' '+format(from)+'–'+format(now)+' local time B/h≤'+String(bytes??unknown).padStart(6)+' ΔB='+(delta??unknown)+' '+balance+
+    stage=delivery.headline+' | '+marker+' '+format(from)+'–'+format(now)+' local time B/h≤'+String(bytes??unknown).padStart(6)+' ΔB='+(delta??unknown)+' '+balance+
       ' compacts='+(data.compactions??unknown)+' restart='+(data.compactions===0?'n/a':data.restart??unknown)+' fixes='+(fixes??unknown)+
       ' wakes='+wake.credit+'/2 loops='+(loops??'?')+' | G2 18:05:05 | +1 only ≥19:05:05 '+
       (nextOK?'PASS':'HOLD')+(verified?' prior '+format(prior.now)+' PASS':'');
@@ -623,11 +695,11 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     report=next;
   }
   if (!summary || report.trimEnd().split('\n').length>40) throw Error('Invalid round');
-  const updated=board.includes(marker)?board.replace(/^Order 18 · Step 2.*$/m,()=>stage):
+  const updated=board.includes(marker)?board.replace(/^(?:READY→LANDED .*? \| )?Order 18 · Step 2.*$/m,()=>stage):
     board.replace(/^# .*$/m,line=>line+(board.includes('\r\n')?'\r\n\r\n':'\n\n')+stage);
   if (!updated.includes(stage)) throw Error('Missing board heading');
   if (now===start+hour) firstHour=summary;
-  const state={at:now,capacity:capacity.state,blockers:data.check?.blockers,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
+  const state={at:now,weeklyBase:delivery.base,acpSince:data.acpSince,landing:landing.state,capacity:capacity.state,blockers:data.check?.blockers,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
     nextVerified:previous.nextVerified??(verified?{...prior,loops:0,eligible:true,nextOK:true}:summary.nextOK?summary:undefined),
     firstPass:previous.firstPass??(firstHour?.eligible?firstHour:summary.eligible?summary:undefined)};
   if (data.sessionCache&&Buffer.byteLength(JSON.stringify(state))+data.sessionCache.length+32<65536) state.sessionCache=data.sessionCache;
@@ -674,7 +746,8 @@ export function target() {
   const root=resolve(dirname(script),'../..'), now=Date.now();
   requireDev(root,process.cwd());
   assertActiveHandover(root,now);
-  if (execFileSync('git',['branch','--show-current'],{encoding:'utf8'}).trim()!=='dev') throw Error('Wrong branch');
+  if (execFileSync('git',['branch','--show-current'],{cwd:root,windowsHide:true,encoding:'utf8',
+    timeout:5000,stdio:['ignore','pipe','pipe']}).trim()!=='dev') throw Error('Wrong branch');
   const dev=join(root,'.planning/workstreams/dev'), boardPath=join(dev,'DISPATCH-BOARD-NOW.md');
   const path=join(root,'.deploy-temp/round-state.json');
   try {
@@ -724,7 +797,7 @@ async function main() {
   } catch {}
   const freeBytes=freemem();
   data.capacity={holds:[],freeBytes,slots};
-  const {default:memory}=await import('../framework/heavy-memory.cjs');
+  const {default:memory}=await import((await import('./layout.mjs')).frameworkUrl('heavy-memory.cjs'));
   const resources=resourceLine(freeBytes,slots,memory.pauseAlert(root));
   const fixes=saved(root,from,now);
   if (data.first) data.first.fixes=saved(root,start,start+hour);
@@ -733,10 +806,14 @@ async function main() {
   const questions=readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'), context={questions,previous};
   const board=currentBoard(dev,Date.now,data.capacity.holds,statuses,data.invalidLanes,context);
   data.phases=context.phases;
+  data.arrival=tip=>devArrival(root,tip);
+  data.acceptanceRoot=root;
   data.check=context.check;
   data.statuses=statuses;
-  data.acp=orderStatus(root,now,questions);
+  Object.assign(data,orderSnapshot(root,now,questions,previous.acpSince));
   const [app,sideb,sidea]=repositories(root), rows=boardRows(board);
+  // Preserve the inventory without feeding preview text to gate heuristics.
+  for (const lane of data.invalidLanes) rows[lane]='Invalid lane status';
   let gate;
   try { gate=jsonFile(join(root,'.deploy-temp/planning-gate.json'),4096); } catch {}
   const checkpoint=queueLines(checkpointReport(root,now,[app,sideb,sidea],data.phases),gate,now,rows,

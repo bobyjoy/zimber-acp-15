@@ -8,7 +8,9 @@ sha=$(git rev-parse --short=10 HEAD)
 framework=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export TEST_MODE=true NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-size=12288
 
-bash "$framework/gate-slot.sh" "$lane-split-compile-$sha" node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode compile
-# Next 16.1.6 skips type checking in both split modes. These two extra flags belong on Node's command line only.
-bash "$framework/gate-slot.sh" "$lane-split-types-$sha" node --max-old-space-size=12288 --optimize-for-size --max-semi-space-size=8 "$framework/next-16-typecheck.cjs"
-bash "$framework/gate-slot.sh" "$lane-split-generate-$sha" node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode generate
+# heavy-run checks changed inputs first, under the same reservation. Next
+# 16.1.6 skips type checking in both split modes, so keep the full check.
+bash "$framework/gate-slot.sh" --landing-build "$lane-split-$sha" \
+  node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode compile \
+  --next-stage node --max-old-space-size=12288 "$framework/next-16-typecheck.cjs" \
+  --next-stage node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode generate

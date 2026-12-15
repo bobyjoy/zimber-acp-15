@@ -56,7 +56,7 @@ export function capacityAlert({holds,freeBytes,slots}={},secondPC,open,now,previ
     if (line||pending.has(id)||!prior.waiting?.includes(id)||!(now-previous.at<=hour)) continue;
     const ram=Number.isFinite(freeBytes)?(freeBytes/GiB).toFixed(2)+' GiB':'?';
     line='CAPACITY '+tag(id)+' open decision | waiting '+group.lanes.length+' lanes '+group.lanes.join(',')+
-      ' | RAM free '+ram+' | 1/1 big slot free | '+secondPC+
+      ' | RAM free '+ram+' | 0 main PC locks | '+secondPC+
       ' | Proposed change — '+group.change;
     pending.add(id);
   }

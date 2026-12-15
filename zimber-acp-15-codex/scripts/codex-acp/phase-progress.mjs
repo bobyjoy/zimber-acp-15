@@ -116,7 +116,7 @@ export function reportedPlans({id,head,plans},status) {
 }
 
 export function appProgress(root,statuses={},branches=appLanes) {
-  const rows=[],missing=[],landed=[];
+  const rows=[],missing=[],landed=[],landedHeads={};
   let tracker='';
   try {tracker=readFileSync(join(root,'.planning/PLAN-TRACKER.md'),'utf8').split(/^## Side project A/m)[0];} catch {}
   try {
@@ -129,7 +129,7 @@ export function appProgress(root,statuses={},branches=appLanes) {
       const id=branch.split('-')[0],ref='refs/heads/'+branch;
       if (!/^\d+$/.test(id)||seen.has(id)) continue;
       seen.add(id);
-      if (merged.has(ref)) {landed.push(id);continue;}
+      if (merged.has(ref)) {landed.push(id);landedHeads[id]=tips.get(ref)?.head;continue;}
       const tip=tips.get(ref);
       if (!tip) {missing.push(id);continue;}
       rows.push({id,...tip});
@@ -149,7 +149,7 @@ export function appProgress(root,statuses={},branches=appLanes) {
   const priority=id=>landingOrder.includes(id)?landingOrder.indexOf(id):landingOrder.length;
   rows.sort((a,b)=>priority(a.id)-priority(b.id));
   return {rows,missing,open:missing.length?undefined:rows.length,
-    built,landed,
+    built,landed,landedHeads,
     freeze:rows.filter(r=>statuses[r.id]?.docFreeze===true).map(r=>r.id)};
 }
 

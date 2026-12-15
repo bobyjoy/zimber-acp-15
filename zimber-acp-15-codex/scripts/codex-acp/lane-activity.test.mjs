@@ -54,6 +54,75 @@ test('signed running STARTs only, never queued, stopped, stale, unresolved or a 
   put('heartbeat-secondpc.txt','',600000);
   assert.match(staffing({remote:oldComputer(dir,now)},now),/secondPC RUNNING \?/);
 });
+test('multi-suite receipts count only the latest START and time idle from the signed job exit',t=>{
+  const {dir,put}=files(t), minute=60000, head='0123456789abcdef0123456789abcdef01234567';
+  const stem='625-light-0123456789-r1';
+  const key='20261215-091145-codex-'+stem;
+  const start=name=>'START '+stem+' '+name+' HEAD='+head+' RAMMiB=5480 DiskGiB=35\r\n';
+  const first='START HOST-test\r\n'+start('marketplace')+
+    'VITEST_EXIT=0 PID=2912 STOPPED=True\r\nRESULT marketplace exit=0 count=66\r\n';
+  const active=first+start('preview-a');
+  const ended=active+'VITEST_EXIT=1 PID=7688 STOPPED=True\r\nACP-END '+stem+' HEAD='+head+' exit=1';
+  put('heartbeat-secondpc.txt');
+  put('jobs-sent/'+key+'.ps1','',30*minute);
+  const read=(text,exit='running',age=1000)=>{
+    put('results/'+key+'.out.txt',text,age);
+    put('results/'+key+'.exit',exit,age);
+    return oldComputer(dir,now);
+  };
+  for (const text of [first,ended,active.replaceAll(stem,stem+'2'),active.replaceAll(head,'a'.repeat(40))]) {
+    assert.deepEqual(read(text).running,[]);
+    assert.equal(read(text).idleSince,undefined);
+  }
+  assert.equal(read(start('marketplace')).running[0]?.suite,'625/marketplace');
+  assert.deepEqual(read(active).running,[{key,lane:'625',suite:'625/preview-a'}]);
+  assert.match(read(active).summary,/test-idle=0m/);
+  assert.deepEqual(read(active,'running',4*minute).running,[]);
+  assert.equal(read(ended.replaceAll(head,'a'.repeat(40)),'1').idleSince,undefined);
+  const result=read(ended,'1',11*minute);
+  assert.equal(result.idleSince,now-11*minute);
+  assert.match(result.summary,/test-idle=11m/);
+});
+test('joint light receipts follow the active lane once and reset idle only on the matching batch exit',t=>{
+  const {dir,put}=files(t), minute=60000;
+  const a='cb4250f02b'+'1'.repeat(30), b='c7c1a74518'+'2'.repeat(30);
+  const stem='625-626-light-cb4250f02b-c7c1a74518-r1',key='20261215-114033-codex-'+stem;
+  const one='625-light-cb4250f02b-r1',two='626-light-c7c1a74518-r1';
+  const stop='VITEST_EXIT=0 PID=111 STOPPED=True\r\n';
+  const first='START HOST-test\r\nSTART '+one+' model-tiers HEAD='+a+' RAMMiB=5476\r\n'+stop+
+    'START '+one+' references HEAD='+a+'\r\n';
+  const between=first+stop+'ACP-END '+one+' HEAD='+a+' exit=0\r\nSTART HOST-test\r\n';
+  const second=between+'START '+two+' owner-fixes HEAD='+b+'\r\nPRIVATE\r\n';
+  const done=second+stop+'ACP-END '+two+' HEAD='+b+' exit=0\r\nACP-END '+stem+' exit=0';
+  put('heartbeat-secondpc.txt');
+  put('jobs-sent/'+key+'.ps1','',12*minute);
+  const read=(text,exit='running',age=1000)=>{
+    put('results/'+key+'.out.txt',text,age);
+    put('results/'+key+'.exit',exit,age);
+    return oldComputer(dir,now);
+  };
+  assert.deepEqual(read(first).running,[{key,lane:'625',suite:'625/references'}]);
+  const live=read(second);
+  assert.deepEqual(live.running,[{key,lane:'626',suite:'626/owner-fixes'}]);
+  assert.doesNotMatch(JSON.stringify(live),/PRIVATE/);
+  assert.deepEqual(read(second,'running',4*minute).uncertain,new Set(['625','626']));
+  for (const text of [between,done,second.replaceAll(two,two+'2'),second.replaceAll(b,a)]) {
+    const pc=read(text);
+    assert.deepEqual(pc.running,[]);
+    assert.equal(pc.idleSince,undefined);
+  }
+  for (const text of [between,second,done.replace(a,a.slice(0,-1)+'3'),done.replaceAll(b,a),
+      done.replaceAll(two,one),done.replaceAll(one,one+'2'),done.replace(stem,stem+'2'),
+      done.replace('HEAD='+b+' exit','HEAD='+b.slice(0,-1)+'3 exit'),done.replace('exit=0','exit=1'),
+      done+'\r\n'+done]) {
+    assert.equal(read(text,'0').idleSince,undefined);
+  }
+  assert.equal(read(done,'1').idleSince,undefined);
+  const pc=read(done,'0',7*minute);
+  assert.deepEqual(pc.running,[]);
+  assert.equal(pc.idleSince,now-7*minute);
+  assert.match(pc.summary,/test-idle=7m/);
+});
 test('test idle starts at a matching suite result, separate from probes, late cleanup and queue time',t=>{
   const {dir,put}=files(t), minute=60000;
   const done='20261213-214500-acp-629-kb', probe='20261213-224000-lane-status-629';

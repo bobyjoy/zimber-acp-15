@@ -1,7 +1,7 @@
 'use strict'
 
-// Only the holder of the shared heavy slot writes this ledger. Helpers own
-// their children and retain the command in memory; no replay of commands on disk.
+// The ledger remains readable without the writer lock. Helpers own their
+// children and retain the command in memory; no replay of commands on disk.
 const fs = require('node:fs')
 const { join } = require('node:path')
 const { freemem } = require('node:os')
@@ -9,6 +9,13 @@ const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const GiB = 1024 ** 3
+const WAIT = 76 // Retry from the same FIFO ticket, never retry a started command.
+const NEXT_START_WALK = 'signed-in-walk:next-start'
+// A completed dev walk measured in the source project's pause ledger (HEAVY-PAUSES.json).
+// Budget the entire measured tree until next start has a measurement of its own.
+const WALK_BASELINE = Object.freeze({
+  bytes: 13330804736, stopped: false, label: '627-dev-ui-ed61c97f9c', time: '2026-12-14T23:00:34.492Z',
+})
 const stamp = () => new Date().toISOString()
 const list = root => join(root, '.planning', 'workstreams', 'dev', 'HEAVY-PAUSES.json')
 const registry = root => join(root, '.deploy-temp', 'managed-work')
@@ -22,11 +29,41 @@ function read(path, fallback) {
 }
 function write(path, value) {
   const tmp = path + '.' + randomUUID()
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
-  fs.renameSync(tmp, path)
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' })
+    fs.renameSync(tmp, path)
+  } finally { fs.rmSync(tmp, { force: true }) }
 }
 function state(root) {
   return read(list(root), { peaks: {}, pauses: [], active: null })
+}
+
+// Use SQLite's process lock (automatically released on exit) only around
+// admission and completion. Reload the JSON *under* the lock on each write.
+async function locked(root, action) {
+  const { DatabaseSync } = require('node:sqlite')
+  fs.mkdirSync(registry(root), {recursive:true})
+  const db = new DatabaseSync(join(registry(root), 'admission.sqlite'))
+  try {
+    for (;;) {
+      try { db.exec('BEGIN IMMEDIATE'); break }
+      catch (error) {
+        if (error.errcode !== 5) throw error // SQLITE_BUSY
+        await delay(50)
+      }
+    }
+    return await action(state(root))
+  } finally { db.close() }
+}
+
+// Keep active as the first live job for older readers and legacy solo runs.
+function running(data) {
+  return [data.active, ...(data.peers || [])].filter(job => live(job?.pid))
+}
+function save(root, data, jobs) {
+  data.active = jobs[0] || null
+  data.peers = jobs.slice(1)
+  write(list(root), data)
 }
 function helpers(root) {
   const dir = registry(root)
@@ -38,10 +75,9 @@ function helpers(root) {
 function pauseAlert(root) {
   try {
     const data = state(root)
-    const active = live(data.active?.pid) ? data.active : null
-    const orphaned = data.pauses.filter(p => !p.resumedAt && p.job !== active?.id)
-    const lines = []
-    if (active) lines.push(active.label + ' stop ' + active.stopGiB + ' GiB')
+    const active = running(data)
+    const orphaned = data.pauses.filter(p => !p.resumedAt && !active.some(job => job.id === p.job))
+    const lines = active.map(job => job.label + ' stop ' + job.stopGiB + ' GiB')
     if (orphaned.length) lines.push('RESUME REQUIRED ' +
       orphaned.map(p => p.what + ' (' + p.by + ' ended)').join(', '))
     return lines.join(' | ')
@@ -49,17 +85,21 @@ function pauseAlert(root) {
 }
 function jobType(walk, args) {
   if (walk) return 'signed-in-walk'
+  // Only a named suite launched directly can share. Shell wrappers, browser
+  // walks and mixed commands cannot borrow a suite peak from their arguments.
+  if (/^(?:.*[\\/])?npm(?:\.cmd)?$/i.test(args[0]) && /^(run|run-script)$/.test(args[1]) &&
+      /^test:[\w:-]+$/.test(args[2])) return args[2]
   const words = args.join(' ')
   const mode = /--experimental-build-mode (compile|generate)\b/.exec(words)
   if (mode) return 'build-' + mode[1]
   if (words.includes('next-16-typecheck.cjs')) return 'build-types'
   if (/\bbuild\b/.test(words)) return 'build'
   if (/\btsc\b/.test(words)) return 'typescript'
-  return /\btest:[\w:-]+/.exec(words)?.[0] || 'suite'
+  return 'suite'
 }
 function needFor(peak) {
   // An incomplete run measured a lower bound. Reserve a margin for the next step.
-  if (!peak?.bytes) return 0
+  if (!Number.isSafeInteger(peak?.bytes) || peak.bytes <= 0) return 0
   return peak.stopped ? Math.ceil(peak.bytes * 1.1) : peak.bytes
 }
 function ownerCandidates() {
@@ -82,57 +122,83 @@ async function acknowledged(root, item, paused) {
   return false
 }
 
-async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates) {
-  const data = state(root)
-  if (live(data.active?.pid)) throw Error('Heavy job already active')
-  // Only the exclusive interactive walk has a lower stop. Pass this same
-  // value to the live monitor so admission and the running job agree.
-  const stopGiB = type === 'signed-in-walk' ? 2 : 4
+async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate) {
+  const stopGiB = type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   const job = { id: randomUUID(), pid: process.pid, label, type, startedAt: stamp(), stopGiB }
-  const last = data.peaks[type]
-  job.need = needFor(last)
-  data.active = job
-  const save = () => write(list(root), data)
-  const mine = () => data.pauses.filter(p => p.job === job.id)
-  save()
-  let code = 1
+  let code = 1, peak = 0, registered = false
   try {
-    const required = job.need + stopGiB * GiB
-    // Only opt-in, restart-safe work owned by our own supervisor can be paused.
-    for (const helper of helpers(root).sort((a,b) => b.distance - a.distance)) {
-      if (free() >= required) break
-      const item = { what: helper.label, by: label, job: job.id, helper: helper.id, pausedAt: stamp() }
-      data.pauses.push(item)
-      save()
-      if (!await acknowledged(root, item, true)) throw Error('Pause unconfirmed: ' + helper.label)
-    }
-    job.freeStart = free()
-    if (job.freeStart < required) {
-      const missing = (required - job.freeStart) / GiB
-      console.error('gate-slot: ' + label + ' needs ' + (Math.ceil(missing*100)/100).toFixed(2) +
-        ' GiB more. Open programs: ' + programs())
-      return (code = 75)
-    }
-    console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
-      (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') + ', reserve ' + stopGiB + ' GiB')
-    save()
-    let peak = 0
-    const observe = bytes => { peak = Math.max(peak, bytes || 0) }
-    try {
-      code = await execute(observe, stopGiB)
-      return code
-    } finally {
-      if (peak) data.peaks[type] = { bytes: peak, stopped: code === 125, label, time: stamp() }
-    }
+    const status = await locked(root, async data => {
+      const peers = running(data)
+      if (gate && !gate.ready(peers)) return WAIT
+      job.need = needFor(data.peaks[type])
+      if (type === NEXT_START_WALK && !job.need) {
+        job.need = needFor(WALK_BASELINE)
+        job.baseline = WALK_BASELINE
+      }
+      job.shared = /^test:[\w:-]+$/.test(type) && !/\b(e2e|playwright|walk|build|watch)\b/i.test(type) && job.need > 0
+      // The monitor records a peak, not current usage. Reserve the full
+      // remaining worst case even for peers which have only just spawned.
+      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need))) return WAIT
+      job.reserved = peers.reduce((sum, p) => sum + p.need, 0)
+      const required = job.need + job.reserved + stopGiB * GiB
+      if (peers.length && free() < required) return WAIT
+
+      // Pauses remain exclusive. A helper resuming when its owner finishes
+      // must not take memory reserved by another suite.
+      const jobs = [...peers, job]
+      for (const helper of helpers(root).sort((a,b) => b.distance - a.distance)) {
+        if (free() >= required || peers.length) break
+        job.shared = false
+        const item = { what: helper.label, by: label, job: job.id, helper: helper.id, pausedAt: stamp() }
+        data.pauses.push(item)
+        save(root, data, jobs)
+        registered = true
+        if (!await acknowledged(root, item, true)) throw Error('Pause unconfirmed: ' + helper.label)
+      }
+      job.freeStart = free()
+      if (peers.length && job.freeStart < required) return WAIT
+      if (gate) job.slot = gate.slot
+      save(root, data, jobs)
+      registered = true
+      if (job.freeStart < required) {
+        const missing = (required - job.freeStart) / GiB
+        console.error('gate-slot: ' + label + ' needs ' + (Math.ceil(missing*100)/100).toFixed(2) +
+          ' GiB more. Open programs: ' + programs())
+        return 75
+      }
+      if (gate) gate.enter(job)
+      if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed dev walk ' +
+        job.baseline.label + ' (' + job.baseline.bytes + ' bytes, ' + job.baseline.time + ')')
+      console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
+        (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') +
+        ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + stopGiB + ' GiB')
+      return 0
+    })
+    if (status) return (code = status)
+    code = await execute(bytes => { peak = Math.max(peak, bytes || 0) }, stopGiB)
+    return code
   } finally {
-    data.last = { ...job, endedAt: stamp(), code }
-    data.active = null
-    save() // immediately release every helper, even on failure, guard stop or launch error
-    for (const item of mine()) {
-      if (await acknowledged(root, item, false)) item.resumedAt = stamp()
-      else console.error('gate-slot: RESUME REQUIRED ' + item.what)
-    }
-    save()
+    if (registered) await locked(root, async data => {
+      if (peak) {
+        data.peaks[type] = { bytes: peak, stopped: code === 125, label, time: stamp() }
+        if (job.baseline) {
+          data.walkProfileChanges ??= []
+          data.walkProfileChanges.push({
+            time: stamp(), change: 'First measured ' + type + ' using the production build',
+            label, planningBasis: 'Completed next dev walk, no savings assumed', baseline: job.baseline,
+          })
+        }
+      }
+      data.last = { ...job, endedAt: stamp(), code }
+      const peers = running(data).filter(p => p.id !== job.id)
+      save(root, data, peers) // release only our own helpers, including after errors
+      const mine = data.pauses.filter(p => p.job === job.id)
+      for (const item of mine) {
+        if (await acknowledged(root, item, false)) item.resumedAt = stamp()
+        else console.error('gate-slot: RESUME REQUIRED ' + item.what)
+      }
+      if (mine.length) save(root, data, peers)
+    })
   }
 }
 
@@ -147,7 +213,8 @@ async function supervise(root, label, distance, start) {
   try {
     for (;;) {
       const data = state(root)
-      const pause = live(data.active?.pid) && data.pauses.find(p => p.job === data.active.id && p.helper === item.id)
+      const active = running(data)
+      const pause = data.pauses.find(p => !p.resumedAt && p.helper === item.id && active.some(job => job.id === p.job))
       if (pause && !item.pausedBy) {
         if (worker) { await worker.stop(); worker = null }
         item.pausedBy = pause.job
@@ -166,4 +233,4 @@ async function supervise(root, label, distance, start) {
   }
 }
 
-module.exports = { withMemory, supervise, pauseAlert, jobType, needFor }
+module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, NEXT_START_WALK }

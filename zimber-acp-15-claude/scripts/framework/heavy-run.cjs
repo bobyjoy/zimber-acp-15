@@ -1,12 +1,13 @@
 'use strict'
 
-// The queue owns serialization. Start the command first and monitor the live job.
-const { spawn } = require('node:child_process')
+// The queue orders admission. Each admitted command gets its own live monitor.
+const { spawn, execFileSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
-const { existsSync, readFileSync, rmSync } = require('node:fs')
+const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, writeFileSync, utimesSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
-const { join, resolve } = require('node:path')
-const { withMemory, supervise, jobType } = require('./heavy-memory.cjs')
+const { join, resolve, basename, dirname } = require('node:path')
+const { withMemory, supervise, jobType, NEXT_START_WALK } = require('./heavy-memory.cjs')
+const { queueOrder } = require('./heavy-priority.cjs')
 
 function spawnJob(shell, args, env) {
   const options = { stdio: 'inherit', env, windowsHide: true }
@@ -21,8 +22,22 @@ function spawnJob(shell, args, env) {
   return spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], options)
 }
 
+// POSIX launches each command in its own process group. Count only the
+// resident memory of that group, never host-wide deltas from unrelated jobs.
+function groupBytes(pid, rows) {
+  let bytes = 0
+  for (const row of rows.split('\n')) {
+    const [group,rss] = row.trim().split(/\s+/).map(Number)
+    if (group === pid && rss > 0) bytes += rss * 1024
+  }
+  return bytes
+}
+function stopGroup(pid, signal) {
+  try { process.kill(-pid, signal) } catch (e) {
+    if (e.code !== 'ESRCH') console.error('gate-slot: check owned job cleanup', pid)
+  }
+}
 function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4) {
-  const initial = free === freemem ? free() : 0
   const win = process.platform === 'win32'
   const env = { ...process.env }
   delete env.ACP_GATE_LABEL
@@ -35,7 +50,13 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
   // Keep the command and its arguments separate, including literal shell characters.
   const child = spawnJob(shell, ['-c', '"$@"', 'gate-slot', ...argv], env)
   function sample() {
-    if (!win) return observe(Math.max(0, initial - freemem()))
+    if (!win) {
+      try {
+        const rows = execFileSync('ps', ['-A', '-o', 'pgid=,rss='], { encoding:'utf8', timeout:1000 })
+        observe(groupBytes(child.pid, rows))
+      } catch { /* a missing sample must not disable the live free-memory guard */ }
+      return
+    }
     try { observe(Number(readFileSync(ready, 'utf8'))) } catch { /* between samples */ }
   }
   return new Promise((resolve, reject) => {
@@ -56,19 +77,16 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
         // Closing the launcher's sole Job handle also stops detached descendants.
         child.kill()
       } else {
-        const stopGroup = signal => {
-          try { process.kill(-child.pid, signal) } catch (e) {
-            if (e.code !== 'ESRCH') console.error('gate-slot: check owned job cleanup', child.pid)
-          }
-        }
-        stopGroup('SIGTERM')
-        escalation = setTimeout(() => stopGroup('SIGKILL'), 2000)
+        stopGroup(child.pid, 'SIGTERM')
+        escalation = setTimeout(() => stopGroup(child.pid, 'SIGKILL'), 2000)
       }
     }, interval)
     child.once('error', error => { clearInterval(timer); reject(error) })
     child.once('close', code => {
       clearInterval(timer)
       clearTimeout(escalation)
+      // The leader may exit on TERM while a descendant ignores it.
+      if (!win && stopped) stopGroup(child.pid, 'SIGKILL')
       sample()
       if (win) rmSync(ready, { force: true })
       resolve(stopped ? 125 : (code ?? 1))
@@ -77,14 +95,40 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
 }
 
 // Only an explicitly selected interactive shell may use the walk's 2 GiB stop.
+// gate-slot.sh --signed-in-walk <label> --next-start bash --noprofile --norc -i
+// The optional flag belongs to the launcher. Only use it with a production build.
 function launch(args) {
   const signedInWalk = args[0] === '--signed-in-walk'
-  const [shell, ...argv] = args.slice(signedInWalk ? 1 : 0)
+  const build = args[0] === '--landing-build'
+  const [shell, ...argv] = args.slice(signedInWalk || build ? 1 : 0)
+  // Walk preparation uses the same exclusive reservation and build guards.
+  // An ordinary landing must still include the middle type-check stage.
+  const walkBuild = build && argv[0] === '--walk-build'
+  if (walkBuild) argv.shift()
+  const nextStart = signedInWalk && argv[0] === '--next-start'
+  if (nextStart) argv.shift()
   if (signedInWalk && (argv.length !== 4 || argv[0] !== 'bash' ||
       argv[1] !== '--noprofile' || argv[2] !== '--norc' || argv[3] !== '-i')) {
     throw new Error('Use --signed-in-walk only with bash --noprofile --norc -i')
   }
-  return { shell, argv, signedInWalk }
+  const stages = [[]]
+  for (const arg of argv) {
+    if (build && arg === '--next-stage') stages.push([])
+    else stages.at(-1).push(arg)
+  }
+  if (build) {
+    const expected = walkBuild ? 'build-compile,build-generate' : 'build-compile,build-types,build-generate'
+    if (stages.map(stage => jobType(false, stage)).join() !== expected) {
+      throw Error(walkBuild ? 'Walk build requires compile and generate in order' :
+        'Landing build requires compile, type check and generate in order')
+    }
+    // Both launchers use the lane's installed Next CLI. Keep this early
+    // check inside the same reservation, with its own peak and live guard.
+    if (stages[0].includes('node_modules/next/dist/bin/next')) {
+      stages.unshift([process.execPath, '--max-old-space-size=12288', join(__dirname, 'heavy-tsc-changes.cjs')])
+    }
+  }
+  return { shell, argv, signedInWalk, nextStart, stages }
 }
 
 function startHelper(shell, argv) {
@@ -95,9 +139,14 @@ function startHelper(shell, argv) {
   env.ACP_JOB_READY = ready
   const child = spawnJob(shell, ['-c', '"$@"', 'gate-helper', ...argv], env)
   const helper = { done: false }
+  let escalation
   const closed = new Promise(resolve => {
     child.on('error', () => { helper.code = 1 })
     child.once('close', code => {
+      if (escalation) {
+        clearTimeout(escalation)
+        stopGroup(child.pid, 'SIGKILL')
+      }
       helper.done = true
       helper.code = code ?? 1
       rmSync(ready, {force:true})
@@ -107,11 +156,73 @@ function startHelper(shell, argv) {
   helper.stop = () => {
     if (child.pid && !helper.done) {
       if (process.platform === 'win32') child.kill()
-      else process.kill(-child.pid, 'SIGTERM')
+      else if (!escalation) {
+        stopGroup(child.pid, 'SIGTERM')
+        escalation = setTimeout(() => stopGroup(child.pid, 'SIGKILL'), 2000)
+      }
     }
     return closed
   }
   return helper
+}
+
+// The old four-slot launcher understands neither the ledger nor exclusivity.
+// Leave a live, non-expiring ticket in its path until Bash releases the slot.
+function queueGate(ticket, candidate, owner, root) {
+  const dir = dirname(candidate)
+  const ownerFile = join(candidate,'owner')
+  let reservation
+  function head() {
+    for (const name of queueOrder(dirname(ticket),root)) {
+      if (name === basename(ticket)) return true
+      try {
+        if (!/^gate-held [a-f0-9-]{36}\n$/.test(readFileSync(join(dirname(ticket),name),'utf8'))) return false
+      } catch (e) { if (e.code !== 'ENOENT') throw e }
+    }
+    return false
+  }
+  return {
+    slot: basename(candidate),
+    ready(peers) {
+      const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
+      if (reservation) {
+        if (peers.length || slots.length !== 1 || slots[0] !== this.slot ||
+            readFileSync(ticket,'utf8') !== 'gate-held ' + reservation + '\n' ||
+            !readFileSync(ownerFile,'utf8').endsWith(' job=' + reservation + '\n')) {
+          throw Error('Lost exclusive landing reservation')
+        }
+        return true
+      }
+      if (!head()) return false
+      if (slots.length !== peers.length || slots.includes(this.slot)) return false
+      return slots.every(name => {
+        const peer = peers.find(p => p.slot === name)
+        if (!peer) return false
+        try { return readFileSync(join(dir, name, 'owner'), 'utf8').endsWith(' job=' + peer.id + '\n') }
+        catch { return false }
+      })
+    },
+    enter(job) {
+      if (reservation) return
+      // ready() chose the head under this same lock. A new ticket during
+      // a helper pause must not displace a job already granted the turn.
+      if (!existsSync(ticket)) throw Error('Lost queue ticket before admission')
+      mkdirSync(candidate)
+      reservation = job.id
+      writeFileSync(ownerFile, owner + ' job=' + reservation + '\n', { flag: 'wx' })
+      writeFileSync(ticket, 'gate-held ' + reservation + '\n')
+      console.error('gate-slot: ' + job.label + ' got ' + this.slot)
+    },
+  }
+}
+
+// Emit inside the admission callback so queue time is not charged to a stage.
+// Each line survives later stages overwriting the shared ledger's last job.
+async function timedStage(type, execute, log = console.error) {
+  if (!/^build-(compile|types|generate)$/.test(type)) return execute()
+  const start = Date.now()
+  try { return await execute() }
+  finally { log('[landing-stage]', type.slice(6), start, Date.now()) }
 }
 
 async function main(args) {
@@ -121,13 +232,36 @@ async function main(args) {
     const [,distance,shell,...argv] = args
     return supervise(root,label,Number(distance),()=>startHelper(shell,argv))
   }
-  const { shell, argv, signedInWalk } = launch(args)
+  const { shell, argv, signedInWalk, nextStart, stages } = launch(args)
+  if (nextStart && (!process.env.ACP_GATE_LABEL || !process.env.ACP_GATE_TICKET)) {
+    throw Error('A next start walk requires the shared exclusive slot')
+  }
+  if (stages.length > 1 && !process.env.ACP_GATE_TICKET) throw Error('Missing landing reservation')
   if (!process.env.ACP_GATE_LABEL) return run(shell, argv)
-  return withMemory(root, label, jobType(signedInWalk, argv),
-    (observe, stopGiB) => run(shell, argv, freemem, 250, observe, stopGiB))
+  const { ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER } = process.env
+  for (const key of ['ACP_GATE_TICKET', 'ACP_GATE_CANDIDATE', 'ACP_GATE_OWNER']) delete process.env[key]
+  const gate = ACP_GATE_TICKET && queueGate(ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER)
+  // The head may wait for a helper to acknowledge a pause while Bash is
+  // waiting on this process. Keep its ticket from appearing abandoned.
+  const heartbeat = gate && setInterval(() => {
+    const now = new Date()
+    try { utimesSync(ACP_GATE_TICKET, now, now) } catch { clearInterval(heartbeat) }
+  }, 1000)
+  try {
+    for (const stage of stages) {
+      const type = nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage)
+      const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
+      const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
+      const code = await withMemory(root, name, type,
+        (observe, stopGiB) => timedStage(type, () => run(shell, stage, freemem, 250, observe, stopGiB)),
+        freemem, undefined, gate)
+      if (code) return code
+    }
+    return 0
+  } finally { clearInterval(heartbeat) }
 }
 if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { run, launch, startHelper }
+module.exports = { run, launch, startHelper, queueGate, groupBytes, timedStage }

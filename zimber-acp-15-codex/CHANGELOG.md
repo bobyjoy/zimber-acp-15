@@ -1,5 +1,18 @@
 # ACP for Codex
 
+## 2026-12-15 — Zimber ACP 15.2
+
+One wake is one call: `check-collaboration-inbox.js codex --round <KEY>` does inbox, acknowledgement, report and re-arm
+(four calls cost about 700k tokens per quiet wake). The coordinator decides from one report and delegates inspection; each
+report leads with ready-to-landed time and weekly points per landed lane, then OK or MISS lines for the efficiency targets.
+Builds and tests are reused by input key, and at landing green results on identical keys count while missing or mismatched
+parts run (partial evidence never replaces full coverage). A lane steps aside at 3 hours, 3 walks or 70M tokens without a new
+pass and yields the shared gate to closer lanes, with one diagnosis, no stopped jobs and no blocked merges. Rule and ACP-script
+edits commit by path through `acp-save.mjs` as soon as their tests pass. Same-day landing: combine clean compatible lanes,
+solo when safer. New scripts: `acp-save`, `acp-files`, `acceptance` (ACCEPT clock and step aside), `compare-walk-control`,
+`outcomes`, `sweep-plan`, `sweep-run`, `sweep-green`, `step-aside`, `landing-time`, `layout`; on the Claude side `heavy-detached`,
+`heavy-evidence`, `heavy-priority` and `heavy-tsc-changes`. Reasons: LESSONS.md, 2026-12-15.
+
 ## 2026-12-13 — standing order 14
 
 In-scope corrections stay on the card. Only failed acceptance with a changed

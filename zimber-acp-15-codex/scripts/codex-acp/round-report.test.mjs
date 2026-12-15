@@ -2,14 +2,43 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
+import {PassThrough,Readable} from 'node:stream';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
   render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines} from './round-report.mjs';
 import {planningReport} from './capacity-watch.mjs';
-import {decode} from './round-publish.mjs';
+import {decode,readSnapshot} from './round-publish.mjs';
 import {parseLandingOrder} from './phase-progress.mjs';
+import {countActivity} from './round-efficiency.mjs';
+
+test('decide on both exact-tip passes, retain first ready through fixes and measure local landing once',()=>{
+  const head='a'.repeat(40), candidateSha='b'.repeat(40);
+  const iso=ms=>new Date(ms).toISOString();
+  const stamp=Date.parse('2026-12-15T08:00:00Z');
+  const status={sha:head,reviewPassedAt:iso(stamp-hour),suitesPassedAt:iso(stamp),time:iso(stamp),mergeReady:false};
+  const rows=['617','624','625','626','631'].map(id=>({id,head}));
+  const statuses={617:status,624:{...status,reviewPassedAt:undefined,mergeReady:true},
+    625:{...status,sha:candidateSha},626:{...status,landingDecision:'combined',candidateSha},
+    631:{...status,suitesPassedAt:iso(stamp+hour)}};
+  const input={...data,statuses,phases:{rows,missing:[]},
+    claims:{busy:new Set(['617']),waiting:new Set(),uncertain:new Set()}};
+  const first=render({...fixture,now:stamp,data:input});
+  assert.match(first.report,/617 READY DECIDE NOW candidate=\?.*626 READY combined candidate=bbbbbbbbbb.*one suite run/);
+  assert.match(first.report,/missing review\/suites 624\(review\),625@HEAD,631\(suites\)/);
+  assert.match(first.report,/equipment main PC=617 secondPC=\?/);
+  assert.equal(first.state.landing[617].first,stamp);
+  const second=render({...fixture,now:stamp+3*hour,previous:first.state,
+    data:{...input,statuses:{617:{...status,time:iso(stamp+hour),suitesPassedAt:iso(stamp+hour)}}}});
+  assert.match(second.report,/617 open 180m MISS/);
+  const merged={...input,phases:{rows:[],landed:['617','624'],landedHeads:{617:head},missing:[]},
+    arrival:tip=>tip===head?{at:stamp+3*hour+60000,commit:candidateSha}:undefined};
+  const third=render({...fixture,now:stamp+4*hour,previous:second.state,data:merged});
+  assert.match(third.report,/617 dev@bbbbbbbbbb 181m MISS, 624 dev@\? \?/);
+  const fourth=render({...fixture,now:stamp+5*hour,previous:third.state,data:{...merged,arrival:assert.fail}});
+  assert.match(fourth.report,/617 dev@bbbbbbbbbb 181m MISS/);
+});
 
 test('check every open row against the live numbered order, including engine and unreadable rows',()=>{
   const order=parseLandingOrder([
@@ -80,6 +109,22 @@ test('one numeric efficiency line survives publishing and unchanged rounds witho
   }
 });
 
+test('both usage windows survive a published unchanged round without leaking actor keys or command inputs',()=>{
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',
+    next:'Merge',blocker:'None',decision:'',question:'',time:new Date(now-1).toISOString(),mergeReady:true}),now);
+  const item={total:400,coord:100,work:201,wakes:1,calls:1,models:2,waits:2,rereads:3,cells:4,stdin:5,key:'PRIVATE'};
+  let previous={};
+  for (const at of [now,now+1]) {
+    const snapshot=render({...fixture,board,previous,now:at,data:{...data,activity:[item,{...item,calls:4}]}});
+    const published=decode(Buffer.from(JSON.stringify(snapshot)).toString('base64'),previous,at);
+    assert.match(published.report,/^INPUT 30m team\+G1\/G2 400 tokens .*25\.0% <25% MISS.*>50% OK.*1\/1=1 target 1 OK.*polls=9.*unchanged rereads=3/m);
+    assert.match(published.report,/^INPUT 60m .*4\/1=4 target 1 MISS/m);
+    assert.doesNotMatch(JSON.stringify(published),/PRIVATE/);
+    assert.equal(published.state.summary.bytes,data.bytes+Buffer.byteLength(published.report));
+    previous=published.state;
+  }
+});
+
 test('worker averages include recent idle calls and exclude expired and future calls',t=>{
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
@@ -94,6 +139,23 @@ test('worker averages include recent idle calls and exclude expired and future c
   assert.match(second.report,/CTX 60m avg input tokens\/calls L624=301\/2 others n\/a\/0 .*busy workers 1/);
   assert.ok(second.report.trim().split('\n').length<=40);
 });
+test('a fresh step-aside suppresses ordinary refill in this report without changing landing readiness',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-refill-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'.deploy-temp'));
+  writeFileSync(join(root,'.deploy-temp/acceptance-624.jsonl'),JSON.stringify({kind:'start',end:now-3*hour}));
+  const rows=[{id:'624',plans:{started:['01'],todo:[],deferred:[],left:1,total:1,done:0}}];
+  const statuses={624:{mergeReady:false,next:'Light work ready. Review.',time:new Date(now-1).toISOString()}};
+  const input={...data,statuses,phases:{rows,queue:['624'],open:1,missing:[]}};
+  assert.match(render({...fixture,data:input}).report,/light ready 1 624/);
+  const result=render({...fixture,data:{...input,acceptanceRoot:root}});
+  assert.match(result.report,/STEP ASIDE 624 #1 .*one diagnosis only/);
+  assert.match(result.report,/light ready 0 -/);
+  assert.doesNotMatch(result.report,/REFILL NOW/);
+  assert.equal(result.state.landing[624].aside.waiting,true);
+  assert.equal(result.state.landing[624].first,undefined);
+});
+
 test('refill uses busy workers, fresh light assignments and permitted spare plans only while blocked',()=>{
   const rows=[],statuses={};
   function lane(id,started,todo,deferred=[],next='waiting for tests') {
@@ -106,7 +168,8 @@ test('refill uses busy workers, fresh light assignments and permitted spare plan
   lane('625',[],['02','03'],['03 owner']);
   lane('631',[],['03d','04'],['04 release']);
   const sessions=[...data.sessions,{name:'G1',role:'group',status:'active'}];
-  const run=()=>render({...fixture,data:{...data,sessions,statuses,phases:{rows,open:5,missing:[]}}}).report;
+  const queue=rows.map(({id})=>id);
+  const run=()=>render({...fixture,data:{...data,sessions,statuses,phases:{rows,queue,open:5,missing:[]}}}).report;
   for (let i=0;i<2;i++) sessions.push({name:'helper'+i,role:'helper',status:'active'});
   assert.match(run(),/busy workers 2 \| light ready 3 629,624,631 \| REFILL NOW/);
   sessions.push({name:'lead627',role:'lead',status:'active'});
@@ -149,7 +212,7 @@ test('capacity requires distinct published rounds and sends one bounded alert pe
   assert.doesNotMatch(replay.report,/CAPACITY/);
   const extra=Array.from({length:100},(_,i)=>'| '+(i+700)+' | queued |').join('\n');
   const second=idle(first.state,{extra});
-  assert.match(second.report,/CAPACITY \[capacity:19\].*waiting 2.*624,625.*7.00 GiB.*1\/1 big slot free.*secondPC .*heartbeat=2m.*Allow independent checks/);
+  assert.match(second.report,/CAPACITY \[capacity:19\].*waiting 2.*624,625.*7.00 GiB.*0 main PC locks.*secondPC .*heartbeat=2m.*Allow independent checks/);
   assert.equal(second.report.match(/CAPACITY/g).length,1);
   assert.ok(second.report.trim().split('\n').length<=40);
   assert.match(second.report,/799 \| queued/);
@@ -233,15 +296,18 @@ test('efficiency includes only recent local current team and group rollouts, onc
   const {files,read}=sessionReader(dir,{read(file){
     reads.push(file);
     return {data:Buffer.from(root),cursor:{},points:new Map()};
-  }},now);
+  }},now,'a');
   inventory(db,'a',['old'],start,now,read);
   inventory(db,'group',[],start,now,read);
   assert.deepEqual([...files.keys()].sort(),['a','b','c','group','worker'].map(path).sort());
   assert.equal(reads.filter(file=>file===path('c')).length,1);
-  for (const source of files.values()) {
-    assert.deepEqual(Object.keys(source),['data','cursor']);
+  for (const [file,source] of files) {
+    assert.deepEqual(Object.keys(source),file===path('a')?['data','cursor','coordinator']:['data','cursor']);
     assert.equal(source.cursor.offset,source.data.length);
   }
+  const stats=countActivity(files,now,dir);
+  assert.equal(stats.activity[1].total,5*23000);
+  assert.equal(stats.activity[1].coord,23000);
 });
 test('first round, subsequent delta, board line replacement, exact report bytes and safe state',()=>{
   const first=render(fixture);
@@ -414,6 +480,32 @@ test('report isolates malformed rows from status, readiness and capacity, withou
   assert.equal(statuses['625'].mergeReady,true);
   assert.throws(()=>compileBoard({},()=>{throw Error('I/O');},now,[],{},[]),/I\/O/);
 });
+test('long lane evidence stays visible as a bounded preview without readiness or capacity authority',()=>{
+  const invalid=[],holds=[],statuses={};
+  const head='a'.repeat(40), time=new Date(now-1).toISOString();
+  const row=Object.freeze({lane:'626',tree:'507',sha:head,state:'Waiting for KB impact',
+    tests:'Run log | <check>\n'+'x'.repeat(1201)+'PRIVATE TAIL',next:'Read the receipt',
+    blocker:'Waiting for 617',decision:'',question:'',time,mergeReady:true,capacityHold:true,
+    reviewPassedAt:time,suitesPassedAt:time});
+  const read=lane=>lane==='626'?row:lane==='624'?{...row,lane,sha:'bad'}:
+    {...row,lane,tests:'x'.repeat(1200),mergeReady:false,capacityHold:false};
+  const board=compileBoard({},read,now,holds,statuses,invalid);
+  assert.deepEqual(invalid.sort(),['624','626']);
+  assert.deepEqual(holds,[]);
+  assert.equal(statuses['626'],undefined);
+  assert.equal(statuses['617'].tests.length,1200);
+  const line=board.split('\n').find(line=>line.startsWith('| [626]'));
+  assert.match(line,/WARNING.*lanes\/626\.json.*Waiting for KB impact.*Run log &#124; &lt;check>.*Read the receipt.*No \|$/);
+  assert.ok(line.length<600);
+  assert.doesNotMatch(board,/PRIVATE TAIL/);
+  assert.match(board,/\[624\].*Invalid lane status .*Confirm lane status before dispatch/);
+  assert.throws(()=>compileBoard({},lane=>lane==='626'?row:{...row,lane,tests:''},now),/Incomplete lane 626/);
+  const snapshot=render({...fixture,board,data:{...data,statuses,invalidLanes:invalid,phases:{rows:[{id:'626',head}]}}});
+  assert.match(snapshot.report,/626 .*WARNING.*lanes\/626\.json.*tests.*1200/);
+  assert.doesNotMatch(snapshot.report,/626 READY|PRIVATE TAIL/);
+  assert.equal(snapshot.state.landing[626].first,undefined);
+  assert.ok(row.tests.endsWith('PRIVATE TAIL'));
+});
 test('all stale queues stay closed with separate current refs and old observations',()=>{
   const counts={open:1,ready:0,debt:2,next:'A'};
   const gate={at:now-hour,deliveryWaiting:true,app:counts,sidea:counts,sideb:counts};
@@ -453,6 +545,14 @@ test('async proof requires a separate lead completion strictly between root fina
   assert.equal(asyncProof(gap,[[3,'task_complete','624']],marker),undefined);
   assert.deepEqual(asyncProof(gap,[[3,'function_call_output','633']],marker),[1,3,6]);
 });
+test('publisher accepts one split snapshot and rejects an oversized or stalled pipe before locking',async()=>{
+  assert.equal(await readSnapshot(Readable.from(['abc','d\r\n'])),'abcd');
+  await assert.rejects(readSnapshot(Readable.from([Buffer.alloc(256*1024+3)])),/Oversized/);
+  const stalled=new PassThrough();
+  stalled.write('abcd');
+  await assert.rejects(readSnapshot(stalled,30),/Snapshot timeout/);
+  assert.ok(stalled.destroyed);
+});
 test('one generated board preserves seed and status fields, decode rejects stale/replayed snapshots',()=>{
   const status={tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',next:'Merge',
     blocker:'None',decision:'yes',question:'a | b',time:new Date(now-1).toISOString(),mergeReady:true};
@@ -490,6 +590,8 @@ test('unchanged packet payloads are omitted and long changes preserve merge stat
 test('orphaned pause stays on the resources line through unchanged rounds and clears on recovery',()=>{
   const alert='ORPHANED PAUSE\n633';
   const resources=resourceLine(7*2**30,0,alert);
+  assert.match(resources,/parallel suites.*measured peaks.*exclusive builds and signed-in walks/);
+  assert.doesNotMatch(resources,/big-test limit/);
   const first=render({...fixture,resources});
   const next=render({...fixture,resources,previous:first.state});
   assert.match(next.report,/BOARD unchanged/);

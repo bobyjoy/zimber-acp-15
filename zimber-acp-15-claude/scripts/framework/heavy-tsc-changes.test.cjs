@@ -1,0 +1,32 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
+const { join } = require('node:path')
+const { mkdtempSync, rmSync, writeFileSync, mkdirSync } = require('node:fs')
+const { preflight, roots } = require('./heavy-tsc-changes.cjs')
+
+test('preflight checks changed roots with imported types and leaves project checking to Next', t => {
+  const cwd = mkdtempSync(join(__dirname, '.ts-preflight-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'core.hooksPath=.git/no-hooks', '-c', 'commit.gpgsign=false', ...args], { cwd, windowsHide: true })
+  const put = (name, body) => writeFileSync(join(cwd, name), body)
+  const commit = () => { git('add', '--', 'src', 'tsconfig.json'); git('commit', '-qm', 'inputs') }
+  git('init', '-q', '-b', 'dev')
+  mkdirSync(join(cwd, 'src'))
+  put('tsconfig.json', JSON.stringify({ compilerOptions: { types: [], strict: true, skipLibCheck: true } }))
+  put('src/datum.ts', 'export const item = {}')
+  put('src/old.ts', 'const stale: number = "bad"')
+  commit()
+  git('switch', '-qc', 'feature')
+  assert.equal(preflight(cwd).inputs, 0)
+  put('src/changed.ts', 'import {item} from "./datum"; export const x = item.left')
+  put('src/ignored.test.ts', 'export const old: number = "bad"')
+  commit()
+  assert.deepEqual(roots(cwd).changed, ['src/changed.ts'])
+  assert.throws(() => preflight(cwd), /TS2339.*left/)
+  put('src/changed.ts', 'import {item} from "./datum"; export const x = item')
+  commit()
+  assert.equal(preflight(cwd).checks, 1)
+})

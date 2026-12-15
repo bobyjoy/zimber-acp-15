@@ -8,7 +8,17 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
 - `TOPIC-INDEX.md`, `LESSONS.md`, `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
 - `leads/EXAMPLE-lane-charter.md`: one example lane charter.
 - `scripts/codex-acp/`: tools for status, lane admission (is the lane current with the main branch), round reports, capacity
-  watch, wakes and receipts. Run a test with `node scripts/codex-acp/<name>.test.mjs`; some need the original project layout.
+  watch, wakes and receipts, the landing timeline (`acceptance.mjs`), step aside, test-group planning (`sweep-plan.mjs`,
+  `sweep-run.mjs`) and rule saving (`acp-save.mjs`). Run a test with `node --test scripts/codex-acp/<name>.test.mjs`.
+
+Layout and settings (15.2):
+- In a project, `scripts/codex-acp/` and `scripts/framework/` sit side by side, and the inbox script from `exchange/scripts/`
+  sits in `scripts/`. `scripts/codex-acp/layout.mjs` also finds the Claude-side scripts in this package's folders, so the tests
+  run from here. Override with `ACP_FRAMEWORK_DIR` (Claude-side scripts) or `ACP_CODEX_ACP_DIR` (these scripts).
+- `ACP_MAIN_REPO` (the main checkout), `ACP_LANE_PARENT` (the folder holding the `acp-lane-NNN` worktrees; default: the main
+  checkout's parent), `ACP_BASH` (Git Bash on Windows), `ACP_RESERVED_PORTS` (ports a lane may not use; default `3000,8288`).
+- Several scripts count days and print times in UTC+3, the source project's time zone. Search for `3*hour` and `+03:00`
+  and change them for yours.
 
 Placeholders such as `<REPO>`, `<CAP_USD>` and `<LANE_WORKTREE>` must be replaced. Several files link to documents that are
 not included; they show how the original project was organised. The lane folder prefix `acp-lane-` and the example lane

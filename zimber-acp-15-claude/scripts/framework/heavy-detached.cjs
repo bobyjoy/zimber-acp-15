@@ -1,0 +1,467 @@
+'use strict'
+
+// Written for the source project: a Next.js app with a local Inngest job server, on Windows with Git Bash.
+// Adapt command(), supervise() and output() to your app. From main, Node 22.12 or newer:
+// node scripts/framework/heavy-detached.cjs build <lane> <SHA> <lane-root> <new-evidence-dir> <app-port> <inngest-port>
+// walk-build uses the same arguments for compile + generate, types checks that output separately.
+// generate takes one extra argument, the evidence directory of an interrupted split build.
+// walk takes a tracked scripts/... .sh/.mjs walk entry point (paths relative to the lane).
+// That entry point owns setup and cleanup per the project's local setup guide, within the normal gated shell.
+// Optional last argument except for generate on a full SHA: --protected-input=ACP-<lane>-BUILD-<n>-run@<sha256>
+// Pin the previously verified build.json in that lane's .deploy-temp directory.
+const fs = require('node:fs')
+const path = require('node:path')
+const { spawn, spawnSync, execFileSync } = require('node:child_process')
+const { createHash, randomUUID } = require('node:crypto')
+const { freemem } = require('node:os')
+const { supported, stageKey, reuseCheck, startCheck, certifyCheck } = require('./heavy-evidence.cjs')
+const root = path.resolve(__dirname, '../..')
+const completions = path.join(root, '.deploy-temp/heavy-completions')
+const ledger = path.join(root, '.planning/workstreams/dev/HEAVY-PAUSES.json')
+const bash = process.env.ACP_BASH || 'C:/Program Files/Git/bin/bash.exe'
+// Ports owned by the owner's own dev server and job server. Override with ACP_RESERVED_PORTS=3000,8288.
+const reserved = (process.env.ACP_RESERVED_PORTS || '3000,8288').split(',')
+// The source project keeps scripts/framework and scripts/codex-acp side by side. This package ships them in
+// zimber-acp-15-claude/ and zimber-acp-15-codex/. ACP_CODEX_ACP_DIR overrides both.
+function codexAcp(name) {
+  for (const dir of [process.env.ACP_CODEX_ACP_DIR, path.join(__dirname, '../codex-acp'),
+    path.join(__dirname, '../../../zimber-acp-15-codex/scripts/codex-acp')]) {
+    if (dir && fs.existsSync(path.join(dir, name))) return path.resolve(dir, name)
+  }
+  throw Error('Missing scripts/codex-acp/' + name + '. Install it next to scripts/framework or set ACP_CODEX_ACP_DIR.')
+}
+const stamp = () => new Date().toISOString()
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
+function atomic(file, data) {
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', flush: true })
+  fs.renameSync(tmp, file)
+}
+function check(ok) { if (!ok) throw Error('Invalid detached run') }
+
+function request(args) {
+  const flag = '--protected-input='
+  const protectedInput = args.at(-1)?.startsWith(flag) ? args.at(-1).slice(flag.length) : undefined
+  let [mode, lane, sha, cwd, evidence, app, inngest, extra, ...rest] = protectedInput ? args.slice(0, -1) : args
+  check(['build', 'walk-build', 'types', 'generate', 'walk'].includes(mode) && /^\d{3,4}$/.test(lane) && /^[a-f0-9]{10,40}$/.test(sha))
+  check(!rest.length && (['generate', 'walk'].includes(mode) ? extra : extra === undefined))
+  check(app !== inngest && [app, inngest].every(p => /^[1-9]\d{3,4}$/.test(p) && +p <= 65535 && !reserved.includes(p)))
+  cwd = fs.realpathSync.native(cwd)
+  // Lane worktrees sit next to the main checkout (or in ACP_LANE_PARENT); 501 is the owner's own checkout.
+  const parent = path.resolve(process.env.ACP_LANE_PARENT || path.dirname(root))
+  check(path.dirname(cwd).toLowerCase() === parent.toLowerCase() && /^acp-lane-(?!501$)\d+$/i.test(path.basename(cwd)))
+  evidence = path.resolve(evidence)
+  check(evidence.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
+  check(fs.realpathSync.native(path.dirname(evidence)) === path.dirname(evidence))
+  const id = randomUUID()
+  const label = [lane, mode === 'build' ? 'split' : mode, sha.slice(0, 10), id.slice(0, 8)].join('-')
+  if (mode === 'generate') {
+    extra = fs.realpathSync.native(extra)
+    check(extra.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
+  }
+  if (mode === 'walk') check(/^scripts\/[\w/-]+\.(sh|mjs)$/.test(extra))
+  return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput }
+}
+
+function command(job) {
+  const { mode, lane, label } = job
+  const script = name => path.join(__dirname, name).replaceAll('\\', '/')
+  if (mode === 'build') return [script('landing-build.sh'), lane]
+  const node = ['node', '--max-old-space-size=12288']
+  const next = [...node, 'node_modules/next/dist/bin/next', 'build', '--experimental-build-mode']
+  if (mode === 'walk-build') return [script('gate-slot.sh'), '--landing-build', label, '--walk-build',
+    ...next, 'compile', '--next-stage', ...next, 'generate']
+  // Keep the 12 GiB ceiling and live guard. Size-optimized GC alone took
+  // 3.52s vs 0.69s on the same 2,206-file subset from 626.
+  if (mode === 'types') return [script('gate-slot.sh'), label, ...node, script('next-16-typecheck.cjs')]
+  if (mode === 'walk') return [script('gate-slot.sh'), '--signed-in-walk', label,
+    '--next-start', 'bash', '--noprofile', '--norc', '-i']
+  check(mode === 'generate')
+  return [script('gate-slot.sh'), label, ...next, 'generate']
+}
+
+function regularFile(cwd, name) {
+  const file = path.join(cwd, name)
+  check(fs.lstatSync(file).isFile() && fs.realpathSync.native(file) === file)
+  return fs.readFileSync(file)
+}
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+
+// Keep secrets out of the evidence. Only the digest of the effective build
+// environment (including any lane-local Next overrides) leaves this process.
+function buildKey({ cwd, app, inngest }, head, env, node = process.version) {
+  const { appVersion, appInput } = require(codexAcp('lane-admission.mjs'))
+  const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'],
+    { cwd, windowsHide: true, encoding: 'utf8' }).split('\0')
+  check(!untracked.some(file => file && file !== '.deploy-temp-npmci.log' && appInput(file)))
+  const names = Object.keys(env).filter(key => !/^(?:CODEX_|VSCODE_|ACP_(?:COMMAND|WALK_EVIDENCE)$)/i.test(key)).sort()
+  const files = ['.env', '.env.local', '.env.production', '.env.production.local'].map(file => {
+    const full = path.join(cwd, file)
+    return fs.existsSync(full) ? sha256(fs.readFileSync(full)) : null
+  })
+  return sha256(JSON.stringify([appVersion(cwd, head), node, app, inngest, files, names.map(key => [key, env[key]])]))
+}
+
+function output(cwd) {
+  const load = name => regularFile(cwd, '.next/' + name)
+  const buildId = load('BUILD_ID').toString().trim()
+  check(buildId.length > 0)
+  const files = ['routes-manifest.json', 'build-manifest.json', 'server/app-paths-manifest.json',
+    'types/validator.ts', 'types/routes.d.ts']
+  const artifacts = sha256(JSON.stringify(files.map(file => {
+    const bytes = load(file)
+    check(bytes.length)
+    return sha256(bytes)
+  })))
+  return { buildId, artifacts }
+}
+
+// The pointer alone is insufficient. Verify the original successful result
+// and re-read the local output, including the generated route validator.
+const pointer = '.next/acp-walk-build.json'
+function reusableBuild({ cwd, buildKey }) {
+  try {
+    const { id, evidence } = JSON.parse(regularFile(cwd, pointer))
+    check(evidence.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
+    const prior = JSON.parse(regularFile(evidence, 'result.json'))
+    const { buildId, artifacts } = output(cwd)
+    check(prior.id === id && prior.code === 0 && prior.outcome === 'passed' &&
+      ['walk-build', 'build'].includes(prior.mode) && prior.buildKey === buildKey &&
+      prior.buildId === buildId && prior.artifacts === artifacts)
+    return { reusedFrom: id, buildId, artifacts }
+  } catch { return null }
+}
+
+function checkInputs(job, head, env) {
+  try {
+    const key = buildKey(job, head, { ...env, NODE_OPTIONS:'--max-old-space-size=12288' })
+    const build = reusableBuild({ cwd:job.cwd, buildKey:key })
+    if (!build || (job.mode === 'types' && build.reusedFrom !== job.reusedFrom)) return {}
+    const checkBuild = { ...build, buildKey:key }
+    return { checkBuild, checkKey:stageKey(job, head, env, checkBuild, [bash,...command({ ...job,label:'check' })]) }
+  } catch { return {} }
+}
+
+function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
+  const opts = { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], opts)
+  const head = git('rev-parse', 'HEAD').trim()
+  const branch = git('branch', '--show-current').trim()
+  check(head.startsWith(sha) && branch.startsWith(lane + '-'))
+  if (protectedInput === undefined) {
+    git('diff', '--quiet', 'HEAD', '--')
+    return head
+  }
+  check(['build', 'walk-build', 'types', 'walk'].includes(mode) && sha === head && require(codexAcp('delivery-alarm.mjs')).appLanes.includes(branch))
+  const match = /^(ACP-(\d+)-BUILD-\d+-run)@([a-f0-9]{64})$/.exec(protectedInput)
+  check(match && match[2] === lane)
+  const bytes = regularFile(cwd, '.deploy-temp/' + match[1] + '/build.json')
+  check(sha256(bytes) === match[3])
+  const prior = JSON.parse(bytes)
+  check(prior.code === 0 && /^[a-f0-9]{40}$/.test(prior.head) && prior.input && typeof prior.input === 'object')
+  git('merge-base', '--is-ancestor', prior.head, head)
+
+  // Match every raw status record, including the one historical untracked
+  // npm log. No staged edits, additions, deletions or new untracked files.
+  const rows = new Set(git('status', '--porcelain=v1', '-z', '-uall', '--no-renames').split('\0'))
+  check(rows.delete(''))
+  const tracked = []
+  for (const [file, hash] of Object.entries(prior.input)) {
+    if (file === '.deploy-temp-npmci.log') check(rows.delete('?? ' + file))
+    else {
+      check(/^\.planning\/phases\/[\w-]+\/[\w-]+-(PLAN|SUMMARY)\.md$/.test(file) ||
+        /^\.review-artifacts\/(?:[\w-]+\/)+[\w-]+\.png$/.test(file))
+      check(rows.delete(' M ' + file))
+      tracked.push(file)
+    }
+    check(sha256(regularFile(cwd, file)) === hash)
+  }
+  check(!rows.size && tracked.length)
+  // The lane may have advanced since the evidence was written. The tracked
+  // base blobs of the protected files must still be identical.
+  git('diff', '--quiet', prior.head, head, '--', ...tracked)
+  return head
+}
+
+function preflight(job) {
+  const { cwd, evidence, lane, extra, mode } = job
+  const opts = { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+  const head = verifyCheckout(job)
+  const admission = spawnSync(process.execPath, [codexAcp('lane-admission.mjs'), lane, head], { ...opts, cwd: root })
+  fs.writeFileSync(path.join(evidence, 'admission.log'), (admission.stdout || '') + 'exit ' + admission.status + '\n')
+  check(admission.status === 0)
+  if (mode === 'generate') {
+    const prior = read(path.join(extra, 'build.json'))
+    const gate = read(path.join(extra, 'gate-result.json'))
+    check(prior.head === head && prior.node === process.version && gate.compileExit === 0 && gate.typesExit === 0 &&
+      gate.last?.type === 'build-generate' && gate.last.code === 0xc0000142 && gate.guardStop === false)
+    for (const file of ['BUILD_ID', 'routes-manifest.json', 'build-manifest.json', 'server/app-paths-manifest.json']) {
+      const { mtimeMs, size } = fs.statSync(path.join(cwd, '.next', file))
+      check(size && mtimeMs >= Date.parse(prior.started) && mtimeMs <= Date.parse(gate.compile.time))
+    }
+    check(prior.env.includes('NEXT_PUBLIC_APP_URL=http://localhost:' + job.app + ' ') &&
+      prior.env.includes('INNGEST_DEV=http://localhost:' + job.inngest + ' ') && prior.env.includes('CIRCLE_NODE_TOTAL=3'))
+  }
+  if (mode === 'walk') {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', extra], opts)
+    check(fs.existsSync(path.join(cwd, '.next/BUILD_ID')))
+  }
+  if (job.protectedInput) verifyCheckout(job)
+  return head
+}
+
+// Git Bash can narrow a Windows startup failure to an 8-bit shell status.
+// Only recover a matching, fresh gate result. Keep both codes in the evidence.
+function gateResult(job, last, startedAt) {
+  const prefix = job.lane + '-split-'
+  let labels = [job.label]
+  if (job.mode === 'build') labels = ['preflight', 'compile', 'types', 'generate'].map(
+    stage => prefix + stage + '-' + job.sha.slice(0, 10))
+  if (job.mode === 'walk-build') labels = ['preflight', 'compile', 'generate'].map(
+    stage => job.label.replace('-walk-build-', '-walk-build-' + stage + '-'))
+  if (labels.includes(last?.label) && Date.parse(last.startedAt) >= Date.parse(startedAt) &&
+      Number.isInteger(last.code)) return last
+}
+function finish(job, result, destination = completions) {
+  const { id, label, lane, evidence } = job
+  const { code, outcome } = result
+  const marker = { id, label, lane, startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
+    endedAt: stamp(), code, outcome }
+  if (result.reusedCheck) marker.reusedCheck = result.reusedCheck.id
+  atomic(path.join(evidence, 'result.json'), { ...result, ...marker })
+  atomic(path.join(destination, id + '.json'), marker)
+  return marker
+}
+
+// Hold an OS-backed lock for the entire supervision, including preflight and
+// both final renames. Process death releases it even when a PID is recycled.
+// The watcher opens only this empty local file, read-only, with no busy wait.
+function register(job, destination = completions) {
+  const { DatabaseSync } = require('node:sqlite')
+  const { id, label, lane } = job
+  const active = path.join(destination, id + '.running.json')
+  const file = path.join(destination, id + '.lease')
+  fs.closeSync(fs.openSync(file, 'wx'))
+  const lease = new DatabaseSync(file)
+  try {
+    lease.exec('BEGIN EXCLUSIVE')
+    atomic(active, { id, label, lane, supervisorPid: process.pid,
+      supervisorStartedAt: new Date(performance.timeOrigin).toISOString() })
+  } catch (error) { lease.close(); throw error }
+  return () => {
+    lease.close()
+    // On a missing final marker leave the registration for restart recovery.
+    if (fs.existsSync(path.join(destination, id + '.json'))) {
+      try { fs.unlinkSync(active); fs.unlinkSync(file) } catch { /* terminal wins */ }
+    }
+  }
+}
+
+// A PID is not a receipt. A detached process can disappear between WMI's
+// return and this check, or finish and retire its registration concurrently.
+function acknowledge(job, status, destination = completions) {
+  const { id, label, lane, evidence } = job
+  const marker = path.join(destination, id + '.json')
+  const active = path.join(destination, id + '.running.json')
+  if (status?.kind === 'pid') {
+    try {
+      const owner = read(active)
+      check(owner.id === id && owner.label === label && owner.lane === lane &&
+        owner.supervisorPid === status.value && Number.isFinite(Date.parse(owner.supervisorStartedAt)))
+      const { DatabaseSync } = require('node:sqlite')
+      const db = new DatabaseSync(path.join(destination, id + '.lease'), { readOnly: true })
+      try { db.prepare('SELECT count(*) FROM sqlite_schema').get() }
+      catch (error) {
+        if (error.errcode === 5) return { id, label, supervisorPid: status.value, evidence }
+        throw error
+      } finally { db.close() }
+    } catch { /* Reconcile a simultaneous exit below. */ }
+    if (fs.existsSync(marker)) return read(marker)
+    if (!fs.existsSync(active)) {
+      try { process.kill(status.value, 0) }
+      catch (error) {
+        if (error.code === 'ESRCH') {
+          if (fs.existsSync(marker)) return read(marker)
+          if (!fs.existsSync(active)) return finish(job, { code: 126, outcome: 'startup-failed' }, destination)
+        }
+      }
+    }
+    throw Error('Supervisor registration not confirmed')
+  }
+  if (fs.existsSync(marker)) return read(marker)
+  if (fs.existsSync(active)) throw Error('Supervisor registered without a confirmed terminal marker')
+  return finish(job, { code: status?.value || 126, outcome: 'startup-failed' }, destination)
+}
+
+function walkInput(job) {
+  const input = path.join(job.evidence, 'walk.stdin')
+  const runtime = job.extra.endsWith('.sh') ? 'bash' : 'node'
+  // Interactive Bash may exit zero on EOF. Confirm the tracked command itself
+  // returned zero before accepting the guard's zero as a completed walk.
+  const line = 'if ' + runtime + ' ' + job.extra + ' </dev/null; then printf "%s" "' + job.id +
+    '" > "$ACP_WALK_EVIDENCE/walk.ok" || exit 126; exit 0; else exit $?; fi\n'
+  fs.writeFileSync(input, line, { flag: 'wx', flush: true })
+  return fs.openSync(input, 'r')
+}
+
+async function record(job, executable, args, stdin, env, destination = completions, source = ledger) {
+  const { evidence, cwd } = job
+  const log = fs.openSync(path.join(evidence, 'heavy.log'), 'wx')
+  const owner = { id: job.id, supervisorPid: process.pid, supervisorStartedAt: new Date(performance.timeOrigin).toISOString(),
+    startedAt: stamp(), freeStart: freemem() }
+  let child
+  try {
+    child = spawn(executable, args, { cwd, env, stdio: [stdin, log, log], windowsHide: true })
+  } finally { fs.closeSync(log) }
+  const result = await new Promise(resolve => {
+    child.once('error', error => resolve({ code: error.code === 'ENOENT' ? 127 : 126, outcome: 'startup-failed', error: error.code }))
+    child.once('close', (code, signal) => resolve({ code: code ?? 1, shellCode: code, signal }))
+    atomic(path.join(evidence, 'owner.json'), { ...owner, childPid: child.pid, childStartedAt: stamp() })
+  })
+  let gate
+  try {
+    const state = read(source)
+    gate = gateResult(job, state.last, owner.startedAt)
+    if (gate && job.checkKey) {
+      result.peak = state.peaks[gate.type]
+      result.resumeOwed = state.pauses.some(p=>p.by===job.label && !p.resumedAt)
+    }
+  } catch { /* retain direct exit */ }
+  if (gate?.code) result.code = gate.code
+  if (job.mode === 'walk' && result.code === 0) {
+    let ok = false
+    try { ok = fs.readFileSync(path.join(evidence, 'walk.ok'), 'utf8') === job.id } catch { /* no proof */ }
+    if (!ok) Object.assign(result, { code: 126, outcome: 'startup-failed', error: 'WALK_NOT_CONFIRMED' })
+  }
+  if ((job.protectedInput || job.buildKey || job.checkKey) && result.code === 0) {
+    try {
+      const head = verifyCheckout(job)
+      if (job.buildKey) check(buildKey(job, head, env) === job.buildKey)
+      if (job.checkKey) {
+        check(checkInputs(job, head, env).checkKey === job.checkKey)
+        Object.assign(result, { mode:job.mode, checkKey:job.checkKey })
+      }
+    }
+    catch { Object.assign(result, { code: 126, error: 'CHECKOUT_CHANGED' }) }
+  }
+  if (job.buildKey && result.code === 0) {
+    try {
+      if (job.mode === 'types') {
+        const verified = reusableBuild(job)
+        check(verified && verified.reusedFrom === job.reusedFrom)
+        Object.assign(result, verified)
+      } else {
+        Object.assign(result, output(cwd))
+        atomic(path.join(cwd, pointer), { id: job.id, evidence })
+      }
+      Object.assign(result, { mode: job.mode, buildKey: job.buildKey })
+    } catch { Object.assign(result, { code: 126, error: 'BUILD_OUTPUT_UNCONFIRMED' }) }
+  }
+  result.outcome ??= result.code === 0 ? 'passed' : result.code === 125 ? 'guard-stop' : 'failed'
+  const marker = finish(job, { ...result, startedAt: owner.startedAt, gate }, destination)
+  if (job.checkKey && result.code === 0) certifyCheck(job)
+  return marker
+}
+
+async function supervise(job) {
+  const { app, inngest, evidence, mode } = job
+  const env = process.env
+  Object.assign(env, {
+    PATH: [path.dirname(process.execPath), 'C:/Program Files/Git/bin', 'C:/Program Files/Git/usr/bin',
+      'C:/Program Files/Git/cmd', env.PATH].join(';'),
+    TEST_MODE: 'true', NODE_ENV: 'production', INNGEST_DEV_CRONS: '0',
+    NEXT_PUBLIC_APP_URL: 'http://localhost:' + app, INNGEST_DEV: 'http://localhost:' + inngest,
+    INNGEST_BASE_URL: 'http://localhost:' + inngest, NODE_USE_ENV_PROXY: '1', NO_PROXY: 'localhost,127.0.0.1',
+    NEXT_TELEMETRY_DISABLED: '1', CIRCLE_NODE_TOTAL: '3', ACP_WALK_EVIDENCE: evidence,
+  })
+  if (mode !== 'walk') env.NODE_OPTIONS = '--max-old-space-size=12288'
+  check(!env.GATE_SLOTS_DIR && !env.GATE_SLOTS_OFF && !env.BASH_ENV)
+  const head = preflight(job)
+  const args = command(job)
+  job.command = [bash, ...args]
+  let reuse
+  if (['build', 'walk-build', 'types'].includes(mode)) {
+    job.buildKey = buildKey(job, head, env)
+    if (mode !== 'build') reuse = reusableBuild(job)
+    if (mode === 'types' && !reuse) throw Object.assign(Error(), { code: 'MATCHING_WALK_BUILD_REQUIRED' })
+    if (reuse) job.reusedFrom = reuse.reusedFrom
+  }
+  if (supported(job)) {
+    Object.assign(job, checkInputs(job, head, env))
+    job.reusedCheck = reuseCheck(job)
+    if (job.reusedCheck) {
+      check(verifyCheckout(job)===head && checkInputs(job, head, env).checkKey===job.checkKey &&
+        reuseCheck(job)?.id===job.reusedCheck.id)
+    } else startCheck(job)
+  }
+  if (mode === 'walk' && !job.reusedCheck) require(codexAcp('acceptance.mjs')).assertCanWalk(root, job.lane)
+  atomic(path.join(evidence, 'run.json'), { ...job, head, node: process.version })
+  if (job.reusedCheck) {
+    return finish(job, { mode, checkKey:job.checkKey, reusedCheck:job.reusedCheck, code:0, outcome:'passed' })
+  }
+  if (mode === 'walk-build' && reuse) {
+    return finish(job, { ...reuse, mode, buildKey: job.buildKey, code: 0, outcome: 'passed' })
+  }
+  const stdin = mode === 'walk' ? walkInput(job) : 'ignore'
+  try { return await record(job, bash, args, stdin, env) }
+  finally { if (typeof stdin === 'number') fs.closeSync(stdin) }
+}
+
+// Win32_Process creates the hidden supervisor outside the invoking tool's job.
+// A new console plus file-backed handles decouples the guarded tree from the terminal.
+function detach(commandLine) {
+  const ps = [
+    "$ErrorActionPreference='Stop'",
+    "$startup=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0;CreateFlags=[uint32]16}",
+    "$r=Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$env:ACP_COMMAND;CurrentDirectory=$env:ACP_ROOT;ProcessStartupInformation=$startup}",
+    "if($r.ReturnValue -ne 0){Write-Output ('error '+$r.ReturnValue);exit}",
+    "$p=Get-Process -Id $r.ProcessId -ErrorAction SilentlyContinue",
+    "if(!$p){Write-Output 'error 126';exit}",
+    "$null=$p.Handle",
+    "if($p.WaitForExit(2000)){Write-Output ('exit '+$p.ExitCode)}else{Write-Output ('pid '+$p.Id)}",
+  ].join('\n')
+  const answer = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+    { windowsHide: true, encoding: 'utf8', env: { ...process.env, ACP_COMMAND: commandLine, ACP_ROOT: root } }).trim()
+  const [kind, value] = answer.split(' ')
+  check(['error', 'exit', 'pid'].includes(kind) && /^-?\d+$/.test(value))
+  return { kind, value: Number(value) >>> 0 }
+}
+
+async function main(args) {
+  check(process.platform === 'win32' && root === path.resolve(process.env.ACP_MAIN_REPO || root) && process.cwd() === root)
+  const supervisor = args[0] === '--supervise'
+  const job = supervisor ? request(args.slice(2)) : request(args)
+  if (supervisor) {
+    check(/^[0-9a-f-]{36}$/.test(args[1]))
+    job.label = job.label.slice(0, -8) + args[1].slice(0, 8)
+    job.id = args[1]
+    const release = register(job)
+    try {
+      return await supervise(job)
+    } catch (error) {
+      // If the marker rename failed, preserve the actual result and let the
+      // watcher hand back an interruption instead of inventing a new exit.
+      if (fs.existsSync(path.join(job.evidence, 'result.json'))) throw error
+      fs.appendFileSync(path.join(job.evidence, 'startup.log'), (error.code || 'preflight') + '\n')
+      return finish(job, { code: 126, outcome: 'startup-failed' })
+    } finally { release() }
+  } else {
+    fs.mkdirSync(completions, { recursive: true })
+    fs.mkdirSync(job.evidence)
+  }
+  let status
+  try {
+    const line = [process.execPath, '--env-file=' + path.join(root, '.env.local'), __filename,
+      '--supervise', job.id, ...args].map(a => { check(!a.includes('"') && !a.endsWith('\\')); return '"' + a + '"' }).join(' ')
+    status = detach(line)
+  } catch (error) {
+    fs.appendFileSync(path.join(job.evidence, 'startup.log'), (error.code || 'preflight') + '\n')
+  }
+  return acknowledge(job, status)
+}
+if (require.main === module) main(process.argv.slice(2)).then(result => {
+  console.log(JSON.stringify(result))
+  process.exitCode = result.code ?? 0
+}, () => { console.error('Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
+module.exports = { record, register, acknowledge, walkInput, command, gateResult, detach, request, verifyCheckout,
+  buildKey, reusableBuild }

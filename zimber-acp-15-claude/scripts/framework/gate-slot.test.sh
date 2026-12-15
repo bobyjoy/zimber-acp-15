@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Self-test for scripts/framework/gate-slot.sh (acp.13 E5). Runs in a TEMP folder through GATE_SLOTS_DIR, never touches the live
-# gate-slots folder. Usage (Git Bash): bash scripts/framework/gate-slot.test.sh [path-to-gate-slot.sh]
+# gate-slots folder. Usage (Git Bash): bash scripts/framework/gate-slot.test.sh [path-to-gate-slot.sh] [copy-of-legacy-launcher]
 # Takes about 1 minute. Exit 0 when every case passes.
 HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=${1:-$HERE/gate-slot.sh}
@@ -100,6 +100,7 @@ lastline=$(tail -n 1 "$SCRIPT"); want='main "$@"; exit $?'
 check "g9a the whole body is inside main() and the last line is main with exit" "$([ "$lastline" = "$want" ] && grep -q '^main() {$' "$SCRIPT" && echo yes)"
 cp "$SCRIPT" "$T/gs-copy.sh"
 cp "$(dirname "$SCRIPT")/heavy-run.cjs" "$T/heavy-run.cjs"
+cp "$(dirname "$SCRIPT")/heavy-memory.cjs" "$(dirname "$SCRIPT")/heavy-priority.cjs" "$(dirname "$SCRIPT")/heavy-run.ps1" "$T/"
 timeout 30 bash "$T/gs-copy.sh" g9 bash -c 'sleep 4; exit 7' 2>/dev/null & g9=$!; bgpids="$bgpids $g9"
 sleep 1.5
 # rewrite the running script IN PLACE (same length): a different tail from the offset where the old version resumed
@@ -177,6 +178,98 @@ kill $w $h1 $h2 2>/dev/null; wait $w $h1 $h2 2>/dev/null
 fresh
 out=$(GATE_SLOTS_OFF=1 timeout 30 bash "$SCRIPT" g18 bash -c 'echo direct; exit 5' 2>/dev/null); rc=$?
 check "g18 GATE_SLOTS_OFF=1: command runs directly, exit 5 passes through, no slot, no ticket" "$([ $rc -eq 5 ] && [ "$out" = direct ] && [ -z "$(ls -d "$T"/d/slot-* 2>/dev/null)" ] && [ -z "$(ls "$T/d/queue" 2>/dev/null)" ] && echo yes)" "rc=$rc out=$out"
+
+# g19: exercise the main admission path without opening the real queue or ledger.
+# Relocate only the shared directory constant in an isolated copy of the launcher.
+fresh
+repo="$T/repo"; fw="$repo/scripts/framework"
+mkdir -p "$fw" "$repo/.planning/workstreams/dev"
+cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,priority.cjs,run.cjs,run.ps1} "$fw/"
+sed 's|\${HOME}/.claude/gate-slots|./test-slots|g' "$SCRIPT" > "$fw/gate-slot.sh"
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  timeout 30 bash scripts/framework/gate-slot.sh g19 bash -c 'printf x >> attempts; exit 76'
+  [ $? -eq 76 ] && [ "$(cat attempts)" = x ] && [ -z "$(ls test-slots/queue)" ] &&
+    [ ! -e test-slots/slot-1 ] && node -e '
+      const state = require("./.planning/workstreams/dev/HEAVY-PAUSES.json")
+      if (state.active || state.last.code !== 76 || state.last.label !== "g19") process.exit(1)'
+) > "$T/g19.log" 2>&1
+if [ $? -eq 0 ]; then ok "g19 measured queue preserves command exit 76 without retry"; else bad "g19 $(cat "$T/g19.log")"; fi
+
+# Exercise real Bash tickets, process monitors and the memory ledger together.
+# No dependencies or network. First run each tiny npm script alone to record its peak.
+legacy=""
+if [ -n "${2-}" ]; then legacy=$(realpath "$2") || exit 2; fi
+cat > "$repo/package.json" <<'JSON'
+{"private":true,"scripts":{"test:a":"node probe.cjs a","test:b":"node probe.cjs b"}}
+JSON
+cat > "$repo/probe.cjs" <<'JS'
+const fs = require('node:fs')
+const assert = require('node:assert/strict')
+const [, , name, mode] = process.argv
+const data = require('./.planning/workstreams/dev/HEAVY-PAUSES.json')
+const mark = file => fs.writeFileSync(file, '')
+if (mode === 'measure') {
+  assert.equal(data.active.shared, false)
+  assert.equal(data.peers.length, 0)
+} else if (name === 'a') {
+  mark('a.started')
+  setTimeout(() => mark('a.done'), 10000)
+} else if (mode === 'overlap') {
+  assert.equal(data.active.type, 'test:a')
+  assert.equal(data.peers[0].type, 'test:b')
+  assert.equal(fs.existsSync('a.done'), false)
+  mark('overlap')
+} else if (mode === 'after') {
+  assert.ok(fs.existsSync('generate.done'))
+  mark('after')
+} else {
+  assert.equal(data.active.type, 'build-' + name)
+  assert.equal(data.active.stopGiB, 4)
+  assert.equal(data.peers.length, 0)
+  const owner = fs.readFileSync('test-slots/slot-1/owner','utf8')
+  if (name === 'compile') fs.writeFileSync('build.owner',owner)
+  assert.equal(fs.readFileSync('build.owner','utf8'),owner)
+  mark(name + '.started')
+  setTimeout(() => mark(name + '.done'), name === 'compile' ? 3500 : 1200)
+}
+JS
+gate_fixture() { timeout 50 bash scripts/framework/gate-slot.sh "$@"; }
+wait_start() {
+  for i in $(seq 1 25); do [ -f "$1.started" ] && return 0; sleep 1; done
+  return 1
+}
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  gate_fixture measure-a npm run test:a -- measure || exit 1
+  gate_fixture measure-b npm run test:b -- measure || exit 1
+  gate_fixture a npm run test:a & first=$!
+  wait_start a && gate_fixture b npm run test:b -- overlap
+  wait "$first" && [ -f overlap ]
+) > "$T/g20.log" 2>&1
+if [ $? -eq 0 ]; then ok "g20 measured suites overlap through Bash with MAX=1"; else bad "g20 $(tail -n 16 "$T/g20.log")"; fi
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  gate_fixture --landing-build g21-split-test node probe.cjs compile --experimental-build-mode compile \
+    --next-stage node probe.cjs types next-16-typecheck.cjs \
+    --next-stage node probe.cjs generate --experimental-build-mode generate & build=$!
+  wait_start compile || { wait "$build"; exit 1; }
+  if [ -n "$legacy" ]; then
+    GATE_SLOTS_MAX=4 timeout 40 bash "$legacy" old bash -c 'test -f generate.done && touch old.done' & old=$!
+    sleep 1
+  fi
+  gate_fixture after npm run test:b -- after & later=$!
+  wait "$build"; result=$?
+  wait "$later" || result=1
+  if [ -n "$legacy" ]; then wait "$old" && [ -f old.done ] || result=1; fi
+  [ "$result" = 0 ] && [ -f after ] && [ -z "$(ls test-slots/queue)" ] &&
+    node -e 'const {peaks}=require("./.planning/workstreams/dev/HEAVY-PAUSES.json")
+      for (const stage of ["compile","types","generate"]) if (!peaks["build-"+stage]?.bytes) process.exit(1)'
+) > "$T/g21.log" 2>&1
+if [ $? -eq 0 ]; then ok "g21 one exclusive reservation, three separate build measurements"; else bad "g21 $(tail -n 25 "$T/g21.log")"; fi
 
 echo "gate-slot test: $pass passed, $fail failed"
 [ $fail -eq 0 ]

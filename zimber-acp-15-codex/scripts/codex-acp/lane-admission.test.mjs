@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
-import {admission,inspectLane,laneReport} from './lane-admission.mjs';
+import {admission,inspectLane,laneReport,appVersion} from './lane-admission.mjs';
 import {groupSummary} from './round-report.mjs';
 
 test('check zero pins the tested branch tip and dev, real conflicts are isolated from the source object store',t=>{
@@ -55,7 +55,12 @@ test('record-only dev commits preserve tested tips, mixed changes and reverted c
   assert.equal(admission(cwd,'lane',base).ok,true);
   assert.equal(inspectLane(cwd,'lane').behind,0);
   assert.equal(admission(cwd,'lane',docs).ok,false);
-  commit(['.planning/b','src/a.ts'],'mixed');
+  const tools=commit(['scripts/framework/heavy-run.cjs','scripts/codex-acp/round-report.mjs',
+    'scripts/check-collaboration-inbox.js'],'tools');
+  assert.equal(appVersion(cwd,tools),appVersion(cwd,base));
+  assert.equal(admission(cwd,'lane',base).ok,true);
+  const mixed=commit(['scripts/framework/heavy-run.cjs','.planning/b','src/a.ts'],'mixed');
+  assert.notEqual(appVersion(cwd,mixed),appVersion(cwd,base));
   commit(['src/a.ts'],'base');
   assert.equal(admission(cwd,'lane',base).behind,2);
   commit(['src/AGENTS.md'],'nested');
