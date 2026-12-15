@@ -72,7 +72,7 @@ function suiteStart(path,stem,at,exitAt) {
 // "running" marker keeps refreshing. The status wrapper times out after 315s.
 const statusJob=/^lane-status-\d+(?:-\d+)?$/;
 const monitorJob=/^acp-g2-tsc-(?:live|evidence)-\d{6}$/;
-const msk=at=>new Date(at+3*hour).toISOString().slice(0,19)+'+03:00';
+const localStamp=at=>new Date(at+3*hour).toISOString().slice(0,19)+'+03:00';
 
 // Only an unanswered read-only diagnostic can be superseded. Preserve every
 // original receipt and never use a later answer to infer an earlier exit.
@@ -188,7 +188,7 @@ export function oldComputer(dir,now) {
     const idle=running.length?'0m':idleSince?Math.floor((now-idleSince)/minute)+'m':'?';
     running.sort((a,b)=>a.key.localeCompare(b.key));
     const summary='secondPC unresolved≤12h='+(unresolved.length-older)+' older='+older+' heartbeat='+heartbeat+
-      ' last='+(lastDispatch?msk(lastDispatch):'?')+' test-idle='+idle+' overdue='+overdue+
+      ' last='+(lastDispatch?localStamp(lastDispatch):'?')+' test-idle='+idle+' overdue='+overdue+
       (overdue?' (check board)':'')+(superseded?' superseded='+superseded:'');
     return {summary,online,running,uncertain,children,unresolved,idleSince};
   } catch {return {summary:'secondPC unresolved=? heartbeat='+heartbeat+' last=? test-idle=? overdue=?',online:false,running:[],uncertain};}

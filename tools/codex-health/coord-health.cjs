@@ -100,7 +100,7 @@ for (const t of trees) {
   const br = git(t, ["branch", "--show-current"]).trim(); if (!br) continue;
   const log = git(t, ["log", br, `--since=${sinceArg}`, "--no-merges", "--name-only", "--format=@@%h %s"]);
   for (const blk of log.split("@@").filter(Boolean)) {
-    const [head, ...files] = blk.trim().split("\n"); const code = files.some((f) => /^(src|render-service|scripts|knowledge|supabase|tests?)\//.test(f) && !/\.planning\//.test(f));
+    const [head, ...files] = blk.trim().split("\n"); const code = files.some((f) => /^(src|scripts|knowledge|supabase|tests?)\//.test(f) && !/\.planning\//.test(f));
     code ? codeCommits++ : recCommits++; commitLines.push(`  ${path.basename(t)} ${code ? "CODE" : "rec "} ${head.slice(0, 90)}`);
   }
   const w = git(t, ["status", "--short"]).split("\n").filter((l) => l && !l.startsWith("??") && /src\/|render-service\/|scripts\//.test(l)).length;
