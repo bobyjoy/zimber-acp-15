@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # main PC test-slot queue shared by EVERY Claude session (dev lanes, side projects A and B, UI). Rule: lanes work in
-# in parallel on light work. Rule: serialize heavy jobs and stop below 4 GiB free.
+# in parallel on light work. One heavy job. Add its stop line to its measured peak.
+# Exclusive signed-in walks stop below 2 GiB free. Builds and suites stop below 4 GiB.
+# Fully loaded signed-in app walk only: pause every other heavy job, then use
+# bash scripts/framework/gate-slot.sh --signed-in-walk <label> bash --noprofile --norc -i
+# The walk has its own measured peak. Never run builds or suites in its shell.
+# After a stop change the setup or report the blocker in the same round. Never retry unchanged.
 # Usage (Git Bash):  bash ~/.claude/gate-slots/gate-slot.sh <lane-label> <command> [args...]
 #   waits for the slot, runs the command in the current folder, frees the slot, exits with the command's exit code.
 # Wrap ONLY heavy runs with it: one vitest config, a playwright run, next build, tsc, a render batch.
@@ -23,11 +28,36 @@
 #  - Deploy ONLY as: write gate-slot.sh.new, then mv -f it over gate-slot.sh (a new file object). Bash re-reads a script
 #    file from its offset after every child process, so an in-place write breaks the copies that are running. The whole
 #    body is inside main() and the last line is `main "$@"; exit $?`, so bash parses the whole file before it runs anything.
+launch_job() {
+  local runtime shell
+  runtime="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy-run.cjs"
+  shell=$BASH
+  if command -v cygpath >/dev/null 2>&1; then
+    shell=$(cygpath -aw "$BASH")
+    runtime=$(cygpath -aw "$runtime")
+  fi
+  local tracked=""
+  if [ "$DIR" = "${HOME}/.claude/gate-slots" ]; then tracked=$label; fi
+  ACP_GATE_LABEL="$tracked" ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "${mode[@]}" "$shell" "$@"
+}
 main() {
   DIR=${GATE_SLOTS_DIR:-${HOME}/.claude/gate-slots}
   MAX=1
   if [ "$DIR" != "${HOME}/.claude/gate-slots" ]; then MAX=${GATE_SLOTS_MAX:-1}; fi
   POLL=${GATE_SLOTS_POLL:-5}
+  local -a mode=()
+  # Only explicitly restart-safe background helpers. Never put a heavy job here.
+  if [ "${1-}" = --restartable ]; then
+    [ "$#" -ge 4 ] && [[ "$2" =~ ^[0-9]+$ ]] || { echo "usage: --restartable <distance> <label> <command...>" >&2; return 2; }
+    mode=(--restartable "$2"); label=$3; shift 3
+    launch_job "$@"; return $?
+  fi
+  if [ "${1-}" = --signed-in-walk ]; then
+    if [ "$DIR" != "${HOME}/.claude/gate-slots" ] || [ "${GATE_SLOTS_OFF:-}" = 1 ]; then
+      echo "gate-slot: signed-in walk requires the shared exclusive slot" >&2; return 2
+    fi
+    mode=(--signed-in-walk); shift
+  fi
   label=${1:?usage: gate-slot.sh <lane-label> <command...>}; shift
   [ $# -gt 0 ] || { echo "gate-slot: no command given" >&2; return 2; }
   if [ "${GATE_SLOTS_OFF:-}" = 1 ]; then
@@ -119,14 +149,7 @@ main() {
   rm -f "$ticket"; ticket=""
   echo "gate-slot: $label got $(basename "$mine") after ${waited}s" >&2
   # Keep Git Bash argument translation on the actual command, not the monitor.
-  local runtime shell
-  runtime="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy-run.cjs"
-  shell=$BASH
-  if command -v cygpath >/dev/null 2>&1; then
-    shell=$(cygpath -aw "$BASH")
-    runtime=$(cygpath -aw "$runtime")
-  fi
-  ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "$shell" "$@"
+  launch_job "$@"
   return $?
 }
 main "$@"; exit $?

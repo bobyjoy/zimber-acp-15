@@ -5,10 +5,50 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup,
-  render, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines} from './round-report.mjs';
+import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
+  render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines} from './round-report.mjs';
 import {planningReport} from './capacity-watch.mjs';
 import {decode} from './round-publish.mjs';
+import {parseLandingOrder} from './phase-progress.mjs';
+
+test('check every open row against the live numbered order, including engine and unreadable rows',()=>{
+  const order=parseLandingOrder([
+    '<!-- acp-merge-order -->','| 2 | 631 | Chat |','| 1 | 627 | Viewer |',
+    '<!-- /acp-merge-order -->','| 3 | 9326 | history |'
+  ].join('\r\n'));
+  const input={order,rows:{627:'',631:'',628:'',9326:''},statuses:{},
+    phases:{rows:[{id:'627'},{id:'631'},{id:'624'}],landed:['628']},
+    questions:'<!-- acp-order:2026-12-14-1838 -->',now:Date.now()};
+  const result=recheckBoard(input);
+  assert.deepEqual(result.queue,['627','631']);
+  assert.match(result.line,/missing from merge order: 9326,624 /);
+  assert.match(result.line,/unverified status\/date: 627,631,9326,624$/);
+  assert.doesNotMatch(result.line,/628/);
+  assert.doesNotMatch(recheckBoard({...input,engineMerged:true}).line,/9326/);
+  assert.match(recheckBoard({...input,order:parseLandingOrder('')}).line,/missing from merge order: 627,631,9326,624 /);
+});
+
+test('use newest actual rule in local time and keep stale blockers visible until rechecked',()=>{
+  const questions=['<!-- acp-order:2026-12-14-1838 -->','<!-- acp-order:2026-12-13-2110 -->',
+    '2026-12-14 19:25 local time - Owner answer','~~~','<!-- acp-order:2026-12-14-1940 -->','~~~'].join('\n');
+  const statuses={
+    617:{blocker:'Waiting',time:'2026-12-14T15:37:59Z'},
+    624:{blocker:'Waiting',time:'2026-12-14T18:38:00+03:00'},
+    625:{blocker:'',time:'2026-12-14T10:00:00Z'},
+    626:{blocker:'Test failed',time:'bad date'},
+    627:{blocker:'Held',time:'2026-12-14T15:39:00Z',blockerAt:'2026-12-13T21:00:00Z'}
+  };
+  const input={statuses,questions,now:Date.parse('2026-12-14T16:00:00Z'),phases:{rows:[]},
+    rows:Object.fromEntries(Object.keys(statuses).map(id=>[id,'row'])),order:Object.keys(statuses)};
+  const first=recheckBoard(input);
+  assert.match(first.line,/missing from merge order: none .*before 2026-12-14 18:38 local time: 617,627 .*unverified status\/date: 626$/);
+  statuses[617].time='2026-12-14T15:45:00Z';
+  const repeat=recheckBoard({...input,previous:first.blockers});
+  assert.equal(repeat.line,first.line);
+  statuses[617].blockerCheckedAt=statuses[617].time;
+  assert.match(recheckBoard({...input,previous:repeat.blockers}).line,/local time: 627 /);
+  assert.match(recheckBoard({...input,questions:''}).line,/UNKNOWN RULE TIME/);
+});
 
 const now=start+hour;
 const record=(type,payload,offset=1)=>JSON.stringify({timestamp:new Date(start+offset).toISOString(),
@@ -80,9 +120,9 @@ test('refill uses busy workers, fresh light assignments and permitted spare plan
 test('weekly usage and context stay visible without triggering mid-plan or coordinator rotation',()=>{
   const events=[['coord',150000],['helper',120000],['lead',119999],['coord',149999]];
   const sessions=events.map(([role,context])=>({role,name:role,status:'active',context}));
-  const input={...fixture,data:{...data,sessions,weekly:[[now,92,now+hour]]}};
+  const input={...fixture,data:{...data,sessions,weekly:[[now,95,now+hour]]}};
   const {report}=render({...input,previous:render(input).state});
-  assert.equal(report.match(/^CODEX weekly .*SAVE/gm)?.length,1);
+  assert.equal(report.match(/^CODEX weekly .*NO NEW WORK/gm)?.length,1);
   assert.match(report,/^CODEX weekly .*avg input=\? tok\/call \(0 calls\/60m\)/m);
   const stats={...input.data,contextCalls:{sum:100000,count:3}};
   const next=render({...input,data:stats,previous:render({...input,data:stats}).state});
@@ -446,6 +486,59 @@ test('unchanged packet payloads are omitted and long changes preserve merge stat
   assert.match(next.report,/1 unchanged pending/);
   assert.doesNotMatch(next.report,/unique/);
   assert.equal(render({...fixture,data:{...data,restart:0}}).state.summary.eligible,false);
+});
+test('orphaned pause stays on the resources line through unchanged rounds and clears on recovery',()=>{
+  const alert='ORPHANED PAUSE\n633';
+  const resources=resourceLine(7*2**30,0,alert);
+  const first=render({...fixture,resources});
+  const next=render({...fixture,resources,previous:first.state});
+  assert.match(next.report,/BOARD unchanged/);
+  for (const {report} of [first,next]) {
+    assert.match(report,/^RAM free 7\.00 GiB .*exclusive signed-in walk 2 GiB, builds and suites 4 GiB \| ORPHANED PAUSE 633$/m);
+    assert.equal(report.match(/ORPHANED PAUSE/g).length,1);
+    assert.ok(report.trim().split('\n').length<=40);
+  }
+  const clear=render({...fixture,resources:resourceLine(8*2**30,0,''),previous:next.state});
+  assert.match(clear.report,/^RAM free 8\.00 GiB .*exclusive signed-in walk 2 GiB, builds and suites 4 GiB$/m);
+  assert.doesNotMatch(clear.report,/ORPHANED PAUSE|^RAM .*running walk stop 2 GiB/m);
+  assert.match(resourceLine(7*2**30,1,'running walk stop 2 GiB'),/builds and suites 4 GiB \| running walk stop 2 GiB$/);
+});
+test('second-PC utilisation stays in each round while every overdue receipt appears only on the generated board',()=>{
+  const head='abcdef0123'.repeat(4),statuses={};
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:head,state:'Waiting',tests:'',next:'Offline KB suite ready.',
+    blocker:'',decision:'',question:'',time:new Date(now-20*60000).toISOString(),mergeReady:false}),now,[],statuses);
+  const remote={online:true,running:[],uncertain:new Set(),idleSince:now-42*60000,
+    summary:'secondPC unresolved≤12h=1 older=1 heartbeat=1m last=2026-12-13T14:00:00+03:00 test-idle=42m overdue=2 (check board)',
+    unresolved:[{key:'20261212-134344-codex-review627-r2',minutes:1500,overdue:true},
+      {key:'20261213-124344-acp-626-chat',minutes:60,overdue:true,queued:true}]};
+  const phases={rows:[{id:'624',head}],missing:[]};
+  const sample={...fixture,board,resources:resourceLine(7*2**30,1,'ORPHANED PAUSE 633'),
+    data:{...data,remote,phases,statuses,check:{line:'BOARD CHECK | none'},capacity:{slots:1,holds:[]}}};
+  let previous={};
+  for (const at of [now,now+10*60000]) {
+    const snapshot=render({...sample,now:at,previous});
+    const {report,updated,state}=decode(Buffer.from(JSON.stringify(snapshot)).toString('base64'),previous,at);
+    assert.match(report,/^LOAD .*beat=1m last=.*test-idle=42m overdue=2 .*SECOND PC IDLE.*624$/m);
+    assert.match(report,/ORPHANED PAUSE 633/);
+    assert.match(report,/BOARD CHECK/);
+    assert.match(updated,/codex-review627-r2` 1500m sent — OVERDUE/);
+    assert.match(updated,/acp-626-chat` 60m queued — OVERDUE/);
+    assert.doesNotMatch(report+JSON.stringify(state),/codex-review627-r2|acp-626-chat/);
+    assert.ok(report.trim().split('\n').length<=40);
+    if (previous.at) assert.match(report,/BOARD unchanged/);
+    previous=state;
+  }
+});
+test('superseded diagnostics show original age, replacement and evidence separately from actionable jobs',()=>{
+  const key='20261211-134344-lane-probe-627',supersededBy='20261212-134344-lane-probe-627';
+  const remote={online:true,running:[],unresolved:[
+    {key,minutes:1500,overdue:true,supersededBy},
+    {key:'20261211-145500-acp-626-chat',minutes:1430,overdue:true}]};
+  const {report,updated,state}=render({...fixture,data:{...data,remote}});
+  assert.match(updated,/134344-lane-probe-627` 1500m sent — SUPERSEDED by `20261212-134344-lane-probe-627` \(identical script, exit 0, complete output\). Original exit unknown/);
+  assert.match(updated,/acp-626-chat` 1430m sent — OVERDUE/);
+  assert.equal(updated.match(/OVERDUE/g).length,1);
+  assert.doesNotMatch(report+JSON.stringify(state),/lane-probe-627/);
 });
 test('compact repeated queue keeps all numbers and resources including staffing each round',()=>{
   const gate={at:now-hour,deliveryWaiting:true,app:{open:10,ready:0,debt:1},

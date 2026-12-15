@@ -10,11 +10,11 @@ Use <REPO> as the authoritative checkout. The owner assigned Codex development a
 
 ## Deliver locally
 
-Verify ownership first. Do not disturb others' work. Commit only named paths on the assigned branch. No blanket staging, reset, clean, restore, stash, deletion of others' files or cross-lane writes. Save a fix as soon as its reproduction and changed-file tests pass. Preserve passing results. The coordinator lands green work on local dev one lane at a time.
+Verify ownership first. Do not disturb others' work. Commit only named paths on the assigned branch. No blanket staging, reset, clean, restore, stash, deletion of others' files or cross-lane writes. Save a fix as soon as its reproduction and changed-file tests pass. Preserve passing results. The coordinator lands one green candidate at a time on local dev, combining ready phases when practical.
 
-Use the project's normal local scripts and wrappers in test mode with test keys. Use the shared self-service lock for one heavy job. Stop it safely if actual free RAM falls below 4 GiB. Keep command, exit code, counts and log path. Visible changes require a signed-in local Playwright walk. Require full tests and one independent review before landing.
+Use the project's original test scripts with test mode and test keys. Rerun sealed or offline checks normally. Use the shared heavy lock and memory guard. Record command, exit, counts and log path. Follow [Testing a running app](.planning/codex/WORKER-CARD.md#testing-a-running-app) for real services, normal networking, signed-in desktop and phone checks and paid tests. Require full tests and independent review before landing.
 
-No production writes, deployments, migrations, activation, Admin changes or remote pushes. Respect <CAP_USD> per check, <CAP_USD_RUN> quoted per regression run and lower task limits. Keep prompts and protected model-facing wording on the owner's route. Move price uncertainty to step 8.
+Use only the approved test account in test mode. No production writes. Deployments, migrations, activation, Admin changes and pushes require explicit owner approval. Keep prompts and protected model-facing wording on the owner's route. Move price uncertainty to step 8.
 
 ## Task references
 

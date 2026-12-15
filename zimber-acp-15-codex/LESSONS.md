@@ -249,3 +249,25 @@ Three workers averaged 141k to 155k input tokens per call overnight. Save a prog
 Give a shared test setup one owner, a deadline and a fallback. Count the affected lanes and elapsed time. After two hours across two or more lanes, review which restrictions the tests actually need and time-box the next decision. Choose the simplest approach that still enforces those restrictions.
 
 In 627 a synthetic child stalled on pipes before Chromium started. The process record was incomplete. That evidence did not justify disabling the browser sandbox. Verify what local guards cover in child processes before reusing them. Keep sealed tests separate from approved signed-in reads.
+
+## 2026-12-14 18:33 local time | Recheck every lane after a rule change or landing
+
+Workers recorded blockers once. When the rules changed, nobody revisited the idle lanes. The coordinator copied the short queue from the card and missed engine phase 9326 with 15 built plans. Obsolete memory and browser evidence requirements also kept 631, 625 and 632 on hold.
+
+After every owner order that changes a rule and after every landing, the coordinator reviews every row of [DISPATCH-BOARD-NOW](../workstreams/dev/DISPATCH-BOARD-NOW.md), across all repositories. Compare the full set of open phases with the queue, including rows with missing, invalid or stale status. Resolve those rows with the lane owner or landing record. Never drop a phase because its row is unreadable.
+
+In that same round, recheck every blocker older than the latest rule order against the current requirements. Remove superseded conditions, keep real failures and dependencies, and assign the next available worker where work can resume. A new timestamp alone does not count as a recheck.
+
+Record each open phase exactly once in the coordinator's [dispatch board](../workstreams/dev/DISPATCH-BOARD.md), either in the merge order with a concrete next step and owner or on hold with a reason dated after the latest rule order. Reconcile the count with all open rows before ending the round. Lane owners update their own status files. The generated board stays read-only.
+
+## 2026-12-14 19:15 local time | A filtered walk hid a broken page
+
+We interpreted “browser on loopback” as a reason to block the app’s network. The filtered 633 walk treated HTTP 200 for the document as proof of a working page even though the user saw “Something went wrong”. The restrictions prevented normal data and asset requests, and the app lacked a connected background-job server. The response proved only that the document arrived.
+
+Use the approved test account and its limits for safety. Follow [Testing a running app](WORKER-CARD.md#testing-a-running-app), verify the services and real signed-in data, then judge the visible content and controls. Treat the filtered 627 and 633 walks as inconclusive.
+
+## 2026-12-14 19:56 local time | A fresh heartbeat hid an unused machine
+
+At 19:55 the second PC had received no new job since 01:04. The report showed a current heartbeat, zero recent unresolved jobs and twelve older records without their names or ages. One review had been reporting “running” for over two days. The card consolidation had removed the second PC from both active cards.
+
+Report the last dispatch, idle time and every overdue result. Check the remote evidence before retrying or closing a job. Assign eligible work to idle resources each round. When consolidating cards, compare the before and after inventories of orders, machines, services and accounts.

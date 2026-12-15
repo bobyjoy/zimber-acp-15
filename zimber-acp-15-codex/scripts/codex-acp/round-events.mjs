@@ -4,6 +4,7 @@ import {closeSync,lstatSync,openSync,readFileSync,readSync,readdirSync,realpathS
 import {homedir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {rolloutPath} from './round-report.mjs';
+import {sampleWeekly,weeklyStop} from './weekly-usage.mjs';
 
 const hash = id => createHash('sha256').update(id).digest('hex').slice(0,24);
 const slot = /^slot-[1-4]$/;
@@ -81,8 +82,9 @@ export function workers(db,root,registered) {
   return members;
 }
 
-// Match only the record envelope up to the lifecycle tag. Keep the final partial
-// record for the next sample. Never deserialize payloads or retain their bytes.
+// Only token counters need more than the event envelope. Read numeric quota
+// metadata from the same stream and retain just the reset of a crossed limit.
+const counter=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"token_count"/;
 const terminal=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"(?:task_complete|turn_aborted)"/;
 export function completions(rows,base,state,now) {
   const initial=!state.positions;
@@ -96,29 +98,44 @@ export function completions(rows,base,state,now) {
       st=lstatSync(path);
     } catch { continue; } // Skip a missing, invalid or unreadable worker path.
     const before=positions[id];
-    let cursor=before ?? (initial ? st.size : 0);
+    let cursor=before ?? (initial || row.coordinator ? st.size : 0);
     if (cursor>st.size) cursor=st.size; // never replay compacted history
     if (cursor<st.size) {
       let fd;
       try {
         fd=openSync(path,'r');
         const bytes=Buffer.allocUnsafe(Math.min(65536,st.size-cursor));
-        let offset=cursor, head=Buffer.alloc(0);
+        let offset=cursor, head=Buffer.alloc(0), metadata='';
         while (offset<st.size) {
           const n=readSync(fd,bytes,0,Math.min(bytes.length,st.size-offset),offset);
           if (!n) break;
           for (let i=0,end;i<n;i=end+1) {
             end=bytes.subarray(0,n).indexOf(10,i);
             const stop=end<0?n:end;
-            if (head.length<144) head=Buffer.concat([head,bytes.subarray(i,Math.min(stop,i+144-head.length))]);
+            const take=Math.min(stop-i,144-head.length);
+            if (take) head=Buffer.concat([head,bytes.subarray(i,i+take)]);
+            const token=counter.exec(head.toString('latin1'));
+            if (token && metadata.length<8192)
+              metadata+=bytes.toString('latin1',i+take,Math.min(stop,i+take+8192-metadata.length));
             if (end<0) break;
             const match=terminal.exec(head.toString('latin1'));
-            if (match) {
+            if (token) {
+              const at=Date.parse(token[1]);
+              if (at>=state.since && at<=now) {
+                const points=new Map();
+                sampleWeekly(head.toString('latin1')+metadata,at,points);
+                for (const [,used,reset] of points.values())
+                  if (used>=weeklyStop && reset>now && reset>(state.weeklyStopUntil??0))
+                    state.weeklyStopUntil=reset;
+              }
+            }
+            if (match && !row.coordinator) {
               const at=Date.parse(match[1]);
               if (at>=Math.max(state.since,row.created_at_ms??0) && at<=now) count++;
             }
             cursor=offset+end+1;
             head=Buffer.alloc(0);
+            metadata='';
           }
           offset+=n;
         }
@@ -134,6 +151,7 @@ export async function observe(root,thread,state) {
   const home=homedir();
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(join(home,'.codex/state_5.sqlite'),{readOnly:true});
+  const coordinator=db.prepare('SELECT rollout_path FROM threads WHERE id=? AND agent_path IS NULL').get(thread);
   state.slots??={}; // restoreTransfer also accepts pre-self-service snapshots.
   const base=join(home,'.codex/sessions');
   let next=0, rows;
@@ -142,11 +160,13 @@ export async function observe(root,thread,state) {
       const now=Date.now();
       if (now>=next) {
         rows=workers(db,thread,groups(root));
+        if (coordinator) rows.set(hash(thread),{...coordinator,coordinator:true});
         next=now+2000;
       }
+      const previous=state.weeklyStopUntil;
       const n=completions(rows,base,state,now);
       state.finishes=(state.finishes??0)+n;
-      return n>0;
+      return n>0 || previous!==state.weeklyStopUntil;
     },
     close() { db.close(); }
   };

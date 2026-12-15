@@ -9,9 +9,9 @@ import {checkpointReport, requireDev} from './capacity-watch.mjs';
 import {countDelivery, repositories} from './delivery-alarm.mjs';
 import {assertActiveHandover} from './watch-receipt.mjs';
 import {laneReport} from './lane-admission.mjs';
-import {capacityAlert} from './capacity-alert.mjs';
-import {orderStatus} from './order-status.mjs';
-import {appIds,appProgress,landingOrder,limits,phaseLines} from './phase-progress.mjs';
+import {capacityAlert,oldPcAlert} from './capacity-alert.mjs';
+import {latestRule,orderStatus} from './order-status.mjs';
+import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './phase-progress.mjs';
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
 import {countActivity,purposeLine} from './round-efficiency.mjs';
@@ -279,11 +279,49 @@ export function compileBoard(seed,read,now,holds,statuses,invalidLanes) {
   }
   return lines.join('\n')+'\n';
 }
-export function currentBoard(dev,now,holds,statuses,invalidLanes=[]) {
+// Inventory comes from the full generated board plus open refs, never the queue.
+// Only an actual landing removes a row. A heartbeat cannot renew an old blocker.
+export function recheckBoard({rows,phases,engineMerged,order,questions,statuses,previous={},now}) {
+  const closed=new Set(phases.landed??[]);
+  if (engineMerged) closed.add('9326');
+  const open=new Set([...Object.keys(rows),...phases.rows.map(r=>r.id)].filter(id=>!closed.has(id)));
+  const rule=latestRule(questions);
+  const queue=order.filter(id=>open.has(id)), blockers={}, missing=[], stale=[], unknown=[];
+  for (const id of open) {
+    if (!queue.includes(id)) missing.push(id);
+    const status=statuses[id];
+    if (!status || !rows[id]) {unknown.push(id);continue;}
+    const text=compact(status.blocker);
+    if (/^(?:[-—–]|none\.?|n\/a)?$/i.test(text)) continue;
+    const key=sha(text), prior=previous[id];
+    const date=status.blockerCheckedAt??status.blockerAt??status.time;
+    const time=typeof date==='string'&&/(?:Z|[+-]\d\d:\d\d)$/.test(date)?Date.parse(date):NaN;
+    const checked=Number.isFinite(time)&&time<=now?time:null;
+    const at=prior?.key===key && status.blockerCheckedAt==null && status.blockerAt==null
+      ?prior.at:checked;
+    blockers[id]={key,at};
+    if (!Number.isFinite(at)||at>now) unknown.push(id);
+    else if (rule&&at<rule.time) stale.push(id);
+  }
+  const list=ids=>ids.join(',')||'none';
+  const line='BOARD CHECK | missing from merge order: '+list(missing)+
+    ' | blockers before '+(rule?rule.label+' local time':'UNKNOWN RULE TIME')+': '+(rule?list(stale):'recheck all')+
+    ' | unverified status/date: '+list(unknown);
+  return {queue,blockers,line};
+}
+
+export function currentBoard(dev,now,holds,statuses={},invalidLanes=[],context={}) {
   const seed=jsonFile(join(dev,'lanes.bootstrap.json'));
   // Lane JSON is runtime state, never a prerequisite for a fresh checkout.
   for (const lane of lanes) seed[lane]??={state:'Unknown · no live status',blocker:'Confirm lane status before dispatch'};
-  return compileBoard(seed,lane=>jsonFile(join(dev,'lanes',lane+'.json')),now,holds,statuses,invalidLanes);
+  const board=compileBoard(seed,lane=>jsonFile(join(dev,'lanes',lane+'.json')),now,holds,statuses,invalidLanes);
+  const phases=appProgress(resolve(dev,'../../..'),statuses);
+  const check=recheckBoard({rows:boardRows(board),phases,engineMerged:engineLanded(),order:landingOrder,
+    questions:context.questions??readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'),statuses,
+    previous:context.previous?.blockers,now:typeof now==='function'?now():now});
+  context.phases={...phases,queue:check.queue};
+  context.check=check;
+  return board.replace(/^# .*$/m,title=>title+'\n\n'+check.line);
 }
 export function boardRows(board) {
   const rows={};
@@ -309,6 +347,11 @@ function watchers() {
   } catch { /* unknown */ }
 }
 export const slotCount=names=>names.filter(s=>/^slot-[1-4]$/.test(s)).length;
+export function resourceLine(freeBytes,slots,alert='') {
+  const status='RAM free '+(freeBytes/2**30).toFixed(2)+' GiB | main PC locks '+(slots??unknown)+
+    '/4, big-test limit 1, peak plus stop line: exclusive signed-in walk 2 GiB, builds and suites 4 GiB';
+  return [status,compact(alert)].filter(Boolean).join(' | ');
+}
 export function wakeStatus(record,pids,now,from,sampledAt=now,invalidLanes=[]) {
   const {pid,supervisorPid,armedUntil,heartbeat,onTime,onTimeAt,due}=record??{};
   const validPid=n=>Number.isSafeInteger(n)&&n>0;
@@ -401,7 +444,7 @@ function lightWaiting({phases,statuses},now) {
   }
   return ready;
 }
-function loadSummary(data,counts,now) {
+function loadSummary(data,counts,now,previous) {
   const {sessions}=data;
   const live=sessions?.filter(s=>s.status==='active');
   const roles=['coord','group','lead','helper','merge','plan'];
@@ -421,8 +464,10 @@ function loadSummary(data,counts,now) {
     return group?.length?['CTX '+status+' '+group.map(s=>
       (unique?short(s.name):s.name)+'='+(s.context??unknown)+'/'+(s.compactions??unknown)).join(' ')]:[];
   });
-  return ['LOAD '+load.join(' ')+' light='+(counts.light??unknown)+' '+(data.secondPC?.replace('heartbeat=','beat=')??('secondPC='+(counts.secondpc??unknown)))+
-    ' idle work='+(counts.idle??unknown), staffing(data,now), workers,
+  const alert=oldPcAlert(data,now,previous);
+  const pc=(data.remote?.summary??data.secondPC)?.replace('heartbeat=','beat=')??('secondPC='+(counts.secondpc??unknown));
+  return ['LOAD '+load.join(' ')+' light='+(counts.light??unknown)+' '+pc+
+    ' idle work='+(counts.idle??unknown)+(alert?' | '+alert:''), staffing(data,now), workers,
     ...contexts.length?contexts:['CTX unknown']];
 }
 
@@ -513,7 +558,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const proof=previous.proof??data.proof;
   const details=['OWNER '+(compact(open??'')||unknown),
     ...compactGates(checkpoint),'ASYNC '+(proof?'PASS '+proof.map(format).join('<')+' local time':'unproven'),
-    ...loadSummary(data,counts,now), resources];
+    ...loadSummary(data,counts,now,previous), resources];
   const hashes=details.map(sha);
   const usage=usageLine(data.weekly,now)+' | '+contextLine(data.contextCalls);
   const pair=data.efficiency;
@@ -534,9 +579,10 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const conflicts=conflictDelta(data.lag?.files,previous.conflictHashes);
   if (data.lag&&(pathDigest!==previous.pathDigest||!previous.conflictHashes)) lines.push(data.lag.line);
   if (conflicts.text) lines.push('CONFLICTS '+conflicts.text);
-  const capacity=capacityAlert(data.capacity,data.secondPC,open,now,previous);
+  const capacity=capacityAlert(data.capacity,data.remote?.summary??data.secondPC,open,now,previous);
   if (capacity.line) lines.push(capacity.line);
   const [title,...progress]=phaseLines(data.phases);
+  if (data.check) lines.push(data.check.line);
   lines.push(title);
   const batch=Math.max(1,Math.ceil(progress.length/Math.max(1,38-lines.length)));
   for (let i=0;i<progress.length;i+=batch) lines.push(progress.slice(i,i+batch).join(' / '));
@@ -581,11 +627,16 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     board.replace(/^# .*$/m,line=>line+(board.includes('\r\n')?'\r\n\r\n':'\n\n')+stage);
   if (!updated.includes(stage)) throw Error('Missing board heading');
   if (now===start+hour) firstHour=summary;
-  const state={at:now,capacity:capacity.state,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
+  const state={at:now,capacity:capacity.state,blockers:data.check?.blockers,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
     nextVerified:previous.nextVerified??(verified?{...prior,loops:0,eligible:true,nextOK:true}:summary.nextOK?summary:undefined),
     firstPass:previous.firstPass??(firstHour?.eligible?firstHour:summary.eligible?summary:undefined)};
   if (data.sessionCache&&Buffer.byteLength(JSON.stringify(state))+data.sessionCache.length+32<65536) state.sessionCache=data.sessionCache;
-  return {report,state,updated:updated+(data.lag?'\n'+data.lag.details:''),baseline:previous.at??null};
+  const outstanding=data.remote?.unresolved??[];
+  const jobs=outstanding.length?'\n## Second PC unresolved jobs\n\n'+outstanding.map(({key,minutes,overdue,queued,supersededBy})=>
+    '- `'+key+'` '+minutes+'m '+(queued?'queued':'sent')+(supersededBy?
+      ' — SUPERSEDED by `'+supersededBy+'` (identical script, exit 0, complete output). Original exit unknown.':
+      overdue?' — OVERDUE, check outcome':'')).join('\n')+'\n':'';
+  return {report,state,updated:updated+jobs+(data.lag?'\n'+data.lag.details:''),baseline:previous.at??null};
 }
 export function options(args) {
   const counts={};
@@ -650,7 +701,6 @@ async function main() {
   const data=await localSessions(previous.roots??[],from,now,probe,!previous.firstHour&&now>start+hour,root,previous.sessionCache);
   data.watchers=watchers();
   data.remote=oldComputer(join(homedir(),'.claude/second-pc-link'),Date.now());
-  data.secondPC=data.remote.summary;
   try { data.wake=jsonFile(join(root,'.deploy-temp/receipt-notices/round-wake.json')); } catch {}
   data.wakeSampledAt=Date.now();
   try { data.loopObservation=jsonFile(join(root,'.deploy-temp/order18-loops.json'),1024); } catch {}
@@ -674,13 +724,16 @@ async function main() {
   } catch {}
   const freeBytes=freemem();
   data.capacity={holds:[],freeBytes,slots};
-  const resources='RAM free '+(freeBytes/2**30).toFixed(2)+' GiB | main PC locks '+(slots??unknown)+'/4, big-test limit 1, safely stop active run below 4 GiB free';
+  const {default:memory}=await import('../framework/heavy-memory.cjs');
+  const resources=resourceLine(freeBytes,slots,memory.pauseAlert(root));
   const fixes=saved(root,from,now);
   if (data.first) data.first.fixes=saved(root,start,start+hour);
   const statuses={};
   data.invalidLanes=[];
-  const questions=readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'),board=currentBoard(dev,Date.now,data.capacity.holds,statuses,data.invalidLanes);
-  data.phases=appProgress(root,statuses);
+  const questions=readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'), context={questions,previous};
+  const board=currentBoard(dev,Date.now,data.capacity.holds,statuses,data.invalidLanes,context);
+  data.phases=context.phases;
+  data.check=context.check;
   data.statuses=statuses;
   data.acp=orderStatus(root,now,questions);
   const [app,sideb,sidea]=repositories(root), rows=boardRows(board);

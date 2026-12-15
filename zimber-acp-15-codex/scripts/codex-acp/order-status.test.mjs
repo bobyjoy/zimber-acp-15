@@ -44,9 +44,22 @@ test('dirty counts include staged, unstaged, untracked and deleted rules, dedupl
   write(card,'unstaged');write(docs+'leads/628.md','new charter');unlinkSync(join(root,handback));
   write(dev+'DISPATCH-BOARD-NOW.md','generated');write(dev+'lanes/633.json','{}');
   const result=orderStatus(root,now);
-  assert.match(result,/dirty 4 /);
-  for (const name of ['AGENTS','WORKER-CARD','leads/628','THURSDAY-HANDBACK']) assert.ok(result.includes(name));
+  assert.match(result,/dirty 3 /);
+  assert.doesNotMatch(result,/THURSDAY-HANDBACK/);
+  for (const name of ['AGENTS','WORKER-CARD','leads/628']) assert.ok(result.includes(name));
   assert.doesNotMatch(result,/DISPATCH|lanes\/633/);
+});
+test('active card budgets count exact on-disk bytes, including UTF-8 and local edits',t=>{
+  const {root,write}=fixture(t),coordinator=docs+'COORDINATOR-START.md';
+  write(coordinator,'Ж'.repeat(4000));
+  write(card,'A'.repeat(5000));
+  write(docs+'LESSONS.md','B'.repeat(10000));
+  assert.doesNotMatch(orderStatus(root,now),/OVER BUDGET/);
+  write(coordinator,'Ж'.repeat(4000)+'x');
+  write(card,'A'.repeat(5000)+'\r\n');
+  assert.match(orderStatus(root,now),/OVER BUDGET COORDINATOR-START 8001\/8000 B, WORKER-CARD 5002\/5000 B$/);
+  write(coordinator,'Short');
+  assert.match(orderStatus(root,now),/OVER BUDGET WORKER-CARD 5002\/5000 B$/);
 });
 test('multiple IDs, newer unmarked owner decisions and ordinary recommendations stay distinct',()=>{
   const text='## Open\n2026-12-13 19:05 local time | Owner decision pending\n## Answered\n'+

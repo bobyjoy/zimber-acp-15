@@ -1,5 +1,36 @@
 # What is new in Zimber ACP 15
 
+## Version 15.1 (15 December 2026)
+
+Codex side: brought up to date with the source project as of 15 December 2026, 10:28 (one day of running it with a real coordinator and workers).
+- **Testing a running app** (new section in `WORKER-CARD.md`):
+  - test the real app with normal networking and the approved test account in test mode, on desktop and phone;
+  - faked, sealed or offline setups are banned;
+  - every HTTP error, failed request and console error fails the walk, except browser-cancelled media reads and answers the app gives by design;
+  - pay for a test only when a free check cannot answer, after reading the provider balances, within the per-check cap.
+- **Production-build walks:** before a merge, require the full original test suites, the production build and a signed-in walk of that build; rebuild after fixes. A walk on a development server needed 13.75 GB because the server compiles pages in memory. Caveat: if production mode serves scheduled jobs that development mode leaves out, keep them off whenever the local app shares real data.
+- **Heavy jobs and memory:**
+  - measured peaks and a live memory guard decide how many jobs run together; builds and walks run alone;
+  - the launcher records what it paused and resumes it (`heavy-memory.cjs`, `heavy-run.cjs`, new `heavy-run.ps1`);
+  - the guard's numbers are machine settings, not rules.
+- **Landing build:** `landing-build.sh` runs compile, a full type check (`next-16-typecheck.cjs`, because Next 16.1.6 skips types in split builds) and generate, alone.
+- **Resource checks every round:** each machine and slot is shown as busy with what, or idle since when. Idle capacity gets eligible work in the same round, and overdue jobs are investigated.
+- **Weekly usage:** at 95% start nothing new; the one worker closest to a merge finishes, the others save and stop, and `round-wake.mjs --finish` ends the wakes.
+- **Recheck every lane after each rule change and landing.** Landings are one green candidate at a time, combining ready phases when practical. A landing window is announced at its start and end.
+- **Package-only fix:** the 30-minute safety wake in `round-wake.mjs` used to say "if pickup says QUIET … skip the report and dispatch". For a night that overrode the card's rule to give idle machines work every round. In this package it now says to check every machine and dispatch even on a quiet wake (test updated).
+- Scripts updated: `lane-activity`, `round-report`, `round-events`, `round-wake`, `capacity-alert`, `order-status`, `phase-progress`, `weekly-usage`, `gate-slot.sh`, with their tests. Two tests in `scripts/codex-acp` (numbers 56 and 65 of 154) fail in the source project's committed code too; they are kept as they are.
+
+Claude side:
+- `OPERATING-RULES.md`:
+  - section 4 (tests) now covers measured-memory concurrency, real-app testing, production-build walks and paid tests;
+  - new section 8, "Rules that hold": rules are goals and must-nots; a lesson counts only when the scripts and wake texts agree with it; idle machines get work every round; ready lanes can land together.
+- The GSD-ACP files, the exchange and the wake hook are unchanged since 15.0.
+
+Tools:
+- New `tools/codex-health/`: the 30-minute monitor a Claude session runs while Codex coordinates. It covers context, token efficiency, idle machines, landings, memory and rule commits, and prints a checklist of every area to report. See its README for setup and the lessons from running it.
+
+## Version 15.0 (14 December 2026)
+
 Zimber ACP 15 is the version after the one running on the source project (Claude side `1.11.1-acp.13`; Codex side as of 14 December 2026). The changes below come from a measurement of where the agents spent their tokens and from a comparison with popular agent frameworks (`docs/research-codex-frameworks.md`). They exist **only in this package**. The source project adopts them later.
 
 ## What the measurement found

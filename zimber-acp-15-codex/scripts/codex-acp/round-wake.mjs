@@ -100,7 +100,7 @@ function slotSummary(slots) {
 export function wakeMessage(key,{slots,full,safetyOnly}) {
   return 'ACP round wake '+key+'. First run node scripts/check-collaboration-inbox.js codex. '+
     'Only for this exact delivered key run node scripts/codex-acp/round-wake.mjs --ack '+key+'. Ignore stale deliveries. '+
-    (safetyOnly?'30-minute safety check. If pickup says QUIET and the inbox is empty, skip the report and dispatch. Re-arm and end immediately. ':'')+
+    (safetyOnly?'30-minute safety check. Even when pickup says QUIET, check every machine and give idle capacity eligible work (Zimber ACP 15.1). ':'')+
     (slots.length?'Verify explicit handoffs '+slotSummary(slots)+'. Preserve existing ownership and all gates. ':'')+
     (full?'For new work read node --no-warnings scripts/codex-acp/round-report.mjs --snapshot | node --no-warnings scripts/codex-acp/round-publish.mjs once. ':
       'Slot only. No full report. Verify the direct release and dispatch only an authorized waiting lead if eligible. ')+
@@ -253,7 +253,7 @@ function onlyWait(row,status) {
   return (only[1]||only[2]).toLowerCase();
 }
 
-export function selectQueue({rows,landed=[],missing=[]},statuses) {
+export function selectQueue({rows,landed=[],missing=[],queue=landingOrder},statuses) {
   if (missing.length) throw Error('Incomplete queue');
   const skipped=[];
   const candidates=[];
@@ -263,13 +263,13 @@ export function selectQueue({rows,landed=[],missing=[]},statuses) {
     const status=statuses[id];
     const reason=onlyWait(row,status);
     if (reason) { skipped.push(id+' '+reason); continue; }
-    const index=landingOrder.indexOf(id);
+    const index=queue.indexOf(id);
     const started=row.plans?.started?.length>0;
     const ready=status?.mergeReady || started || row.plans?.done>0 || row.plans?.left===0;
     if (index<0 && !ready) continue; // never open a phase from a slot notice
     const bug=/\b(?:planner|agent|chat)\b/i.test(status?.state+' '+status?.next) &&
       /\b(?:bug|regression|defect|fix)\b/i.test(status?.state+' '+status?.next);
-    candidates.push({id,index:index<0 ? landingOrder.length : index,started,bug,
+    candidates.push({id,index:index<0 ? queue.length : index,started,bug,
       left:row.plans?.left??Infinity,since:Date.parse(status?.waitingSince??status?.time)||Infinity});
   }
   candidates.sort((a,b)=>a.index-b.index || Number(b.started)-Number(a.started) ||
@@ -404,8 +404,9 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   const [mode, key] = args;
   const replace = mode === '--arm' && key === '--replace-17680' && args.length === 2;
   const ack = mode === '--ack' && keyPattern.test(key) && args.length === 2;
-  if (!replace && !ack && !(mode === '--arm' && args.length === 1))
-    throw Error('Usage: round-wake.mjs --arm [--replace-17680] | --ack EXACT_DELIVERED_KEY');
+  const finish = mode === '--finish' && args.length === 1;
+  if (!replace && !ack && !finish && !(mode === '--arm' && args.length === 1))
+    throw Error('Usage: round-wake.mjs --arm [--replace-17680] | --ack EXACT_DELIVERED_KEY | --finish');
   const dir = join(root,'.deploy-temp','receipt-notices');
   const lanes = join(root,'.planning/workstreams/dev/lanes');
   const lock = join(dir,'capacity-watch.lock'), file = join(dir,'round-wake.json');
@@ -421,6 +422,8 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   const summary = s => 'WAKE armed until '+localHm(s.armedUntil)+' local time, PID '+s.pid+', due '+localHm(s.due)+
     ', on time '+s.onTime+', pending '+(s.pending ?? 'clear');
   const renewPath = id => join(dir,'renew-'+id+'.json');
+  if (finish && (!existsSync(lock) || !(active?.activity?.weeklyStopUntil>Date.now()) ||
+      active.pending || active.awaiting?.length)) throw Error('Weekly stop unavailable or pickup pending');
   if (existsSync(lock) && active) {
     if (active.owner !== owner || active.id !== lockId(lock) || active.armedUntil <= Date.now() ||
         active.heartbeat > Date.now() || Date.now()-active.heartbeat > minute) throw Error('Ambiguous watcher');
@@ -452,7 +455,7 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
       if (!target?.queuedAt || timestamp(join(dir,key+'.claim')) !== target.firedAt) throw Error('No matching queued key');
       writeFileSync(join(dir,key+'.ack'),stamp(Date.now()),{flag:'wx'});
     } else {
-      publish(renewPath(active.id),{owner,at:requestAt});
+      publish(renewPath(active.id),{owner,at:requestAt,...(finish?{finish:true}:{})});
     }
     // Return only after the running watcher itself has persisted the pickup or renewal.
     const expiry = Date.now()+15000;
@@ -460,6 +463,10 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
       await sleep(200);
       const current = get();
       if (active.id !== current?.id || current.owner !== owner) throw Error('Watcher changed');
+      if (finish) {
+        if (current.armedUntil<=Date.now() && !existsSync(lock)) return 'Weekly limit reached. Watcher stopped.';
+        continue;
+      }
       if (ack ? !outstanding(current,key) : current.renewedAt >= requestAt) {
         const quiet=ack && active.pending===key && active.batch?.safetyOnly && !current.urgent &&
           !current.pending && !current.slotQueue?.length && !current.slotBacklog?.length;
@@ -505,6 +512,11 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
         let request;
         try { request=JSON.parse(read(renewal)); } catch { /* An unreadable renewal can never extend a lease. */ }
         if (request?.owner===owner && Number.isSafeInteger(request.at) && request.at<=Date.now() && request.at > state.renewedAt) {
+          if (request.finish && state.activity.weeklyStopUntil>now && !state.pending && !state.awaiting.length) {
+            state.armedUntil=now;
+            publish(file,state);
+            return 'Weekly limit reached. Watcher stopped.';
+          }
           state.renewedAt = request.at;
           state.armedUntil = request.at + limit;
         }

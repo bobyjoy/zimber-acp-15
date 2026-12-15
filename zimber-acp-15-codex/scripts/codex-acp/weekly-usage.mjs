@@ -2,6 +2,7 @@ import {closeSync,lstatSync,openSync,readSync} from 'node:fs';
 import {deflateRawSync,inflateRawSync} from 'node:zlib';
 
 const minute=60000, hour=60*minute;
+export const weeklyStop=95;
 
 // Rate-limit refreshes repeat the last model usage. A new cumulative total
 // identifies a call within one rollout, even when two inputs have equal size.
@@ -42,8 +43,9 @@ export function usageLine(points=[],now) {
   if (!latest) return label+'unavailable | 60m unavailable';
   const [at,used,reset]=latest;
   if (reset<=now) return label+'unavailable | 60m reset';
-  const gate=used>=92?' | NO NEW PLANS | SAVE all work, update all cards, notify owner':
-    used>=85?' | NO NEW PLANS':'';
+  const gate=used>=weeklyStop
+    ? ' | NO NEW WORK | Keep only the worker closest to merge. Others stop safely, commit finished paths and update cards. Review and land that work, write one short status note and stop.'
+    : '';
   const age=Math.ceil((now-at)/minute);
   if (age>5) return label+used+'% used (stale '+age+'m) | 60m unavailable'+gate;
   const target=now-hour;

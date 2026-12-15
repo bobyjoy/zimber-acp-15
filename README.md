@@ -8,7 +8,7 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**New in version 15:** see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+**Current version: 15.1** (15 December 2026). What is new in 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
 ## Folder map
 
@@ -24,6 +24,7 @@ real software project, plus a small exchange that lets the two AIs review each o
 | `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
 | `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
 | `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
+| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1) |
 | `docs/` | The research comparing popular Codex frameworks with this one |
 | `WHATS-NEW-IN-15.md` | What changed in version 15 and why |
 
@@ -35,7 +36,7 @@ Claude side
 - Work is kept in plain files: a PLAN, a SUMMARY after it, and a short digest (STATE) that the next session reads instead of history.
 - A plan lint (`lint-plan.mjs`) checks every plan mechanically before the AI plan checker spends tokens on it.
 - A token ledger records the tokens and the cost of every delivered plan (`usage.mjs`).
-- A heavy-job lock (`gate-slot.sh`) lets only one big test or build run at a time on the machine.
+- A heavy-job lock (`gate-slot.sh`) with a memory guard decides from measured peaks how many test jobs run together; builds and app walks run alone.
 - Risky changes ship behind release levers (switches). The "off" state must be proven identical to before.
 - A `StopFailure` hook sleeps until the usage limit resets and then wakes the session with "please continue".
 

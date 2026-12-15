@@ -370,6 +370,56 @@ test('independent leads, registered group root and its short-lived children, no 
   db.close();
 });
 
+test('weekly stop observes the precise threshold once, without counting coordinator turns',t=>{
+  const {root}=fixture(t), activity={};
+  const base=join(root,'sessions'), dir=join(base,'2026/12/13');
+  mkdirSync(dir,{recursive:true});
+  const file=join(dir,'rollout-weekly.jsonl'), reset=Math.floor(start/1000)+604800;
+  const rows=new Map([['own',{rollout_path:file,coordinator:true}]]);
+  writeFileSync(file,'');
+  const sample=()=>completions(rows,base,activity,start);
+  const add=used_percent=>appendFileSync(file,JSON.stringify({
+    timestamp:new Date(start).toISOString(),ordinal:1,type:'event_msg',
+    payload:{type:'token_count',info:{padding:'x'.repeat(250)},rate_limits:{
+      limit_id:'codex',secondary:{used_percent,window_minutes:10080,resets_at:reset}}}
+  })+'\n');
+  assert.equal(sample(),0);
+  add(94.99);
+  assert.equal(sample(),0);
+  assert.equal(activity.weeklyStopUntil,undefined);
+  add(95);
+  assert.equal(sample(),0);
+  assert.equal(activity.weeklyStopUntil,reset*1000);
+  add(100);
+  appendFileSync(file,JSON.stringify({timestamp:new Date(start).toISOString(),type:'event_msg',
+    payload:{type:'task_complete'}})+'\n');
+  assert.equal(sample(),0);
+  assert.equal(activity.weeklyStopUntil,reset*1000);
+});
+
+test('finish requires the weekly stop and retires the watcher without renewal',async t=>{
+  const {run,options,file,state,sent}=fixture(t);
+  let release, result;
+  options.observe=(_root,_thread,activity)=>({
+    sample(){if(Date.now()>start) activity.weeklyStopUntil=start+60*minute;return false;},
+    close(){}
+  });
+  const stopped=await run(async age=>{
+    if(age===1) await assert.rejects(watchRounds(['--finish'],options),/Weekly stop unavailable/);
+    if(age===2) {
+      result=watchRounds(['--finish'],{...options,sleep:()=>new Promise(resolve=>{release=resolve;})});
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    if(age>2) assert.fail('finish was not consumed');
+  });
+  release();
+  assert.match(stopped,/Watcher stopped/);
+  assert.match(await result,/Watcher stopped/);
+  assert.ok(state().armedUntil<=Date.now());
+  assert.equal(existsSync(file('capacity-watch.lock')),false);
+  assert.deepEqual(sent,[]);
+});
+
 test('default self-service gate never requests a turn for a slot release or handoff',async t=>{
   const {run,options,sent,state,lane}=fixture(t);
   options.observe=(_r,_t,s)=>({sample(){s.releases=(s.releases??0)+1;return true;},close(){}});
@@ -431,7 +481,8 @@ test('named open phases win in owner order, landed tips and explicit owner/relea
   const rows=['625','631','628','632','617','633','629','627'].map(id=>({id,head:'abcdef1234',
     plans:{left:1,started:['01'],deferred:id==='629'?['03 release']:[]}}));
   const statuses=Object.fromEntries(rows.map(({id})=>[id,{sha:'abcdef1',state:'',blocker:''}]));
-  const inventory={rows,landed:['628']};
+  // This scenario predates 629's landing. Do not depend on today's live order.
+  const inventory={rows,landed:['628'],queue:['629','627','633','617','632']};
   assert.equal(selectQueue(inventory,statuses).lane,'629');
   statuses['629'].blocker='Release only';
   assert.equal(selectQueue(inventory,statuses).lane,'627');
@@ -450,7 +501,7 @@ test('other started plans remain eligible despite open cap, by bug priority, pla
   const rows=['624','625','626','631'].map((id,i)=>({id,head:'abcdef1234',
     plans:{left:i===1?4:2,started:['01'],done:1}}));
   const statuses=Object.fromEntries(rows.map(({id},i)=>[id,{sha:'abcdef1',time:new Date(start-i*minute).toISOString()}]));
-  const select=()=>selectQueue({open:9,rows},statuses).lane;
+  const select=()=>selectQueue({open:9,rows,queue:[]},statuses).lane;
   assert.equal(select(),'631');
   statuses['625'].next='Fix planner bug';
   assert.equal(select(),'625');
@@ -587,7 +638,8 @@ test('idle safety check carries a short exit and stays quiet through bad data an
     if(age===61) throw Error('done');
   }),/done/);
   assert.deepEqual(notices.map(([when,quiet])=>[when/minute,quiet]),[[30,true],[60,true]]);
-  assert.match(notices[0][2],/QUIET.*skip the report/);
+  assert.match(notices[0][2],/Even when pickup says QUIET, check every machine/);
+  assert.doesNotMatch(notices[0][2],/skip the report and dispatch/);
   assert.equal(state().armedUntil,start+180*minute);
 });
 

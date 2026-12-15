@@ -1,4 +1,5 @@
-// Read only lane metadata and signed hub receipt markers. Never emit commands or job output.
+// Read local metadata and signed receipts. Compare diagnostic scripts only
+// as bounded byte buffers. Never emit commands or job output.
 import {lstatSync,readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 
@@ -10,7 +11,7 @@ function metadata(path,limit=4096) {
   return {text:readFileSync(path,'utf8').trim(),at:stat.mtimeMs};
 }
 const laneId=value=>/(?:^|[-_])(?:sync|lane|lead|phase)?(\d{3,4})(?=[-_.]|$)/i.exec(value)?.[1];
-const preparation=/(?:^|[-_])(?:sync|proj(?:ection)?|transfer|prep(?:are)?|probe|handoff|admission|manifest|upload|download|inventory|stage|preflight|pack)\d*(?=$|[-_])/i;
+const preparation=/(?:^|[-_])(?:sync|proj(?:ection)?|transfer|prep(?:are)?|probe|handoff|admission|manifest|upload|download|inventory|stage|preflight|pack|status|monitor|evidence|outbox|diag|cancel)\d*(?=$|[-_])/i;
 
 // Full-suite names carry a commit prefix instead of a lane. Only a complete
 // signed projection or sync for the same full SHA establishes that mapping.
@@ -56,19 +57,91 @@ function compilerChild(dir,sent,key,now,online) {
   return child;
 }
 
+// A generic host START precedes admission even on sync and projection jobs.
+// Match the same suite evidence for live work and completed tests.
+function suiteStart(path,stem,at,exitAt) {
+  const {text,at:written}=metadata(path+'.out.txt',1024*1024);
+  if (written<at||written>exitAt) return;
+  const suite=/^(?:ACP-)?START[ \t]+((?:acp-(?:g2-)?)?\d{3,4}-[\w-]+)[ \t]+(?:HEAD|SHA|TREE)=[a-f0-9]+\b/mi.exec(text)?.[1];
+  const launch=/^START (acp-g2-full-([\w-]+)-([a-f0-9]{10})-r\d+) sha=([a-f0-9]{40}) PID=[1-9]\d*\b/m.exec(text);
+  if (launch?.[1]===stem&&launch[4].startsWith(launch[3])) return {full:launch,text,written};
+  if (suite&&!preparation.test(suite)&&(!laneId(stem)||laneId(suite)===laneId(stem))) return {suite,text,written};
+}
+
+// watch-receipt's 45-minute reconciliation deadline applies even if a stale
+// "running" marker keeps refreshing. The status wrapper times out after 315s.
+const statusJob=/^lane-status-\d+(?:-\d+)?$/;
+const monitorJob=/^acp-g2-tsc-(?:live|evidence)-\d{6}$/;
+const msk=at=>new Date(at+3*hour).toISOString().slice(0,19)+'+03:00';
+
+// Only an unanswered read-only diagnostic can be superseded. Preserve every
+// original receipt and never use a later answer to infer an earlier exit.
+function completeDiagnostic(path,status,at,end) {
+  const {text,at:written}=metadata(path+'.out.txt',1024*1024);
+  if (written<at||written>end||lstatSync(path+'.err.txt',{throwIfNoEntry:false})?.size) return false;
+  const lines=text.split(/\r?\n/);
+  if (!status) return lines.length>2&&lines[0]==='REPO_EXISTS True'&&lines.at(-1)==='PROBE_DONE'&&
+    lines.slice(1,-1).every(line=>/^REF [a-f0-9]{40} refs\/(?:heads|remotes|secondpc-in)\/\S+$/.test(line));
+  const git=lines.indexOf('== git log -5');
+  return lines.filter(line=>line.startsWith('== ')).join('|')==='== executor|== run.jsonl|== git log -5|== RAM'&&
+    lines[0]==='== executor'&&/^ALIVE=(True|False) \(wrapper (True|False), claude (True|False)\)\s+exit-file:/.test(lines[1])&&
+    git>lines.indexOf('== run.jsonl')+1&&git<lines.length-4&&
+    lines.slice(git+1,-3).every(line=>/^[a-f0-9]{7,40} \d{4}-\d\d-\d\d /.test(line))&&
+    /^dirty files: \d+$/.test(lines.at(-3))&&lines.at(-2)==='== RAM'&&/^RAM free [\d.,]+ of [\d.,]+ GB$/.test(lines.at(-1))&&
+    !/^(?:ERR |fatal:|error:|stderr tail:)/im.test(text);
+}
+
+function diagnosticReplacement(dir,file,path,at,status,candidates) {
+  if (['.out.txt','.err.txt'].some(ext=>lstatSync(path+ext,{throwIfNoEntry:false})?.size)) return;
+  const bytes=readFileSync(join(dir,'jobs-sent',file));
+  for (const other of candidates) {
+    if (other.at<=at) continue;
+    try {
+      // Reuse a verified answer for earlier copies in this snapshot only.
+      other.bytes??=readFileSync(join(dir,'jobs-sent',other.key+'.ps1'));
+      if (!bytes.equals(other.bytes)) continue;
+      other.complete??=completeDiagnostic(join(dir,'results',other.key),status,other.at,other.end);
+      if (other.complete) return other.key;
+    } catch { /* An incomplete answer cannot replace an outstanding call. */ }
+  }
+}
+
 export function oldComputer(dir,now) {
-  const jobs=new Set(), older=new Set(), running=[], uncertain=new Set(), children=[];
+  const unresolved=[], running=[], uncertain=new Set(), children=[];
+  const diagnostics=new Map();
+  let lastDispatch=0,lastEnd=0,pendingWork=0;
+  let online=false,heartbeat='?';
   try {
     const beat=lstatSync(join(dir,'heartbeat-secondpc.txt'));
-    const age=now-beat.mtimeMs, online=beat.isFile()&&recent(now,beat.mtimeMs,10*minute);
+    const age=now-beat.mtimeMs;
+    online=beat.isFile()&&recent(now,beat.mtimeMs,10*minute);
+    if (beat.isFile()&&age>=0) heartbeat=online?Math.floor(age/minute)+'m':'stale';
+  } catch { /* Missing heartbeat cannot erase outstanding receipts. */ }
+  try {
     const sent=new Set(readdirSync(join(dir,'jobs-sent')));
     const queued=readdirSync(join(dir,'jobs'));
-    for (const file of new Set([...queued,...sent])) {
+    // Newest first to skip old output reads once a terminal test is found.
+    for (const file of [...new Set([...queued,...sent])].sort().reverse()) {
       if (!/^\d{8}-\d{6}-[\w-]+\.ps1$/.test(file)) continue;
-      const key=file.slice(0,-4), path=join(dir,'results',key);
+      const key=file.slice(0,-4), path=join(dir,'results',key), stem=key.slice(16);
+      const dispatched=sent.has(file), status=statusJob.test(stem), monitor=monitorJob.test(stem);
+      const job=lstatSync(join(dir,dispatched?'jobs-sent':'jobs',file)), at=job.mtimeMs;
+      if (!job.isFile()||job.nlink!==1||at>now) throw Error('Invalid dispatch');
+      if (dispatched) lastDispatch=Math.max(lastDispatch,at);
+      const diagnostic=dispatched&&job.size>0&&job.size<=65536&&/^lane-(?:status|probe)-(?!501\b)\d{3,4}(?:-\d\d)?$/.test(stem);
+      // Status requests and preparation are dispatches, not test utilisation.
+      const work=dispatched&&!status&&!monitor&&!preparation.test(stem);
       let exit;
       try {exit=metadata(path+'.exit',32);} catch (e) {if(e.code!=='ENOENT') throw e;}
-      if (/^-?\d+$/.test(exit?.text)) {
+      if (/^-?\d+$/.test(exit?.text)&&at<=exit.at&&exit.at<=now) {
+        if (diagnostic&&exit.text==='0') {
+          if (!diagnostics.has(stem)) diagnostics.set(stem,[]);
+          diagnostics.get(stem).push({key,at,end:exit.at});
+        }
+        if (work&&exit.at>lastEnd) {
+          try { if (suiteStart(path,stem,at,exit.at)) lastEnd=exit.at; }
+          catch { /* No matching test evidence. */ }
+        }
         if (exit.text!=='0'&&/^\d{8}-\d{6}-acp-g2-full-tsc-[a-f0-9]{10}-r\d+$/.test(key)&&
             sent.has(file)&&recent(now,exit.at,12*hour)) {
           const child=compilerChild(dir,sent,key,now,online);
@@ -77,36 +150,48 @@ export function oldComputer(dir,now) {
         }
         continue;
       }
-      const at=lstatSync(join(dir,sent.has(file)?'jobs-sent':'jobs',file)).mtimeMs;
-      if (!recent(now,at,12*hour)) {older.add(key); continue;}
-      jobs.add(key);
-      const stem=key.slice(16), lane=laneId(stem);
-      if (/^acp-g2-tsc-(?:live|evidence)-\d{6}$/.test(stem)) continue;
-      let started=false, suite, full;
+      const age=now-at,overdue=age>=(status?315000:45*minute);
+      const record={key,minutes:Math.floor(age/minute),overdue,queued:!dispatched};
+      unresolved.push(record);
+      if (diagnostic&&overdue&&!exit&&diagnostics.has(stem)) {
+        try {
+          const replacement=diagnosticReplacement(dir,file,path,at,status,diagnostics.get(stem));
+          if (replacement) record.supersededBy=replacement;
+        } catch { /* Missing or changing evidence leaves the request overdue. */ }
+      }
+      if (work) pendingWork=Math.max(pendingWork,at);
+      if (monitor||overdue) continue;
+      const lane=laneId(stem);
+      let started;
       // The hub verifies the HMAC on both the output and exit. It writes the output
       // first. Neither a sent script nor a refreshing "running" marker proves START.
-      if (online&&sent.has(file)&&exit?.text==='running'&&recent(now,exit.at,3*minute)) {
+      if (online&&work&&exit?.text==='running'&&recent(now,exit.at,3*minute)) {
         try {
-          const output=metadata(path+'.out.txt',1024*1024);
-          // A generic host START precedes admission even on sync and projection jobs.
-          suite=/^(?:ACP-)?START[ \t]+((?:acp-(?:g2-)?)?\d{3,4}-[\w-]+)[ \t]+(?:HEAD|SHA|TREE)=[a-f0-9]+\b/mi.exec(output.text)?.[1];
-          const launch=/^START (acp-g2-full-([\w-]+)-([a-f0-9]{10})-r\d+) sha=([a-f0-9]{40}) PID=[1-9]\d*\b/m.exec(output.text);
-          if (launch?.[1]===stem&&launch[4].startsWith(launch[3])) full=launch;
-          started=(suite||full)&&!preparation.test(stem)&&!preparation.test(suite)&&
-            recent(now,output.at,3*minute)&&output.at<=exit.at&&
-            !/^(?:ACP-)?(?:END|STOP|HOLD)\b|\bSTOPPED\b(?!\s*=false)|\b\w*EXIT(?:_CODE)?=-?\d+\b/im.test(output.text);
+          const output=suiteStart(path,stem,at,exit.at);
+          if (output&&recent(now,output.written,3*minute)&&
+            !/^(?:ACP-)?(?:END|STOP|HOLD)\b|\bSTOPPED\b(?!\s*=false)|\b\w*EXIT(?:_CODE)?=-?\d+\b/im.test(output.text)) started=output;
         } catch { /* missing, changing or oversized result */ }
       }
-      if (started&&full) {
+      const {suite,full}=started??{};
+      if (full) {
         const id=syncedLane(dir,sent,full[4]);
         running.push({key,lane:id,suite:(id??'?')+'/'+full[2]});
-      } else if (started&&(!lane||laneId(suite)===lane)) running.push({key,lane:lane??laneId(suite),suite});
+      } else if (suite) running.push({key,lane:lane??laneId(suite),suite});
       else uncertain.add(lane??'?');
     }
-    const summary='secondPC unresolved≤12h='+jobs.size+' older='+older.size+' heartbeat='+
-      (age<0?'?':online?Math.floor(age/minute)+'m':'stale');
-    return {summary,online,running,uncertain,children};
-  } catch {return {summary:'secondPC unresolved=? heartbeat=?',online:false,running:[],uncertain};}
+    const older=unresolved.filter(job=>job.minutes>=720).length;
+    const superseded=unresolved.filter(job=>job.supersededBy).length;
+    const overdue=unresolved.filter(job=>job.overdue&&!job.supersededBy).length;
+    // Measure test inactivity from a terminal receipt, never from dispatch
+    // time or the heartbeat. A newer ambiguous launch makes the gap unknown.
+    const idleSince=online&&!running.length&&!children.length&&lastEnd>pendingWork?lastEnd:undefined;
+    const idle=running.length?'0m':idleSince?Math.floor((now-idleSince)/minute)+'m':'?';
+    running.sort((a,b)=>a.key.localeCompare(b.key));
+    const summary='secondPC unresolved≤12h='+(unresolved.length-older)+' older='+older+' heartbeat='+heartbeat+
+      ' last='+(lastDispatch?msk(lastDispatch):'?')+' test-idle='+idle+' overdue='+overdue+
+      (overdue?' (check board)':'')+(superseded?' superseded='+superseded:'');
+    return {summary,online,running,uncertain,children,unresolved,idleSince};
+  } catch {return {summary:'secondPC unresolved=? heartbeat='+heartbeat+' last=? test-idle=? overdue=?',online:false,running:[],uncertain};}
 }
 
 function alive(pid) {

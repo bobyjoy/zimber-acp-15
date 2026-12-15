@@ -26,10 +26,10 @@ test('only Codex weekly limits from token_count, latest timestamp across files',
 
 test('weekly thresholds, honest gaps, stale observations and reset',()=>{
   const line=(n,ts=now,first=[now-hour,83,reset])=>usageLine([first,[ts,n,reset]],now);
-  assert.doesNotMatch(line(84.9),/NO NEW/);
-  assert.match(line(85),/85% used .*2.00 pp\/h .*NO NEW PLANS$/);
-  assert.match(line(92),/NO NEW PLANS .*SAVE all work, update all cards, notify owner/);
-  assert.match(line(92,now-600000),/stale .*unavailable .*SAVE/);
+  for (const n of [84.9,85,92,94.99]) assert.doesNotMatch(line(n),/NO NEW|SAVE/);
+  assert.match(line(85),/85% used .*2.00 pp\/h/);
+  for (const n of [95,95.01,100]) assert.match(line(n),/NO NEW WORK .*only the worker closest to merge.*commit finished paths and update cards.*short status note and stop/);
+  assert.match(line(95,now-600000),/stale .*unavailable .*NO NEW WORK/);
   assert.match(line(1),/reset/);
   assert.match(line(92,now,[now-hour,82,now-1]),/reset/);
   assert.match(usageLine([[now,70,reset]],now),/sparse/);

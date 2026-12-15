@@ -2,10 +2,20 @@
 import {execFileSync} from 'node:child_process';
 import {openSync,readSync,closeSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
 import {basename,join,resolve} from 'node:path';
-import {appLanes} from './delivery-alarm.mjs';
+import {appLanes,engine} from './delivery-alarm.mjs';
 
 export const limits={app:5,sidea:2,sideb:2};
-export const landingOrder=['629','627','633','617','632'];
+export function parseLandingOrder(text) {
+  const section=/^<!-- acp-merge-order -->\s*$([\s\S]*?)^<!-- \/acp-merge-order -->\s*$/m.exec(text)?.[1]??'';
+  return [...section.matchAll(/^\|[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*\|/gm)]
+    .sort((a,b)=>Number(a[1])-Number(b[1])).map(m=>m[2]);
+}
+function readOrder() {
+  try {
+    return parseLandingOrder(readFileSync(new URL('../../.planning/workstreams/dev/DISPATCH-BOARD.md',import.meta.url),'utf8'));
+  } catch { return []; } // Report every missing phase if the queue is unavailable.
+}
+export const landingOrder=readOrder();
 export const appIds=[...new Set(appLanes.map(b=>b.split('-')[0]))];
 const clean=s=>s.replace(/[\s\p{Cc}\p{Cf}]+/gu,' ').trim();
 const git=(cwd,...args)=>execFileSync('git',['--no-optional-locks',...args],{cwd,encoding:'utf8',
@@ -144,9 +154,17 @@ export function appProgress(root,statuses={},branches=appLanes) {
 }
 
 function list(ids) {return ids.length>10?ids.length+' plans':ids.join(',')||'-';}
+// 9326 lands against the engine dev branch, independently of the app count.
+// A missing ref or unavailable repository is never proof of a landing.
+export function engineLanded([cwd,branches]=engine) {
+  const ref='refs/heads/example/engine-branch-a';
+  if (!branches.includes('example/engine-branch-a')) return false;
+  try {return git(cwd,'for-each-ref','--merged=refs/heads/dev','--format=%(refname)',ref)===ref;}
+  catch {return false;}
+}
 export function phaseLines(inventory) {
   const {open,rows=[],missing=['refs']}=inventory??{};
-  const queue=landingOrder.filter(id=>rows.some(r=>r.id===id));
+  const queue=inventory?.queue??landingOrder.filter(id=>rows.some(r=>r.id===id));
   const reason=open===undefined?'unknown':open>=limits.app?'limit':inventory.built?'delivery first':'check gates';
   const title='APP WIP '+(open??'?')+'/'+limits.app+(missing.length?' unknown '+missing.join(','):'')+
     (reason==='check gates'?' | new phases by coordinator only, check gates':' | new phases paused ('+reason+')')+
