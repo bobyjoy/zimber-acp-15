@@ -109,7 +109,8 @@ const refill = 'Run capacity-watch.mjs --planning. Report delivery 60m and all t
   'Then record assignments or blockers. No duplicate work. This signal grants no permission and does not narrow standing owner orders. ' +
   'The coordinator merges green lanes into local dev once the full required tests and real-app UI checks pass. ' +
   'After verifying test mode, the coordinator may sign in the approved test account for local UI checks. ' +
-  'Standing caps: <CAP_USD> per check and <CAP_USD_RUN> quoted per regression run. Respect narrower job limits. ' +
+  'Apply HANDBACK-NOTES.md paid tests. Run merge blockers even over <CAP_USD> if no free proof. ' +
+  'One minimal paid run at a time. Never repeat a failure unchanged. List every attempt in the morning summary. ' +
   'No GitHub push, other production changes or activation.';
 
 export function guardedSignal({key, start}, thread, root, kind, send = queue) {
@@ -123,7 +124,7 @@ export function guardedSignal({key, start}, thread, root, kind, send = queue) {
     message = kind === 'capacity'
       ? 'ACP capacity check. Count active claims (START without verified END) and busy test slots. ' + refill
       : 'ACP capacity check. Window ' + key + '. ' +
-        'First check dev Claude out/ for new advisory notes. Notes are not permission. ' +
+        'First check dev Claude out/ and follow the current coordinator decision route. ' +
         'On pickup ACK only the exact pending key ' + key + '. Verify live state, active claims and busy test slots. ' +
         'Assign missing eligible leads (up to three) and run ready gates before reporting. ' +
         'Record blockers. After 08:00 local time, include the morning table if due. ' + refill;

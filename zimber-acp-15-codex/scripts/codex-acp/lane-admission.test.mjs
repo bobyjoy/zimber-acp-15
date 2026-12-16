@@ -59,14 +59,25 @@ test('record-only dev commits preserve tested tips, mixed changes and reverted c
     'scripts/check-collaboration-inbox.js'],'tools');
   assert.equal(appVersion(cwd,tools),appVersion(cwd,base));
   assert.equal(admission(cwd,'lane',base).ok,true);
-  const mixed=commit(['scripts/framework/heavy-run.cjs','.planning/b','src/a.ts'],'mixed');
+  const checker='scripts/standalone-check.mts';
+  const unit='scripts/__tests__/standalone-check.test.mts';
+  const contract=commit([checker,unit],'standalone checker');
+  assert.equal(appVersion(cwd,contract),appVersion(cwd,base));
+  assert.equal(admission(cwd,'lane',base).ok,true);
+  assert.equal(inspectLane(cwd,'lane').behind,0);
+  const mixed=commit([checker,'scripts/framework/heavy-run.cjs','.planning/b','src/a.ts'],'mixed');
   assert.notEqual(appVersion(cwd,mixed),appVersion(cwd,base));
   commit(['src/a.ts'],'base');
   assert.equal(admission(cwd,'lane',base).behind,2);
   commit(['src/AGENTS.md'],'nested');
   commit(['.planning-old/a'],'prefix');
-  commit(['scripts/test.mjs'],'script');
-  assert.equal(inspectLane(cwd,'lane').behind,5);
+  const script=commit(['scripts/test.mjs'],'script');
+  const adjacent=commit(['scripts/standalone-check-extra.mts'],'similar name');
+  assert.notEqual(appVersion(cwd,adjacent),appVersion(cwd,script));
+  const other=commit(['scripts/__tests__/unrelated.test.mts'],'unrelated test');
+  const parser=commit(['src/lib/clients/service-contract.ts'],'production parser');
+  assert.notEqual(appVersion(cwd,parser),appVersion(cwd,other));
+  assert.equal(inspectLane(cwd,'lane').behind,8);
   assert.equal(admission(cwd,'lane',base).ok,false);
 });
 test('flag over 150, distinguish overlap from conflict, fail closed when unknown',()=>{

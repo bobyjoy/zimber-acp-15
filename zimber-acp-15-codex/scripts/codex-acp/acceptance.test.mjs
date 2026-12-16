@@ -4,10 +4,165 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync,utimesSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {assess,assertCanWalk,agentStats,acceptanceReport,evidence} from './acceptance.mjs'
+import {createHash} from 'node:crypto'
+import {dayStart,lastGreen,stepAside} from './step-aside.mjs'
+import {assess,assertCanWalk,agentStats,acceptanceReport,currentPolicy,evidence} from './acceptance.mjs'
 import {localClaims} from './lane-activity.mjs'
 const first=Date.parse('2026-12-15T11:39:57Z'), m=60000
 const walk=n=>({kind:'walk',start:first+(n-1)*m,end:first+n*m})
+test('only a fully verified remote sweep advances the same per-config token clock as local runs',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-remote-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const id='624', sha='a'.repeat(40), tree='b'.repeat(40), key=id+'-sets-'+sha.slice(0,10)+'-r3'
+  const dir=join(root,'.deploy-temp',key.replace('-sets-','-sweep-')), job='20261215-143957-codex-'+key
+  mkdirSync(dir,{recursive:true})
+  const iso=n=>new Date(first+n*m).toISOString(), now=first+7*m
+  const script='1'.repeat(64), pack='2'.repeat(64), manifest='3'.repeat(64)
+  const keys={images:'4'.repeat(64),evals:'5'.repeat(64)}, expected={images:['one.ts'],evals:['two.ts']}
+  const inventory={}, rows=[]
+  let log='VERIFIED lane='+id+' sha='+sha+' inputs=12 manifest='+manifest+'\r\n'
+  for(const [i,name] of Object.keys(keys).entries()) {
+    const cfg='vitest.'+name+'.config.ts', files=expected[name], passed=1-i
+    inventory[name]={cfg,files}
+    const start=first+(2*i+1)*m,end=start+m,reportHash=String(6+i).repeat(64)
+    const command='node node_modules/vitest/vitest.mjs run --config '+cfg+' --no-cache --allowOnly=false --maxWorkers=1 --testTimeout=240000 --reporter=json --outputFile=D:/work/'+key+'/'+name+'.report.json TEST_MODE=true NODE_ENV=test'
+    rows.push({name,key:keys[name],command,start,end,exit:0,pid:901+i,stopped:true,children:0,ramStop:false,
+      entryMiB:4600,minMiB:4470,peakMiB:240,reportHash,passed,failed:0,skipped:i,files:1})
+    log+=['STARTED_AT '+name+' '+iso(2*i+1),'START '+key+' '+name+' HEAD='+sha+' RAMMiB=4700 DiskGiB=9',
+      'COMMAND '+command,'VITEST_EXIT=0 PID='+(901+i)+' STOPPED=True','FREE_MIN_MiB=4470 PEAKMiB=240 CHILDREN=0 RAM_STOP=False',
+      'SKIPPED '+i+' TODO=0','TOTAL '+passed+'/1 failures=0 SHA256='+reportHash+' HEAD='+sha,
+      'FILE '+name+' '+files[0]+' assertions=1 passed='+passed,'ENDED_AT '+name+' '+iso(2*i+2),
+      'RESULT '+name+' exit=0 count=1 passed='+passed+' files=1 missingOrFailed=0',''].join('\r\n')
+  }
+  log+='ACP-END '+key+' HEAD='+sha+' exit=0\r\n'
+  writeFileSync(join(root,job+'.out.txt'),log)
+  writeFileSync(join(root,job+'.exit'),'0')
+  const proof={
+    manifest:{key,sha,tree,manifest,keys,count:12,scriptHash:script,pkg:pack,guardMiB:4096,
+      floors:{images:4600,evals:4600},pending:{'two.ts':1}},
+    inventory:{sha,tree,inventory,remote:2,remoteFiles:2},expected,
+    dispatch:{job,sha,tree,time:iso(0),script,pkg:pack},'observer-end':{job,at:iso(6),exit:0},
+    receipt:{job,sha,tree,script,pack,manifest,at:iso(5),submitted:iso(0),log:join(root,job+'.out.txt'),
+      logHash:createHash('sha256').update(log).digest('hex'),completed:true,success:true,exit:0,groups:2,
+      files:2,passed:1,failed:0,skipped:1,minFreeMiB:4470,missing:[],issues:[],rows}
+  }
+  const scan=(mutate=()=>{},head=sha,until=now)=>{
+    const copy=structuredClone(proof)
+    mutate(copy)
+    for(const [name,value] of Object.entries(copy)) writeFileSync(join(dir,name+'.json'),JSON.stringify(value))
+    return evidence(root,id,0,until,[],[{path:root,id,head}],root)
+  }
+  const passes=scan(), green=lastGreen(passes,now)
+  assert.equal(green,rows[0].end)
+  assert.deepEqual(passes.map(r=>r.check),['images-'+sha])
+  assert.equal(lastGreen([...passes,{kind:'suite',check:'images-'+sha,outcome:'passed',end:first+m}],now),first+m)
+  assert.equal(lastGreen(passes,now+24*60*m),dayStart(now+24*60*m))
+  const previous={n:6,waiting:true,since:first+5*m,causeAt:first+6*m,ahead:['625'],green:first,spent:70_000_000}
+  const replay=(extra,tokens)=>stepAside({first,previous,now,rows:passes.concat(extra),green,tokens})
+  assert.equal(replay([],0).waiting,true)
+  const vote={kind:'approve',causeAt:previous.causeAt,reviewer:'independent',end:now-1}
+  assert.equal(replay(vote,0).via,'independent yes')
+  assert.equal(replay(vote,70_000_000).n,7)
+  assert.equal(scan(undefined,'a'.repeat(39)+'b').length,0)
+  assert.equal(scan(undefined,sha,first+6*m-1).length,0)
+  for(const bad of [
+    p=>p['observer-end']=null,p=>p['observer-end'].exit=1,p=>p['observer-end'].job+='x',
+    p=>p.dispatch.tree=sha,p=>p.manifest.pkg=script,p=>p.manifest.keys.evals=keys.images,
+    p=>p.expected.images=['other.ts'],p=>p.receipt.rows.pop(),p=>p.receipt.rows[1]=p.receipt.rows[0],
+    p=>p.receipt.success=false,p=>p.receipt.completed=false,p=>p.receipt.missing.push('other'),
+    p=>p.receipt.files++,p=>p.receipt.passed++,p=>p.receipt.logHash=pack,
+    p=>p.receipt.rows[1].children=1,p=>p.receipt.rows[1].stopped=false,p=>p.receipt.rows[1].ramStop=true,
+    p=>p.receipt.rows[1].exit=1,p=>p.receipt.rows[1].failed=1,p=>p.receipt.rows[0].end++,
+    p=>p.receipt.rows[0].reportHash=script,p=>p.receipt.rows[0].command+=' --testNamePattern=fewer'
+  ]) assert.equal(scan(bad).length,0,String(bad))
+  writeFileSync(join(root,job+'.exit'),'1')
+  assert.equal(scan().length,0)
+})
+test('withdrawals and refusals are slot waits, including lane evidence after a return',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-admission-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const dir=join(root,'.deploy-temp'), jobs=join(dir,'heavy-completions')
+  mkdirSync(jobs,{recursive:true})
+  const lane='626', now=first+30*m, iso=n=>new Date(first+n*m).toISOString()
+  const aside={n:5,since:first,waiting:false,returned:first+3*m,ahead:[]}
+  const prior={landing:{626:{first,aside}}}
+  const put=(name,data)=>writeFileSync(join(dir,name),JSON.stringify(data))
+  put('round-state.json',prior)
+  const receipt=(n,start,end,extra)=>{
+    const id=String(n).repeat(36), label=lane+'-walk-1111111111-'+id.slice(0,8)
+    const row={id,lane,label,startedAt:iso(start),endedAt:iso(end),...extra}
+    put('heavy-completions/'+id+'.json',row)
+    put('heavy-completions/'+id+'.running.json',{id,lane,label,supervisorStartedAt:iso(start)})
+    const folder='L626-'+id
+    mkdirSync(join(dir,folder))
+    put(folder+'/run.json',{id,lane,label,mode:'walk'})
+    put(folder+'/owner.json',{id,startedAt:iso(start)})
+    put(folder+'/result.json',row)
+  }
+  // Both legacy codes remain failures. Only subsequent explicit nonstarts are exempt.
+  receipt(1,0,1,{outcome:'failed',code:143})
+  receipt(2,1,2,{outcome:'failed',code:75})
+  receipt(3,3,15,{queuedAt:iso(3),withdrawnAt:iso(15),outcome:'withdrawn',code:143,reason:'SIGTERM'})
+  for(const [n,resource] of [[4,'disk'],[5,'ram']]) {
+    const end=n*5
+    receipt(n,end-5,end,{queuedAt:iso(end-5),refusedAt:iso(end),outcome:'refused',code:75,
+      resource,shortfall:1,reason:'cannot admit'})
+  }
+  const before=currentPolicy(root,lane,now)
+  assert.equal(before.aside.n,5)
+  assert.equal(before.aside.waiting,false)
+  assertCanWalk(root,lane,now)
+  const landing={626:{first}}
+  const report=acceptanceReport(root,{phases:{rows:[]}},landing,prior,now)
+  assert.match(report,/2 walks active 2 .*slot\/round\/worker\/decision\/unknown 22\//)
+  const scan=markers=>assess(first,now,evidence(root,lane,0,now,markers,[{id:lane,path:root}]))
+  for(const rows of [before.rows,[]]) assert.equal(scan(rows).walks,2)
+  for(const [n,code] of [[6,75],[7,143],[8,125]]) {
+    receipt(n,25,30,{queuedAt:iso(25),admittedAt:iso(29),outcome:code===125?'guard-stop':'failed',code})
+  }
+  const after=currentPolicy(root,lane,now)
+  assert.equal(after.aside.n,6)
+  assert.equal(after.aside.waiting,true)
+  for(const rows of [after.rows,[]]) {
+    const a=scan(rows)
+    assert.equal(a.walks,5)
+    assert.equal(a.sums.walk,3*m)
+  }
+  const changed={626:{first}}
+  acceptanceReport(root,{phases:{rows:[]}},changed,prior,now)
+  assert.equal(changed[626].timing.today.slot,26*m)
+})
+test('only slot ownership starts a live walk, and standalone refused controls only add queue time',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-pending-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const dir=join(root,'.deploy-temp/heavy-completions')
+  mkdirSync(dir,{recursive:true})
+  const id='77777777-8888-4999-8aaa-bbbbbbbbbbbb',gateId='88888888-9999-4aaa-8bbb-cccccccccccc'
+  const lane='626',label='626-walk-2222222222-77777777',stamp=n=>new Date(first+n*m)
+  const save=(name,data)=>writeFileSync(join(dir,name+'.json'),JSON.stringify(data))
+  const ticket={id:gateId,parent:id,lane,label,queuedAt:stamp(1)}
+  save(id+'.running',{id,lane,label,pendingAdmission:true,gateId,supervisorStartedAt:stamp(0)})
+  save(gateId+'.gate.running',ticket)
+  const control='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+  save(control+'.gate',{id:control,lane:'631',label:'631-control-user-a-3333333333-s1',
+    queuedAt:stamp(0),refusedAt:stamp(10),endedAt:stamp(11),resource:'disk',reason:'disk short',
+    shortfall:10,code:75,outcome:'refused'})
+  const timing=()=>{
+    const landing={626:{first},631:{first}}
+    const claims={tickets:[{lane,start:first+m,end:first+8*m}]}
+    acceptanceReport(root,{claims,phases:{rows:[]}},landing,{},first+15*m)
+    assert.equal(landing[631].timing.today.slot,10*m)
+    assert.equal(landing[631].timing.today.active,0)
+    return landing[626].timing.today
+  }
+  const waiting=timing()
+  assert.equal(waiting.slot,7*m)
+  assert.equal(waiting.active,0)
+  save(gateId+'.gate.running',{...ticket,admittedAt:stamp(13)})
+  const admitted=timing()
+  assert.equal(admitted.slot,12*m)
+  assert.equal(admitted.active,2*m)
+})
 test('ACCEPT counts a verified open ticket only through its last observation, once across overlapping receipts',t=>{
   const root=mkdtempSync(join(tmpdir(),'acp-queue-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))

@@ -28,7 +28,10 @@ function tips(cwd,branch) {
 // counts for catch-up. Resolve overlaps even when a framework update is exempt.
 const dirs=['.planning','Claude in','Claude out','Codex in','Codex out',
   'scripts/framework','scripts/codex-acp'];
-const files=['AGENTS.md','scripts/check-collaboration-inbox.js','scripts/codex-collaboration-monitor.js'];
+const files=['AGENTS.md','scripts/check-collaboration-inbox.js','scripts/codex-collaboration-monitor.js',
+  // A standalone verification script and its unit test (the source project's names were project-specific; list your own).
+  // Full sweeps still key both files via the entire Git tree.
+  'scripts/standalone-check.mts','scripts/__tests__/standalone-check.test.mts'];
 const records=[...dirs.map(dir=>':(top,exclude,glob)'+dir+'/**'),
   ...files.map(file=>':(top,exclude,literal)'+file)];
 

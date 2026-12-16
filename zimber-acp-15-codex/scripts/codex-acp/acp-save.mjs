@@ -63,7 +63,8 @@ export function verificationPlan(cwd, files) {
       tests.add(suite + 'order-status.test.mjs')
       continue
     }
-    if (file === 'scripts/framework/gate-slot.sh') {
+    if (file === 'scripts/framework/gate-slot.sh' || file === 'scripts/framework/gate-slot.test.sh') {
+      tests.add('scripts/framework/heavy-ticket.test.cjs')
       tests.add('scripts/framework/heavy-priority.test.cjs')
       tests.add('scripts/framework/heavy-run.test.cjs')
       continue

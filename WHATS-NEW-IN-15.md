@@ -1,5 +1,70 @@
 # What is new in Zimber ACP 15
 
+## Version 15.3 (16 December 2026)
+
+Codex side: brought up to date with the source project as of 16 December 2026 (its commit 75fdcd67ee), merged three-way so
+the 15.1 and 15.2 package edits stay. That day missed consumers and unchecked text edits broke shared tests in several lanes,
+and each lane repeated the same diagnosis; lanes also lost turns because cards lagged decisions, stale board rows had no owner
+after a shared fix, and heavy-job priority held up light reviews. The changes below answer those problems.
+- **Eight test rules** (new card `zimber-acp-15-codex/TEST-RULES.md`; both role cards link to it): prove a new or changed test
+  red, then green, on real code; update every consumer of a changed contract (mocks, fixtures, guard lists) in the same
+  commit; before a dev commit run every test group that reads a changed path, docs and knowledge files included; derive guard
+  lists and counts from their sources; measure under normal parallel load before setting timeouts; trace the real app code
+  path and dry-run walks early; keep dev green (the author fixes a new dev failure at once, otherwise it is the coordinator's
+  next task; "matches dev" is only a temporary diagnosis); and every plan names the tests, guards and fixtures it expects to
+  change, and the executor compares that list with the diff and the first failures.
+- **Five merge checks, regrouped:** (1) verify owner, refs, dependencies, conflicts, overlaps and protected scope; (2) test the
+  plan behaviors that have no test yet, have an independent reviewer look only at uncovered work, fix, then freeze the inputs
+  before costly checks; (3) test mode and test keys, with dev matches repaired by their author or taken by the coordinator;
+  (4) for product or mixed changes the full sweep with the slowest group last, a quick build, a signed-in walk and the full
+  type check, while standalone test-only tooling with unchanged app inputs lands after review, its own tests and the guards
+  for affected paths; (5) reuse exact-key passes, fill the gaps, land only green on local dev.
+- **Coordination:** the coordinator owns stale board rows. After a shared fix lands it checks every affected lane in the same
+  round and resumes it, or names an owner, next step, reason and deadline. A lane owner updates the lane card at every review
+  or stop (full SHA, scope, next action, evidence). Light work gets the next free worker regardless of heavy-job priority.
+  Owner questions lead each report and are logged by ID; closed lanes fully merged into local dev are retired without asking
+  per tree.
+- **Heavy jobs get a ticket** (`zimber-acp-15-claude/scripts/framework/heavy-ticket.cjs`, used by `gate-slot.sh`): before a job
+  queues, the gate copies itself and its helpers into a pinned folder, so editing the scripts never changes a waiting job; it
+  records the attempt before queueing and writes an independent receipt even when the caller disappears. A job that never
+  started ends as refused (a resource was short) or withdrawn (stopped while waiting).
+- **Disk admission** (`heavy-memory.cjs`): next to the RAM check, a heavy job is admitted only when 50 GiB stays free after its
+  estimated growth (logged disk peaks or a per-type baseline, plus 25%) and the remainder running jobs may still write.
+  A refusal is final, never a wait. `ACP_DISK_GROWTH_MIB` overrides the estimate with a measured value. `sweep-run.mjs` checks
+  the disk before each group, and its dry run checks them all.
+- **Lost jobs** (`zimber-acp-15-codex/scripts/codex-acp/heavy-jobs.mjs`): every round report lists launches with no live owner
+  and no result as LOST, guards or children still running without their owner as LIVE ORPHAN, and unclear cases as VERIFY.
+  It checks process start times, so a reused process id cannot hide a loss, and it never replays a job.
+- **The acceptance count excludes jobs that never started** (`acceptance.mjs`): withdrawn and refused jobs count as queue wait
+  only, a job's work starts at admission, and passes from the second PC count only from complete, fully matched results.
+- **Isolated lane sweep** (`sweep-worktree.mjs`): runs a protected lane's test groups in a separate clean, detached worktree at
+  the exact tested commit, without app credentials, and writes the reports to the lane.
+- **Smaller script changes:** a lane that landed and then prepares a separate test-only follow-up still counts as landed
+  (`phase-progress.mjs`, `lane-admission.mjs`); `landing-time.mjs` keeps past metrics out of the dispatch state; `acp-save.mjs`
+  runs the ticket tests when the gate changes; `watch-receipt.mjs` gives workers the new paid-test rules (free proof first, one
+  minimal paid run at a time, never repeat a failure unchanged, every attempt in the morning summary).
+- **Left out:** the source project also added `billing-step8.mjs`, which recognises one exactly identified, already parked
+  failure (by its counts, assertion, report hash, gate receipt and log) so it does not open a new stop. It is hard-wired to one
+  of that project's tests, so it is not included; rule 7 in `TEST-RULES.md` describes the pattern. Owner-specific handover
+  cards are not included either.
+- **Package-only changes:**
+  - The new cross-folder imports resolve through `layout.mjs` (`acceptance.mjs`, `heavy-jobs.mjs`, `sweep-run.mjs`,
+    `sweep-worktree.mjs` and two tests). `sweep-worktree.mjs` reads `ACP_BASH` and `ACP_LANE_PARENT` like `sweep-run.mjs`.
+  - `heavy-ticket.test.cjs` swaps the package's live slot folder name for its test folder, as `gate-slot.test.sh` does.
+  - Test fixtures use synthetic ids, commits and neutral names. Mentions of a private handback card now say `HANDBACK-NOTES.md`.
+  - `lane-admission.mjs` keeps one standalone verification script and its test out of the app inputs; the package lists them
+    under example names (`scripts/standalone-check.mts`), so replace them with your own.
+  - `round-report.mjs` keeps the source project's one-night mode, a fixed window on 16 December 2026, marked so you can set
+    your own or remove it.
+- **Card sizes:** `COORDINATOR-START.md` is 9.5 KB against its own 8 KB cap and `WORKER-CARD.md` 6.0 KB against 5 KB. The
+  source cards fit their caps; the package keeps fuller sentences.
+- **Tests.** In `scripts/codex-acp`, 251 of 256 tests pass; the 5 failures (all in `round-efficiency.test.mjs`) fail the same
+  way in the source project's committed code. In `scripts/framework`, 59 of 62 pass and 1 is skipped; the 2 failures need the
+  `typescript` package, as before. `gate-slot.test.sh`: 23 of 23 pass. The exchange inbox test still needs a project
+  planning file, as in 15.2.
+- **Version strings.** `zimber-acp-15-codex/VERSION` now says 15.3. The Claude side's `.claude/get-shit-done/VERSION` stays
+  `1.11.1-acp.13`; the GSD-ACP files under `.claude/` did not change in this version.
+
 ## Version 15.2 (15 December 2026)
 
 Codex side: brought up to date with the source project as of 15 December 2026, 21:38 local time. That day had one landing at

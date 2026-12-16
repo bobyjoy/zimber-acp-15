@@ -229,6 +229,22 @@ test('split landing uses the same full checker and Node heap as independent type
   assert.ok(first > 0 && first < middle && middle < body.indexOf('--experimental-build-mode generate'))
 })
 
+test('build key includes the root npm-ci receipt and still rejects other unknown inputs', t => {
+  const { job, write } = laneCheckout(t)
+  const key = () => buildKey(job, job.sha, {})
+  const without = key()
+  const file = '.deploy-temp-npm-ci.log'
+  write(file, 'install one')
+  const first = key()
+  assert.match(first, /^[a-f0-9]{64}$/)
+  assert.notEqual(first, without)
+  assert.equal(key(), first)
+  write(file, 'install two')
+  assert.notEqual(key(), first)
+  write('other/' + file, 'another receipt')
+  assert.throws(key, /Invalid detached run/)
+})
+
 test('reuse needs a passed result and the exact local app, environment, manifests and generated types', async t => {
   const { job, git, write, destination } = laneCheckout(t)
   const env = { ...process.env, ACP_WALK_EVIDENCE: 'first', NEXT_PUBLIC_FLAG: 'one' }

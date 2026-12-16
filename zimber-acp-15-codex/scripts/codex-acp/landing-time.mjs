@@ -31,15 +31,21 @@ export function devArrival(root,tip) {
 }
 
 export function landingSummary({phases,statuses,claims,remote},previous={},now,arrival) {
-  const state={...previous};
+  const state={...previous},history={};
   const items=[],ready=[],missing=[];
-  for (const {id,head} of phases?.rows??[]) {
+  for (const {id,head,followup} of phases?.rows??[]) {
     const row=statuses?.[id];
     const recorded=sha(head)&&row?.sha===head&&stamp(row.time,now);
     const review=recorded&&stamp(row.reviewPassedAt,recorded);
     const suites=recorded&&stamp(row.suitesPassedAt,recorded);
     const first=state[id]?.first;
     const tracked=state[id]={first,started:state[id]?.started};
+    // Keep historical metrics out of the dispatch state for the unmerged tip.
+    if (followup&&followup.arrival.at<=now) {
+      const {arrival,firstReadyAt}=followup;
+      history[id]={closed:true,arrival,first:first>0&&first<=arrival.at?first:stamp(firstReadyAt,arrival.at)};
+      continue;
+    }
     if (review&&suites) {
       tracked.first=Math.min(first??Infinity,Math.max(review,suites));
       const decision=['combined','solo'].includes(row.landingDecision)?row.landingDecision:'DECIDE NOW';
@@ -52,12 +58,12 @@ export function landingSummary({phases,statuses,claims,remote},previous={},now,a
   }
   const elapsed=[];
   for (const [id,entry] of Object.entries(state)) {
-    const landed=phases?.landed?.includes(id);
-    if (landed&&!entry.closed) {
+    const landed=history[id]||phases?.landed?.includes(id);
+    if (landed&&!history[id]&&!entry.closed) {
       const result=arrival?.(phases.landedHeads?.[id]);
       state[id]={...entry,closed:true,arrival:result?.at<=now?result:undefined};
     }
-    const {first,arrival:merged}=state[id];
+    const {first,arrival:merged}=history[id]??state[id];
     const end=landed?merged?.at:now;
     const gap=end-first;
     const duration=gap>=0?Math.floor(gap/60000)+'m '+(gap<3*hour?(landed?'met':'elapsed'):'MISS')+
@@ -75,5 +81,5 @@ export function landingSummary({phases,statuses,claims,remote},previous={},now,a
     ' | first ready→dev <3h '+elapsed.join(', ')+
     ' | equipment main PC='+mainPc+' secondPC='+secondPC+
     (mainPc==='idle'||secondPC==='idle'?' dispatch or report why idle':'');
-  return {state,line};
+  return {state,line,history};
 }

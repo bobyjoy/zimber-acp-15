@@ -79,6 +79,8 @@ test('deduplicates suites when several paths use the same test', t => {
     'scripts/framework/heavy-detached.test.cjs')
   assert.deepEqual(verificationPlan(cwd, ['scripts/framework/gate-slot.sh']).at(-1).slice(-2),
     ['scripts/framework/heavy-priority.test.cjs','scripts/framework/heavy-run.test.cjs'])
+  assert.ok(verificationPlan(cwd, ['scripts/framework/gate-slot.test.sh']).at(-1)
+    .includes('scripts/framework/heavy-ticket.test.cjs'))
   assert.throws(() => verificationPlan(cwd, ['scripts/framework/unknown.sh']), /No verification/)
 })
 

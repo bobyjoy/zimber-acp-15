@@ -9,6 +9,8 @@ const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const GiB = 1024 ** 3
+const MiB = 1024 ** 2
+const diskFloor = 50 * GiB
 const WAIT = 76 // Retry from the same FIFO ticket, never retry a started command.
 const NEXT_START_WALK = 'signed-in-walk:next-start'
 // A completed dev walk measured in the source project's pause ledger (HEAVY-PAUSES.json).
@@ -102,6 +104,57 @@ function needFor(peak) {
   if (!Number.isSafeInteger(peak?.bytes) || peak.bytes <= 0) return 0
   return peak.stopped ? Math.ceil(peak.bytes * 1.1) : peak.bytes
 }
+
+// Measured in the source project on 16 Dec, allocated outputs in three lanes. Largest suite report + log
+// 6.65 MiB, tsbuildinfo 12.05, production .next 488.35. Allow scratch
+// copies too. Browser profiles reached 66.25 MiB plus captures and logs.
+// One dev walk alone wrote >5,300 MiB in .next/dev from 06:55–06:59 UTC.
+function baselineMiB(type) {
+  if (type === 'signed-in-walk') return 5500
+  if (type === NEXT_START_WALK || /^test:.*\b(e2e|playwright)\b/.test(type)) return 160
+  if (type === 'build-types' || type === 'typescript' || type === 'build-generate') return 32
+  if (/^test:/.test(type)) return 16
+  return 512 // production compile/build or an unclassified exclusive command
+}
+function diskFree(root) {
+  const {bavail,bsize} = fs.statfsSync(root)
+  return bavail * bsize
+}
+// The queued snapshot owns this calculation. A measured MiB override covers
+// the whole remaining command (including split stages), never the floor or peers.
+function diskPlan(root, type, {data = state(root), peers = running(data), available = diskFree,
+  following = [], measuredMiB = process.env.ACP_DISK_GROWTH_MIB} = {}) {
+  function estimate(stage) {
+    const prior = data.diskPeaks?.[stage]?.bytes
+    return Math.max(baselineMiB(stage) * MiB, Number.isSafeInteger(prior) ? prior : 0)
+  }
+  const margin = bytes => Math.ceil(bytes * 1.25)
+  const growth = measuredMiB === undefined
+    ? margin([type, ...following].reduce((sum, stage) => sum + estimate(stage), 0))
+    : margin(Number(measuredMiB) * MiB)
+  if (!Number.isSafeInteger(growth) || growth <= 0 ||
+      (measuredMiB !== undefined && !/^\d+(?:\.\d+)?$/.test(measuredMiB))) {
+    throw Error('Expected a positive measured ACP_DISK_GROWTH_MIB')
+  }
+  // Host free-space deltas cannot identify what a particular peer has
+  // already written. Reserve its full possible remainder, including older
+  // pinned jobs whose ledger rows predate the disk field.
+  const reserved = peers.reduce((sum, peer) => {
+    const bytes = peer.disk?.growth
+    return sum + (Number.isSafeInteger(bytes) && bytes > 0 ? bytes : margin(estimate(peer.type)))
+  }, 0)
+  const required = diskFloor + growth + reserved
+  const free = available(root)
+  if (!Number.isSafeInteger(free) || free < 0 || !Number.isSafeInteger(required)) {
+    throw Error('Cannot determine disk budget')
+  }
+  const shortfall = Math.max(0, required - free)
+  const reason = shortfall ? 'cannot admit ' + type + ' disk short ' + shortfall +
+    (shortfall === 1 ? ' byte (' : ' bytes (') + Math.ceil(shortfall / MiB) + ' MiB rounded up). Free ' +
+    free + ' bytes, need 50 GiB + ' +
+    growth + ' bytes for job + ' + reserved + ' bytes for peers. Replan before retry.' : undefined
+  return {free, growth, reserved, measuredMiB, shortfall, reason}
+}
 function ownerCandidates() {
   if (process.platform !== 'win32') return 'check open apps'
   // Only process names and aggregate memory. No window titles, commands or PID actions.
@@ -122,7 +175,7 @@ async function acknowledged(root, item, paused) {
   return false
 }
 
-async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate) {
+async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate, disk = {}) {
   const stopGiB = type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   const job = { id: randomUUID(), pid: process.pid, label, type, startedAt: stamp(), stopGiB }
   let code = 1, peak = 0, registered = false
@@ -158,27 +211,69 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       job.freeStart = free()
       if (peers.length && job.freeStart < required) return WAIT
       if (gate) job.slot = gate.slot
+      // Re-read after the FIFO wait and any helper acknowledgements, under
+      // the same admission lock as RAM. Refusal is terminal, never WAIT.
+      job.disk = diskPlan(root, type, {...disk, data, peers})
+      if (peers.length && !job.disk.shortfall) {
+        job.disk.concurrent = true
+        for (const peer of peers) if (peer.disk) peer.disk.concurrent = true
+      }
       save(root, data, jobs)
       registered = true
-      if (job.freeStart < required) {
-        const missing = (required - job.freeStart) / GiB
-        console.error('gate-slot: ' + label + ' needs ' + (Math.ceil(missing*100)/100).toFixed(2) +
-          ' GiB more. Open programs: ' + programs())
+      function refuse(resource, shortfall, reason) {
+        job.refusal = { resource, shortfall, reason, refusedAt: stamp() }
+        gate?.decision?.(job.refusal)
         return 75
       }
+      if (job.disk.shortfall) {
+        console.error('gate-slot: ' + job.disk.reason)
+        return refuse('disk', job.disk.shortfall, job.disk.reason)
+      }
+      if (job.freeStart < required) {
+        const missing = (required - job.freeStart) / GiB
+        const reason = label + ' needs ' + (Math.ceil(missing*100)/100).toFixed(2) + ' GiB more'
+        console.error('gate-slot: ' + reason + '. Open programs: ' + programs())
+        return refuse('ram', required - job.freeStart, reason)
+      }
       if (gate) gate.enter(job)
+      job.admittedAt = stamp()
+      gate?.decision?.({ admittedAt: job.admittedAt })
       if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed dev walk ' +
         job.baseline.label + ' (' + job.baseline.bytes + ' bytes, ' + job.baseline.time + ')')
       console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
         (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') +
-        ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + stopGiB + ' GiB')
+        ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + stopGiB + ' GiB' +
+        ', disk after projected writes ' + ((job.disk.free-job.disk.growth-job.disk.reserved)/GiB).toFixed(2) + ' GiB')
       return 0
     })
     if (status) return (code = status)
-    code = await execute(bytes => { peak = Math.max(peak, bytes || 0) }, stopGiB)
+    // Sample at most once per second on the existing guard, plus at exit.
+    // Unavailable telemetry after admission must not disable the RAM guard.
+    let next = 0
+    const observeDisk = () => {
+      try {
+        const remaining = (disk.available || diskFree)(root)
+        if (Number.isSafeInteger(remaining) && remaining >= 0)
+          job.disk.observed = Math.max(job.disk.observed || 0, job.disk.free - remaining)
+      } catch { /* retain the preceding sample */ }
+    }
+    try {
+      code = await execute(bytes => {
+        peak = Math.max(peak, bytes || 0)
+        if (Date.now() >= next) { next = Date.now() + 1000; observeDisk() }
+      }, stopGiB)
+    } finally { observeDisk() }
     return code
   } finally {
     if (registered) await locked(root, async data => {
+      const current = running(data)
+      // Never teach both peers the same host-wide growth. A peer can have
+      // arrived and finished between this admission and this completion.
+      if (current.find(p => p.id === job.id)?.disk?.concurrent) job.disk.concurrent = true
+      if (job.disk?.observed && !job.disk.concurrent) {
+        data.diskPeaks ??= {}
+        data.diskPeaks[type] = {bytes:job.disk.observed, label, time:stamp()}
+      }
       if (peak) {
         data.peaks[type] = { bytes: peak, stopped: code === 125, label, time: stamp() }
         if (job.baseline) {
@@ -190,7 +285,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         }
       }
       data.last = { ...job, endedAt: stamp(), code }
-      const peers = running(data).filter(p => p.id !== job.id)
+      const peers = current.filter(p => p.id !== job.id)
       save(root, data, peers) // release only our own helpers, including after errors
       const mine = data.pauses.filter(p => p.job === job.id)
       for (const item of mine) {
@@ -233,4 +328,4 @@ async function supervise(root, label, distance, start) {
   }
 }
 
-module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, NEXT_START_WALK }
+module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, NEXT_START_WALK, diskPlan }

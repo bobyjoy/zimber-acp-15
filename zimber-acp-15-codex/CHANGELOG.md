@@ -1,5 +1,18 @@
 # ACP for Codex
 
+## 2026-12-16 — Zimber ACP 15.3
+
+Tests must be right the first time: eight [test rules](TEST-RULES.md#correct-tests) (prove red then green on real code, update
+every consumer of a changed contract in the same commit, run every group that reads a changed path, derive guard counts,
+measure under load, trace the real app path, keep dev green, name planned test changes in the plan). The five merge checks
+were regrouped: verify; plan coverage plus independent review of uncovered work, then fix and freeze; test mode with the
+author fixing dev matches at once; full sweep with the slowest group last, build, signed-in walk and types; land. The
+coordinator owns stale board rows and resumes or assigns every lane a shared fix affects; lane cards change at each review
+or stop; light work takes the next worker regardless of heavy priority. Heavy jobs get a ticket before queueing
+(`heavy-ticket.cjs`: pinned gate copy, attempt record, receipt), a disk admission next to the RAM one, and a lost-job check
+(`heavy-jobs.mjs`) in every round report. Withdrawn and refused jobs count as waiting only. New: `sweep-worktree.mjs` (an
+isolated sweep for a protected lane). The source project's one-off check for its one parked failure is not included.
+
 ## 2026-12-15 — Zimber ACP 15.2
 
 One wake is one call: `check-collaboration-inbox.js codex --round <KEY>` does inbox, acknowledgement, report and re-arm

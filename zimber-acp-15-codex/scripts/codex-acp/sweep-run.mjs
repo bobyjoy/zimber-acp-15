@@ -7,7 +7,7 @@
  * A local id is a Vitest config suffix, or a + separated group of whole configs.
  */
 import {execFileSync, spawnSync} from 'node:child_process'
-import {appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statfsSync,
+import {appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync,
   writeFileSync} from 'node:fs'
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -16,6 +16,8 @@ import {appLanes} from './delivery-alarm.mjs'
 import {admission} from './lane-admission.mjs'
 import {certify,firstFailure,inputKey,reuse,watchBatch} from './sweep-green.mjs'
 import {frameworkFile} from './layout.mjs'
+import {createRequire} from 'node:module'
+const {diskPlan} = createRequire(import.meta.url)(frameworkFile('heavy-memory.cjs'))
 
 const file = fileURLToPath(import.meta.url)
 const root = resolve(dirname(file), '../..')
@@ -71,7 +73,8 @@ export function chain(commands, group, run, record, mode='--run', hit=()=>false)
   for (const command of commands) {
     // A verified original counts for coverage. Never charge old work to this ACCEPT window.
     if (hit(command)) continue
-    const {exit, peak, resumeOwed, queued, start, end, passed, success} = run(command)
+    const {exit, peak, resumeOwed, queued, start, end, passed, success, job} = run(command)
+    if (exit === 75 && job?.disk?.reason) throw Error(job.disk.reason)
     if (!(queued > 0 && start >= queued && end >= start && end <= Date.now()))
       throw Error('Missing execution times for ' + command.name)
     if (mode!=='--dev') record({kind:'sweep', group, queued, start, end})
@@ -80,6 +83,13 @@ export function chain(commands, group, run, record, mode='--run', hit=()=>false)
     if (exit) failed = true
   }
   return failed ? 1 : 0
+}
+
+// Check before replacing any pointer. A hit or an already completed group
+// needs no new reservation. The gate checks live space again after queueing.
+export function checkSweepDisk(type, options) {
+  const {reason} = diskPlan(root, type, options)
+  if (reason) throw Error(reason)
 }
 
 function main([mode, lane, sha, plan, ...extra]) {
@@ -109,8 +119,6 @@ function main([mode, lane, sha, plan, ...extra]) {
         git(cwd,'status','--porcelain','--untracked-files=no')) throw Error('Expected clean assigned SHA')
     if (['.env','.env.local','.env.test','.env.test.local'].some(n => existsSync(join(cwd,n))))
       throw Error('Use a test checkout without app credentials')
-    const space = statfsSync(cwd)
-    if (space.bavail * space.bsize < 50e9) throw Error('Disk below 50 GB')
   }
   const env = testEnv(process.env)
   verify()
@@ -119,7 +127,10 @@ function main([mode, lane, sha, plan, ...extra]) {
   console.log({mode,mainPc:commands.map(c => c.name),secondPc})
   for (const path of [bash,gate,join(cwd,'node_modules/vitest/vitest.mjs'),
     ...commands.map(c => join(cwd,c.config))]) if (!existsSync(path)) throw Error('Missing '+path)
-  if (mode === '--dry') return 0
+  if (mode === '--dry') {
+    for (const {type} of commands) checkSweepDisk(type)
+    return 0
+  }
   if (!commands.length) throw Error('No main PC assignment')
   const group = sha.slice(0,10)+'-'+start.toString(36)
   const dir = '.deploy-temp/'+lane+'-batch-'+group
@@ -134,7 +145,8 @@ function main([mode, lane, sha, plan, ...extra]) {
   const pointer = name=>join(cwd,'.deploy-temp','sweep-dev-'+lane+'-'+name)
   const keyFor = c=>inputKey({cwd,sha,env,definition:[c.id,c.type,invocation(c)('batch','output')],
     tools:[file,join(dirname(file),'sweep-green.mjs'),bash,gate,join(dirname(gate),'heavy-run.cjs'),
-      join(dirname(gate),'heavy-memory.cjs'),join(dirname(process.execPath),'npm.cmd'),
+      ...['heavy-memory.cjs','heavy-ticket.cjs','heavy-priority.cjs','heavy-run.ps1'].map(name=>join(dirname(gate),name)),
+      join(dirname(process.execPath),'npm.cmd'),
       join(dirname(process.execPath),'node_modules/npm/package.json'),process.execPath,
       join(cwd,'node_modules/.bin/vitest.cmd'),join(cwd,'node_modules/vitest/package.json'),
       join(cwd,'node_modules/vitest/dist/cli.js')]})
@@ -161,6 +173,7 @@ function main([mode, lane, sha, plan, ...extra]) {
   function run(c) {
     const {name,type,key} = c
     verify()
+    checkSweepDisk(type)
     const base = dir+'/'+name
     const log = base+'.log'
     const command = invocation(c)(group,base)

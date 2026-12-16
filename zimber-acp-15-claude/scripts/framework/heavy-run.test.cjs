@@ -6,11 +6,14 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { run, launch, queueGate, groupBytes, timedStage } = require('./heavy-run.cjs')
-const { withMemory, supervise, pauseAlert, jobType, needFor } = require('./heavy-memory.cjs')
+const { withMemory: admit, supervise, pauseAlert, jobType, needFor } = require('./heavy-memory.cjs')
 
 const shell = process.platform === 'win32'
   ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '/bin/bash'
 const boundary = 4 * 1024 ** 3
+// Exercise the RAM boundaries independently of the test host's disk.
+const withMemory = (root, label, type, command, free, programs, gate) =>
+  admit(root, label, type, command, free, programs, gate, {available: () => 100 * 1024 ** 3})
 
 test('record each admitted build stage even on failure, preserving exit and error', async () => {
   const rows = [], log = (...args) => rows.push(args)
@@ -120,7 +123,7 @@ test('separate processes cannot spend the same memory or overwrite a surviving p
       "require(modulePath).withMemory(root,name,'test:'+name,async sample=>{",
       "  sample(2000); process.send('running')",
       "  return await new Promise(resolve=>process.once('message',resolve))",
-      "},()=>4*1024**3+2000).then(code=>{process.send(code);process.disconnect()})"
+      "},()=>4*1024**3+2000,undefined,undefined,{available:()=>100*1024**3}).then(code=>{process.send(code);process.disconnect()})"
     ].join('\n'),require.resolve('./heavy-memory.cjs'),root,name],{stdio:['ignore','ignore','inherit','ipc']})
     t.after(() => { if (proc.exitCode === null) proc.kill() })
     const exited = new Promise(resolve => proc.once('exit',resolve))

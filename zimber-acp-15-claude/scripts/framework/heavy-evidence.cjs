@@ -52,7 +52,8 @@ function stageKey(job, head, env, build, command) {
       }
     }
     const tools = [__filename, process.execPath, command[0], ...['heavy-detached.cjs','heavy-run.cjs',
-      'heavy-memory.cjs','gate-slot.sh',...(mode==='types' ? ['next-16-typecheck.cjs'] :
+      'heavy-memory.cjs','gate-slot.sh','heavy-ticket.cjs','heavy-priority.cjs','heavy-run.ps1',
+      ...(mode==='types' ? ['next-16-typecheck.cjs'] :
         ['../e2e-autotest/walk-requests.mjs','../../.env.local'])].map(name=>path.resolve(__dirname,name))]
     const files = [...local.map(name=>path.join(cwd,name)),...tools].map(name=>[name,digest(bytes(name))])
     const names = Object.keys(env).filter(k=>!/^(?:ACP_WALK_EVIDENCE|ACP_COMMAND|CODEX_TOOL_CALL_ID)$/i.test(k)).sort()

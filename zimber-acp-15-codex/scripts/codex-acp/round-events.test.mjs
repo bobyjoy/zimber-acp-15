@@ -88,3 +88,37 @@ test('bounded receipt rollover does not re-announce a cutoff record or equal tim
   assert.equal(pass(watcher),0);
   assert.equal(pass(open(structuredClone(state))),0);
 });
+
+test('old direct ticket loss wakes once despite a newer green and restart, late exit reconciles',t=>{
+  const {save,open}=fixture(t), id=randomUUID(), now=Date.now(), at=now-3600000;
+  const row={id,lane:'626',label:'626-render-local-0123456789-r1',supervisorPid:2147483647,
+    ticket:at+'000000-2147483647',supervisorStartedAt:new Date(at).toISOString()};
+  const state={heavy:{through:String(now-1000).padStart(16,'0'),latest:[],seen:{}}};
+  save(row,id+'.gate.running.json');
+  save(exit('626',0,now-500));
+  const first=open(state);
+  assert.equal(first.sample(),2);
+  assert.equal(first.sample(),0);
+  assert.deepEqual(state.heavy.issues,[id+'-lost']);
+  const copy=structuredClone(state), restart=open(copy);
+  assert.equal(restart.sample(),0);
+  save({...row,outcome:'failed',code:1,endedAt:new Date().toISOString()},id+'.gate.json');
+  assert.equal(restart.sample(),1);
+  assert.deepEqual(copy.heavy.issues,[]);
+  assert.equal(restart.sample(),0);
+});
+
+test('contract supervisors and distinct direct suite exits wake without duplicating a supervised gate',t=>{
+  const {open,save}=fixture(t), id='99999999-aaaa-4bbb-8ccc-dddddddddddd';
+  const label='626-render-local-0123456789-99999999', now=Date.now();
+  const job={...exit('626',0,now,id),label};
+  const gate={...job,id:randomUUID(),supervisorPid:111,supervisorStartedAt:job.endedAt,ticket:now+'000000-111'};
+  save(job);
+  save({...gate,parent:id},gate.id+'.gate.json');
+  const suite={...gate,id:randomUUID(),label:'631-suite-4444444444-mxp1vfle',lane:'631'};
+  save(suite,suite.id+'.gate.json');
+  const state={}, watcher=open(state);
+  assert.equal(watcher.sample(),2);
+  assert.equal(watcher.sample(),0);
+  assert.deepEqual(Object.keys(state.heavy.seen).sort(),[id,suite.id].sort());
+});

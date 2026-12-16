@@ -3,6 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {openSync,readSync,closeSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
 import {basename,join,resolve} from 'node:path';
 import {appLanes,engine} from './delivery-alarm.mjs';
+import {devArrival} from './landing-time.mjs';
 
 export const limits={app:5,sidea:2,sideb:2};
 export function parseLandingOrder(text) {
@@ -115,6 +116,31 @@ export function reportedPlans({id,head,plans},status) {
   return {done,total,left,started,todo,deferred};
 }
 
+// A lane can advance through dev and prepare a separate test run. Require
+// the original merge in dev's reflog and in the new tip's own history.
+function testFollowup(root,{id,head},status) {
+  const prior=status?.landedCandidate;
+  const full=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
+  if (!prior||status.lane!==id||status.sha!==head||status.mergeReady!==false||
+      !full(prior.sha)||prior.sha!==prior.candidateSha||!full(prior.mergeSha)||prior.mergeSha!==status.mergeSha) return;
+  try {
+    const arrival=devArrival(root,prior.sha);
+    if (arrival?.commit!==prior.mergeSha||
+        !git(root,'show','-s','--format=%P',prior.mergeSha,'--').split(' ').slice(1).includes(prior.sha)) return;
+    git(root,'merge-base','--is-ancestor',prior.mergeSha,head);
+    // Check every unmerged commit, including merge resolutions and both sides of renames.
+    const paths=git(root,'log','--format=','--name-only','-z','--no-renames','--diff-merges=first-parent',
+      'refs/heads/dev..'+head,'--').split('\0').filter(Boolean);
+    if (!paths.length||!paths.every(path=>/^scripts\/e2e-autotest\/|(?:^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(path))) return;
+    let firstReadyAt;
+    if (full(prior.firstReadySha)) try {
+      git(root,'merge-base','--is-ancestor',prior.firstReadySha,prior.sha);
+      firstReadyAt=prior.firstReadyAt;
+    } catch { /* Missing readiness cannot erase a verified landing. */ }
+    return {arrival,firstReadyAt};
+  } catch { /* Incomplete proof leaves the lane open. */ }
+}
+
 export function appProgress(root,statuses={},branches=appLanes) {
   const rows=[],missing=[],landed=[],landedHeads={};
   let tracker='';
@@ -132,13 +158,13 @@ export function appProgress(root,statuses={},branches=appLanes) {
       if (merged.has(ref)) {landed.push(id);landedHeads[id]=tips.get(ref)?.head;continue;}
       const tip=tips.get(ref);
       if (!tip) {missing.push(id);continue;}
-      rows.push({id,...tip});
+      rows.push({id,...tip,followup:testFollowup(root,{id,...tip},statuses[id])});
     }
   } catch {return {rows:[],missing:['refs']};}
   let built=false;
   for (const row of rows) {
     try {row.plans=metadata(root,row,tracker);} catch { /* unknown counts never imply complete */ }
-    if (!row.plans||row.plans.done>0) built=true;
+    if (row.followup||!row.plans||row.plans.done>0) built=true;
     row.plans=reportedPlans(row,statuses[row.id]);
     let charter='';
     if (/final tests until/i.test(statuses[row.id]?.next??'')) {
@@ -148,7 +174,7 @@ export function appProgress(root,statuses={},branches=appLanes) {
   }
   const priority=id=>landingOrder.includes(id)?landingOrder.indexOf(id):landingOrder.length;
   rows.sort((a,b)=>priority(a.id)-priority(b.id));
-  return {rows,missing,open:missing.length?undefined:rows.length,
+  return {rows,missing,open:missing.length?undefined:rows.filter(r=>!r.followup).length,
     built,landed,landedHeads,
     freeze:rows.filter(r=>statuses[r.id]?.docFreeze===true).map(r=>r.id)};
 }
@@ -164,14 +190,15 @@ export function engineLanded([cwd,branches]=engine) {
 }
 export function phaseLines(inventory) {
   const {open,rows=[],missing=['refs']}=inventory??{};
-  const queue=inventory?.queue??landingOrder.filter(id=>rows.some(r=>r.id===id));
+  const queue=inventory?.queue??landingOrder.filter(id=>rows.some(r=>r.id===id&&!r.followup));
   const reason=open===undefined?'unknown':open>=limits.app?'limit':inventory.built?'delivery first':'check gates';
   const title='APP WIP '+(open??'?')+'/'+limits.app+(missing.length?' unknown '+missing.join(','):'')+
     (reason==='check gates'?' | new phases by coordinator only, check gates':' | new phases paused ('+reason+')')+
     ' | continue active plans'+
     ' | land '+(queue.join('→')||'—')+', skip blocked | done/total, left, IP, new=not started, merge blocker'+
     (inventory?.freeze?.length?' | DOC FREEZE '+inventory.freeze.join(','):'');
-  return [title,...rows.map(({id,plans:p,blocker})=>id+' '+(!p?'?/? left ? IP ? new ?':
+  return [title,...rows.map(({id,plans:p,blocker,followup,head})=>id+' '+(followup?
+    'test-only '+head.slice(0,10)+' unmerged':!p?'?/? left ? IP ? new ?':
     p.done+'/'+p.total+' left '+p.left+' IP '+list(p.started)+' new '+list(p.todo)+
     (p.deferred.length?' (blocked: '+p.deferred.join(', ')+')':''))+' | '+blocker)];
 }

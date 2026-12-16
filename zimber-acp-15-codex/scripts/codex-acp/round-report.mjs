@@ -18,6 +18,7 @@ import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
 import {activityLines,countActivity,purposeLine} from './round-efficiency.mjs';
+import {jobAlert,legacyGuards,outstanding as jobIssues} from './heavy-jobs.mjs';
 
 export const start = Date.parse('2026-12-13T10:43:53Z'), hour = 3600000;
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -269,7 +270,7 @@ function jsonFile(path,limit=16384) {
   if (!stat.isFile()||stat.nlink!==1||stat.size>limit||realpathSync.native(path)!==path) throw Error('Invalid input');
   return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''));
 }
-export function compileBoard(seed,read,now,holds,statuses,invalidLanes) {
+export function compileBoard(seed,read,now,holds,statuses,invalidLanes,ownerPreviews) {
   const lines=['# Dispatch board NOW | local dev','',
     'Generated from lane status files. Edit only your own lanes/<id>.json. Keep fields ≤'+fieldLimit+
       ' characters and link longer evidence. Inherited rows and previews have no live claim.','',
@@ -299,6 +300,7 @@ export function compileBoard(seed,read,now,holds,statuses,invalidLanes) {
         invalidLanes.push(lane);
         // Display only. Never publish clipped text as a validated status,
         // capacity hold, decision or readiness signal.
+        if (ownerPreviews) ownerPreviews[lane]={question:status.question,next:status.next,blocker:status.blocker};
         status={...status,mergeReady:false};
         for (const key of long) status[key]=Array.from(compact(status[key])).slice(0,220).join('')+'…';
         status.state='WARNING preview only · lanes/'+lane+'.json · '+long.join(',')+' >'+fieldLimit+' · '+status.state;
@@ -319,9 +321,10 @@ export function recheckBoard({rows,phases,engineMerged,order,questions,statuses,
   if (engineMerged) closed.add('9326');
   const open=new Set([...Object.keys(rows),...phases.rows.map(r=>r.id)].filter(id=>!closed.has(id)));
   const rule=latestRule(questions);
-  const queue=order.filter(id=>open.has(id)), blockers={}, missing=[], stale=[], unknown=[];
+  const tests=new Set(phases.rows.filter(r=>r.followup).map(r=>r.id));
+  const queue=order.filter(id=>open.has(id)&&!tests.has(id)), blockers={}, missing=[], stale=[], unknown=[];
   for (const id of open) {
-    if (!queue.includes(id)) missing.push(id);
+    if (!queue.includes(id)&&!tests.has(id)) missing.push(id);
     const status=statuses[id];
     if (!status || !rows[id]) {unknown.push(id);continue;}
     const text=compact(status.blocker);
@@ -347,7 +350,8 @@ export function currentBoard(dev,now,holds,statuses={},invalidLanes=[],context={
   const seed=jsonFile(join(dev,'lanes.bootstrap.json'));
   // Lane JSON is runtime state, never a prerequisite for a fresh checkout.
   for (const lane of lanes) seed[lane]??={state:'Unknown · no live status',blocker:'Confirm lane status before dispatch'};
-  const board=compileBoard(seed,lane=>jsonFile(join(dev,'lanes',lane+'.json')),now,holds,statuses,invalidLanes);
+  context.ownerPreviews={};
+  const board=compileBoard(seed,lane=>jsonFile(join(dev,'lanes',lane+'.json')),now,holds,statuses,invalidLanes,context.ownerPreviews);
   const phases=appProgress(resolve(dev,'../../..'),statuses);
   const check=recheckBoard({rows:boardRows(board),phases,engineMerged:engineLanded(),order:landingOrder,
     questions:context.questions??readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'),statuses,
@@ -586,6 +590,43 @@ function laneDelta(key,row,previous,store) {
   }
   return key+' '+selected.join(' | ');
 }
+// Inspect live requests before delta suppression. Oversized cards can prompt a
+// manual check only. Never trust a clipped decision or expose its hidden tail.
+function ownerAlert({statuses,phases,ownerPreviews},questions,open,night) {
+  const idPattern=/\b\d{3,4}-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*\b/g;
+  const resolved=questions.split(/\r?\n/).filter(line=>/\b(?:ANSWERED|DEFERRED|CLOSED|APPROVED)\b/.test(line));
+  const logged=new Set([open??'',...resolved].flatMap(line=>line.match(idPattern)??[]));
+  // Old cards lacked IDs. Only a logged ID plus a lane-specific, literal topic
+  // can cover their free-text route. A different question remains independent.
+  const routes=[...questions.matchAll(/^<!-- owner-route:([\w-]+) \| (.+?) -->$/gm)]
+    .filter(([,id])=>logged.has(id));
+  const through=/\b(?:through|via|ask|escalate to|raise with|await(?:ing)?|wait(?:ing)? for) (?:the )?owner\b/i;
+  const needs=/\bowner(?:'s|’s)?[ -](?:only|approval|action|decision|authorization|permission|sign-off)\b|\bonly (?:the )?owner can\b|\bdeploy only at owner-approved release\b/i;
+  const settled=/\b(?:no owner|no longer|already (?:approved|asked)|approved by|not (?:required|needed)|do not ask|answered|deferred)\b/i;
+  const pending=[];
+  for (const [lane,card] of Object.entries({...ownerPreviews,...statuses})) {
+    if (phases?.landed?.includes(lane)) continue;
+    const add=text=>pending.push(lane+' '+(ownerPreviews?.[lane]?'verify oversized card before asking':text));
+    const request=compact(card.question??'');
+    if (request&&!/^(?:[-—–]|none\.?|n\/a)$/i.test(request)) {
+      const id=request.match(idPattern)?.[0];
+      if (!(id?logged.has(id):questions.includes(request))&&!/^(?:answered|closed|deferred)\b/i.test(request)) add(request);
+      continue;
+    }
+    for (const field of [card.blocker,card.next]) {
+      const text=compact(field??'');
+      if (!text||routes.some(([,id,topic])=>id.startsWith(lane+'-')&&text.includes(topic))) continue;
+      const signal=text.split(/(?<=[.!?;])\s+/).find(s=>(through.test(s)||needs.test(s))&&!settled.test(s));
+      if (!signal||logged.has(signal.match(idPattern)?.[0])||questions.includes(signal)) continue;
+      add(text);
+      break;
+    }
+  }
+  if (!pending.length) return '';
+  const route=night?'NIGHT · coordinator decides and logs why, else packet to Claude. Hold six owner exceptions per HANDBACK-NOTES.md':
+    'QUESTION FOR OWNER · ask in main chat this round with recommendation, deadline, impact and parallel work';
+  return route+' · '+pending.join(' / ');
+}
 export function render({now,board,questions,notes,checkpoint,resources,data,counts={},fixes,previous={}}) {
   const from=Math.max(start,now-hour);
   const rows=boardRows(board), digests={}, changes=[],fieldHashes={};
@@ -619,7 +660,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     const ready=readyEvidence(data.acceptanceRoot,id,data.statuses?.[id],v.arrival?.at??now);
     if (ready) v.first=ready;
   }
-  const delivery=outcomes(landing.state,data,previous.weeklyBase,now);
+  const delivery=outcomes({...landing.state,...landing.history},data,previous.weeklyBase,now);
   let costs;
   if (data.acceptanceRoot) {
     try { costs=acceptanceReport(data.acceptanceRoot,data,landing.state,previous,now); }
@@ -633,10 +674,22 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const pair=data.efficiency;
   const efficiency=Array.isArray(pair)&&pair.length===2&&[pair[0],pair[1]].every(n=>Number.isSafeInteger(n)&&n>=0)
     ?pair.join(' '):'0 0';
-  const lines=[wake.line,usage,efficiency,...activityLines(data.activity),
+  // Read once per report, including QUIET and watcher downtime. A previous
+  // delivery, unchanged lane card or green result cannot hide a missing job.
+  const issues=data.acceptanceRoot?jobIssues(data.acceptanceRoot):[];
+  if (data.acceptanceRoot) issues.push(...legacyGuards(data.acceptanceRoot,data.claims,issues));
+  const alerts=jobAlert(issues);
+  // The source project's one-night mode (16 Dec 2026, 00:20-08:00 UTC+3). Set your own window or remove it.
+  const morning=Date.parse('2026-12-16T08:00:00+03:00');
+  const night=now>=Date.parse('2026-12-16T00:20:00+03:00')&&now<morning;
+  const owner=ownerAlert(data,questions,open,night);
+  const lines=[...(owner?[owner]:[]),wake.line+alerts,usage,efficiency,...activityLines(data.activity),
     purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? AGE UNKNOWN | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
     line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
     !previous.details?.includes(hashes[i]))];
+  // The first published morning round consumes this one-time reminder, even on QUIET.
+  if (now>=morning&&now<morning+4*hour&&(previous.at??0)<morning)
+    lines.push('08:00 local time SUMMARY DUE · report progress, merges, night decisions, owner holds and every paid attempt including failures per HANDBACK-NOTES.md');
   if (firstHour&&!previous.firstHour) lines.push('FIRST 60m '+format(start)+'–'+format(start+hour)+
     ' local time reads≤'+firstHour.bytes+' B compactions='+firstHour.compactions+
     ' restart='+(firstHour.compactions===0?'n/a':firstHour.restart??unknown)+
@@ -805,6 +858,7 @@ async function main() {
   data.invalidLanes=[];
   const questions=readFileSync(join(dev,'OWNER-QUESTIONS.md'),'utf8'), context={questions,previous};
   const board=currentBoard(dev,Date.now,data.capacity.holds,statuses,data.invalidLanes,context);
+  data.ownerPreviews=context.ownerPreviews;
   data.phases=context.phases;
   data.arrival=tip=>devArrival(root,tip);
   data.acceptanceRoot=root;

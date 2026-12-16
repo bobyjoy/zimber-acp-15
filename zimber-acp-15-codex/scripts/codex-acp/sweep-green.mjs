@@ -28,7 +28,7 @@ export function inputKey({cwd,sha,env,tools,definition}) {
     const files = ['node_modules/.package-lock.json','node_modules/vitest/vitest.mjs']
     for (const name of others) {
       if (/^(?:\.deploy-temp-npmci\.log|(?:ai-profile|search-profile-ai)-debug\.log|tsconfig\.tsbuildinfo)$/.test(name)) continue
-      if (!/^(?:\.planning\/.+\.md|next-env\.d\.ts)$/.test(name)) return null
+      if (!/^(?:\.planning\/.+\.md|next-env\.d\.ts|\.deploy-temp-npm-ci\.log)$/.test(name)) return null
       files.push(name)
     }
     const user = env.USERPROFILE || env.HOME

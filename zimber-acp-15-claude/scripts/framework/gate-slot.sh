@@ -30,8 +30,19 @@
 #    file from its offset after every child process, so an in-place write breaks the copies that are running. The whole
 #    body is inside main() and the last line is `main "$@"; exit $?`, so bash parses the whole file before it runs anything.
 launch_job() {
-  local runtime shell
-  runtime="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy-run.cjs"
+  local runtime shell arg
+  local -a entry=() command=()
+  runtime="${frozen:-$framework}/heavy-run.cjs"
+  if [ -n "$attempt" ]; then
+    runtime="$frozen/heavy-ticket.cjs"
+    entry=(run "$attempt")
+  fi
+  for arg in "$@"; do
+    if [ -n "$frozen" ] && { [ "$arg" = "$framework/next-16-typecheck.cjs" ] || [ "$arg" = "$native/next-16-typecheck.cjs" ]; }; then
+      arg="$frozen/next-16-typecheck.cjs"
+    fi
+    command+=("$arg")
+  done
   shell=$BASH
   if command -v cygpath >/dev/null 2>&1; then
     shell=$(cygpath -aw "$BASH")
@@ -50,14 +61,31 @@ launch_job() {
     fi
   fi
   ACP_GATE_TICKET="$queue_ticket" ACP_GATE_CANDIDATE="$candidate" ACP_GATE_OWNER="$owner" \
-    ACP_GATE_LABEL="$tracked" ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "${mode[@]}" "$shell" "$@"
+    ACP_GATE_LABEL="$tracked" ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "${entry[@]}" "${mode[@]}" "$shell" "${command[@]}"
 }
 main() {
+  framework="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 3
+  attempt=""
+  frozen=""
   DIR=${GATE_SLOTS_DIR:-${HOME}/.claude/gate-slots}
   MAX=measured
   if [ "$DIR" != "${HOME}/.claude/gate-slots" ]; then
     MAX=${GATE_SLOTS_MAX:-1}
     [[ "$MAX" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: invalid temporary slot count" >&2; return 2; }
+  elif [ "${GATE_SLOTS_OFF:-}" != 1 ]; then
+    # Release the checkout's Bash file handle before joining the live queue.
+    # Keep every tool at the original depth so ../.. is still the shared root.
+    if [[ ! "$framework" =~ /\.deploy-temp/gate-[0-9a-f-]{36}$ ]]; then
+      local snapshot
+      snapshot=$(node "$framework/heavy-ticket.cjs" snapshot) || return 3
+      [[ "$snapshot" =~ ^[0-9a-f-]{36}$ ]] || return 3
+      exec "$BASH" --noprofile --norc "$framework/../../.deploy-temp/gate-$snapshot/gate-slot.sh" "$@"
+      return 3
+    fi
+    frozen=$framework
+    framework="$(cd "$frozen/../../scripts/framework" && pwd)" || return 3
+    native=$framework
+    if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -am "$framework"); fi
   fi
   POLL=${GATE_SLOTS_POLL:-5}
   local -a mode=()
@@ -114,26 +142,40 @@ main() {
 
   mine=""
   ticket=""
+  interrupted=""
   cleanup() {
+    local code=$?
+    if [ -n "$attempt" ] && [ ! -f "$receipts/$attempt.gate.json" ]; then
+      # Only a trapped signal with our original waiting ticket proves withdrawal.
+      if [ ! -f "$ticket" ] || [ "$(<"$ticket")" != "$ticket_body" ]; then interrupted=""; fi
+      node "$frozen/heavy-ticket.cjs" close "$attempt" "$code" "$interrupted" || echo "gate-slot: verify missing receipt $attempt" >&2
+    fi
     # remove the slot only when it is still ours (its owner file holds our winpid)
     if [ -n "$mine" ] && grep -q " winpid=$mywin " "$mine/owner" 2>/dev/null; then rm -rf "$mine"; fi
     [ -n "$ticket" ] && rm -f "$ticket"
     return 0
   }
   trap cleanup EXIT
-  trap 'cleanup; exit 130' INT
-  trap 'cleanup; exit 143' TERM
+  trap 'interrupted=SIGINT; exit 130' INT
+  trap 'interrupted=SIGTERM; exit 143' TERM
 
   ticket_body="$label winpid=$mywin start=$(date -u +%FT%TZ) v=3"
   write_ticket() {
     printf '%s\n' "$ticket_body" > "$ticket" 2>/dev/null || { echo "gate-slot: cannot write a ticket in $DIR/queue; set GATE_SLOTS_DIR to a writable folder or GATE_SLOTS_OFF=1" >&2; exit 3; }
   }
   ticket="$DIR/queue/$(date +%s%N)-$mywin"
+  if [ "$MAX" = measured ]; then
+    attempt=$(node "$frozen/heavy-ticket.cjs" open "$label" "${ticket##*/}") || return 3
+    [[ "$attempt" =~ ^[0-9a-f-]{36}$ ]] || return 3
+    unset ACP_HEAVY_ID
+    receipts="$frozen/../heavy-completions"
+    echo "gate-slot: $label attempt $attempt" >&2
+  fi
   write_ticket
   stale=$(( POLL * 3 + 2 ))
 
   local priority
-  priority="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/heavy-priority.cjs"
+  priority="${frozen:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/heavy-priority.cjs"
   ticket_order() {
     if [ "$MAX" = measured ]; then
       node --no-warnings "$priority" "$DIR/queue" && return 0
@@ -174,7 +216,7 @@ main() {
       launch_job "$@"; rc=$?
       # Node marks the ticket before starting the command. An actual
       # command exit of 76 must pass through without executing a second time.
-      if [ "$rc" -ne 76 ] || grep -Eq '^gate-held [a-f0-9-]{36}$' "$ticket" 2>/dev/null; then return "$rc"; fi
+      if [ "$rc" -ne 76 ] || [ -f "$receipts/$attempt.gate.json" ] || grep -Eq '^gate-held [a-f0-9-]{36}$' "$ticket" 2>/dev/null; then return "$rc"; fi
       mine=""
     elif [ "$head" = "$(basename "$ticket")" ]; then
       for i in $(seq 1 "$MAX"); do

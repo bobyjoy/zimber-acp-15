@@ -15,6 +15,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { freemem } = require('node:os')
 const { supported, stageKey, reuseCheck, startCheck, certifyCheck } = require('./heavy-evidence.cjs')
+const { linkedGate, nonstart } = require('./heavy-ticket.cjs')
 const root = path.resolve(__dirname, '../..')
 const completions = path.join(root, '.deploy-temp/heavy-completions')
 const ledger = path.join(root, '.planning/workstreams/dev/HEAVY-PAUSES.json')
@@ -93,12 +94,15 @@ function buildKey({ cwd, app, inngest }, head, env, node = process.version) {
   const { appVersion, appInput } = require(codexAcp('lane-admission.mjs'))
   const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'],
     { cwd, windowsHide: true, encoding: 'utf8' }).split('\0')
-  check(!untracked.some(file => file && file !== '.deploy-temp-npmci.log' && appInput(file)))
+  const installLog = '.deploy-temp-npm-ci.log'
+  check(!untracked.some(file => file && file !== '.deploy-temp-npmci.log' && file !== installLog && appInput(file)))
   const names = Object.keys(env).filter(key => !/^(?:CODEX_|VSCODE_|ACP_(?:COMMAND|WALK_EVIDENCE)$)/i.test(key)).sort()
   const files = ['.env', '.env.local', '.env.production', '.env.production.local'].map(file => {
     const full = path.join(cwd, file)
     return fs.existsSync(full) ? sha256(fs.readFileSync(full)) : null
   })
+  // Preserve other checkouts' keys when this independent npm install record is absent.
+  if (untracked.includes(installLog)) files.push(sha256(regularFile(cwd, installLog)))
   return sha256(JSON.stringify([appVersion(cwd, head), node, app, inngest, files, names.map(key => [key, env[key]])]))
 }
 
@@ -227,6 +231,18 @@ function finish(job, result, destination = completions) {
   const { code, outcome } = result
   const marker = { id, label, lane, startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
     endedAt: stamp(), code, outcome }
+  if (result.startedAt) try {
+    const owner = read(path.join(destination, id + '.running.json'))
+    if (owner.id === id && owner.label === label && owner.lane === lane) {
+      const ticket = linkedGate(owner, destination)
+      if (ticket?.admittedAt) Object.assign(marker, { queuedAt:ticket.queuedAt, admittedAt:ticket.admittedAt })
+      else if (nonstart(ticket) && ticket.code === code) {
+        const { queuedAt, withdrawnAt, refusedAt, reason, resource, shortfall } = ticket
+        Object.assign(marker, { queuedAt, reason, outcome:ticket.outcome },
+          withdrawnAt ? { withdrawnAt } : { refusedAt, resource, shortfall })
+      }
+    }
+  } catch { /* Missing ticket evidence cannot excuse a failure. */ }
   if (result.reusedCheck) marker.reusedCheck = result.reusedCheck.id
   atomic(path.join(evidence, 'result.json'), { ...result, ...marker })
   atomic(path.join(destination, id + '.json'), marker)
@@ -245,7 +261,7 @@ function register(job, destination = completions) {
   const lease = new DatabaseSync(file)
   try {
     lease.exec('BEGIN EXCLUSIVE')
-    atomic(active, { id, label, lane, supervisorPid: process.pid,
+    atomic(active, { id, label, lane, pendingAdmission:true, supervisorPid: process.pid,
       supervisorStartedAt: new Date(performance.timeOrigin).toISOString() })
   } catch (error) { lease.close(); throw error }
   return () => {
@@ -311,7 +327,7 @@ async function record(job, executable, args, stdin, env, destination = completio
     startedAt: stamp(), freeStart: freemem() }
   let child
   try {
-    child = spawn(executable, args, { cwd, env, stdio: [stdin, log, log], windowsHide: true })
+    child = spawn(executable, args, { cwd, env:{...env,ACP_HEAVY_ID:job.id}, stdio: [stdin, log, log], windowsHide: true })
   } finally { fs.closeSync(log) }
   const result = await new Promise(resolve => {
     child.once('error', error => resolve({ code: error.code === 'ENOENT' ? 127 : 126, outcome: 'startup-failed', error: error.code }))

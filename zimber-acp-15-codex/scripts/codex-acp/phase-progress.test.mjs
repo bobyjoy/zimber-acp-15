@@ -5,7 +5,7 @@ import {mkdtempSync,mkdirSync,rmSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {appProgress,blocker,phaseLines,planCounts,reportedPlans} from './phase-progress.mjs';
-import {render,start,hour} from './round-report.mjs';
+import {recheckBoard,render,start,hour} from './round-report.mjs';
 import {devArrival} from './landing-time.mjs';
 
 test('only unique plan IDs count; no credit for extra summary, side project A, phase-only card, planning or release notes',()=>{
@@ -67,6 +67,66 @@ test('new registered branch is active until it lands even with zero plans left, 
   assert.deepEqual(devArrival(cwd,tip),{commit:tip,at:Number(git('reflog','show','-1','--date=unix',
     '--format=%gD','dev').match(/\d+/)[0])*1000});
   assert.equal(appProgress(cwd,{},['718-missing']).open,undefined);
+});
+test('a later test-only tip preserves the original dev landing without closing the new work',t=>{
+  const cwd=mkdtempSync(join(tmpdir(),'acp-followup-'));
+  t.after(()=>{if(dirname(cwd)===resolve(tmpdir())) rmSync(cwd,{recursive:true,force:true});});
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',windowsHide:true}).trim();
+  const branch='717-topic',registry=[branch];
+  git('init','-q','-b','dev');
+  git('commit','--allow-empty','-qm','base');
+  const base=git('rev-parse','HEAD');
+  git('branch',branch);git('symbolic-ref','HEAD','refs/heads/'+branch);
+  git('commit','--allow-empty','-qm','feat(717): product');
+  const sha=git('rev-parse','HEAD');
+  const mergeSha=git('commit-tree','HEAD^{tree}','-p',base,'-p',sha,'-m','land 717');
+  git('update-ref','refs/heads/dev',mergeSha);
+  const {at}=devArrival(cwd,sha);
+  const dev=git('commit-tree','HEAD^{tree}','-p',mergeSha,'-m','later dev');
+  git('update-ref','refs/heads/dev',dev);
+  git('update-ref','HEAD',dev);
+  const add=path=>{
+    mkdirSync(dirname(join(cwd,path)),{recursive:true});
+    writeFileSync(join(cwd,path),'sample');
+    git('add','--',path);git('commit','-qm','test(717): prep');
+    return git('rev-parse','HEAD');
+  };
+  add('scripts/__tests__/walk.test.mjs');
+  const head=add('scripts/e2e-autotest/rows.json'),first=at-772*60000;
+  const card={lane:'717',sha:head,mergeReady:false,blocker:'Walk pending',state:'',tests:'',next:'',
+    mergeSha,landedCandidate:{sha,candidateSha:sha,mergeSha,firstReadySha:sha,firstReadyAt:new Date(first).toISOString()}};
+  const inventory=status=>appProgress(cwd,{717:status},registry);
+  const phases=inventory(card),statuses={717:card},now=at+hour;
+  assert.equal(phases.open,0);
+  assert.deepEqual(phases.landed,[]);
+  assert.equal(phases.rows[0].head,head);
+  assert.ok(phases.built);
+  const other=['718','719','720','721','722'].map(id=>id+'-open');
+  for (const ref of other) git('branch',ref);
+  const full=appProgress(cwd,statuses,[branch,...other]);
+  assert.match(phaseLines(full)[0],/APP WIP 5\/5 .*paused \(limit\)/);
+  assert.equal(appProgress(cwd,{},[branch,...other]).open,6);
+  const check=recheckBoard({rows:{717:'row'},phases,statuses,order:['717'],questions:'',now});
+  assert.deepEqual(check.queue,[]);
+  assert.match(check.line,/missing from merge order: none/);
+  const weekly=[[at-hour,20,now+hour],[now,23,now+hour]];
+  const data={statuses,phases,weekly,arrival:assert.fail,check};
+  for (const previous of [{},{landing:{717:{first,closed:true,arrival:{at,commit:mergeSha}}}},{landing:{717:{first}}}]) {
+    const result=render({board:'# Board\n| 717 | Prep |\n',checkpoint:'DELIVERY',resources:'RAM',questions:'',data,now,previous});
+    assert.match(result.report,/^READY→LANDED 717=772m@.*3 pp \/ 1 landed .*PENDING ready age none/);
+    assert.ok(result.report.includes('717 dev@'+mergeSha.slice(0,10)+' 772m MISS'));
+    assert.ok(result.report.includes('717 test-only '+head.slice(0,10)+' unmerged | Walk pending'));
+    assert.doesNotMatch(result.report,/717 READY|717 open |land 717/);
+    assert.ok(!result.state.landing[717].closed);
+  }
+  for (const changed of [{sha:dev},{mergeReady:true},{landedCandidate:undefined},
+    {landedCandidate:{...card.landedCandidate,sha:dev,candidateSha:dev}},
+    {mergeSha:dev,landedCandidate:{...card.landedCandidate,mergeSha:dev}}])
+    assert.equal(inventory({...card,...changed}).open,1);
+  const mixed=inventory({...card,sha:add('src/runtime.ts')});
+  assert.equal(mixed.open,1);
+  assert.doesNotMatch(phaseLines(mixed).join('\n'),/test-only/);
 });
 test('blocker uses matching evidence, separates release-only work and does not repeat outdated landing dependency',()=>{
   const row={sha:'aaa',state:'TSC staged only',blocker:'',next:'',tests:'',mergeReady:false};

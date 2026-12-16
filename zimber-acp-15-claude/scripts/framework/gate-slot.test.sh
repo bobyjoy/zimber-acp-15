@@ -100,7 +100,7 @@ lastline=$(tail -n 1 "$SCRIPT"); want='main "$@"; exit $?'
 check "g9a the whole body is inside main() and the last line is main with exit" "$([ "$lastline" = "$want" ] && grep -q '^main() {$' "$SCRIPT" && echo yes)"
 cp "$SCRIPT" "$T/gs-copy.sh"
 cp "$(dirname "$SCRIPT")/heavy-run.cjs" "$T/heavy-run.cjs"
-cp "$(dirname "$SCRIPT")/heavy-memory.cjs" "$(dirname "$SCRIPT")/heavy-priority.cjs" "$(dirname "$SCRIPT")/heavy-run.ps1" "$T/"
+cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,run.ps1,priority.cjs} "$T/"
 timeout 30 bash "$T/gs-copy.sh" g9 bash -c 'sleep 4; exit 7' 2>/dev/null & g9=$!; bgpids="$bgpids $g9"
 sleep 1.5
 # rewrite the running script IN PLACE (same length): a different tail from the offset where the old version resumed
@@ -184,7 +184,7 @@ check "g18 GATE_SLOTS_OFF=1: command runs directly, exit 5 passes through, no sl
 fresh
 repo="$T/repo"; fw="$repo/scripts/framework"
 mkdir -p "$fw" "$repo/.planning/workstreams/dev"
-cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,priority.cjs,run.cjs,run.ps1} "$fw/"
+cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,run.cjs,run.ps1,priority.cjs,ticket.cjs,tsc-changes.cjs} "$(dirname "$SCRIPT")/next-16-typecheck.cjs" "$fw/"
 sed 's|\${HOME}/.claude/gate-slots|./test-slots|g' "$SCRIPT" > "$fw/gate-slot.sh"
 (
   cd "$repo" || exit 1

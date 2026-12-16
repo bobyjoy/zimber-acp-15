@@ -37,7 +37,7 @@ function stopGroup(pid, signal) {
     if (e.code !== 'ESRCH') console.error('gate-slot: check owned job cleanup', pid)
   }
 }
-function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4) {
+function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4, onChild) {
   const win = process.platform === 'win32'
   const env = { ...process.env }
   delete env.ACP_GATE_LABEL
@@ -49,6 +49,9 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
   if (win) env.ACP_JOB_READY = ready
   // Keep the command and its arguments separate, including literal shell characters.
   const child = spawnJob(shell, ['-c', '"$@"', 'gate-slot', ...argv], env)
+  // Never abandon a running tree or its memory guard on a receipt I/O error.
+  try { if (child.pid) onChild?.(child.pid) }
+  catch { console.error('gate-slot: child identity write failed, verify receipt') }
   function sample() {
     if (!win) {
       try {
@@ -168,7 +171,7 @@ function startHelper(shell, argv) {
 
 // The old four-slot launcher understands neither the ledger nor exclusivity.
 // Leave a live, non-expiring ticket in its path until Bash releases the slot.
-function queueGate(ticket, candidate, owner, root) {
+function queueGate(ticket, candidate, owner, root, decision) {
   const dir = dirname(candidate)
   const ownerFile = join(candidate,'owner')
   let reservation
@@ -183,6 +186,7 @@ function queueGate(ticket, candidate, owner, root) {
   }
   return {
     slot: basename(candidate),
+    decision,
     ready(peers) {
       const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
       if (reservation) {
@@ -225,7 +229,7 @@ async function timedStage(type, execute, log = console.error) {
   finally { log('[landing-stage]', type.slice(6), start, Date.now()) }
 }
 
-async function main(args) {
+async function main(args, onChild, decision) {
   const root = resolve(__dirname, '../..')
   const label = (process.env.ACP_GATE_LABEL || 'heavy').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0,100)
   if (args[0] === '--restartable') {
@@ -240,7 +244,7 @@ async function main(args) {
   if (!process.env.ACP_GATE_LABEL) return run(shell, argv)
   const { ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER } = process.env
   for (const key of ['ACP_GATE_TICKET', 'ACP_GATE_CANDIDATE', 'ACP_GATE_OWNER']) delete process.env[key]
-  const gate = ACP_GATE_TICKET && queueGate(ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER)
+  const gate = ACP_GATE_TICKET && queueGate(ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER, root, decision)
   // The head may wait for a helper to acknowledge a pause while Bash is
   // waiting on this process. Keep its ticket from appearing abandoned.
   const heartbeat = gate && setInterval(() => {
@@ -248,13 +252,14 @@ async function main(args) {
     try { utimesSync(ACP_GATE_TICKET, now, now) } catch { clearInterval(heartbeat) }
   }, 1000)
   try {
-    for (const stage of stages) {
-      const type = nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage)
+    const types = stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
+    for (const [index, stage] of stages.entries()) {
+      const type = types[index]
       const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
       const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
       const code = await withMemory(root, name, type,
-        (observe, stopGiB) => timedStage(type, () => run(shell, stage, freemem, 250, observe, stopGiB)),
-        freemem, undefined, gate)
+        (observe, stopGiB) => timedStage(type, () => run(shell, stage, freemem, 250, observe, stopGiB, onChild)),
+        freemem, undefined, gate, {following: types.slice(index + 1)})
       if (code) return code
     }
     return 0
@@ -264,4 +269,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { run, launch, startHelper, queueGate, groupBytes, timedStage }
+module.exports = { main, run, launch, startHelper, queueGate, groupBytes, timedStage }

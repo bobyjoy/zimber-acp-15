@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {localGroups, chain, testEnv} from './sweep-run.mjs'
+import {localGroups, chain, testEnv, checkSweepDisk} from './sweep-run.mjs'
 import {assess} from './acceptance.mjs'
 
 // The original project's package.json scripts this test needs (a fixture, so the test runs without the app).
@@ -38,6 +38,15 @@ test('test credentials replace provider keys and guard overrides block execution
 })
 
 const one = {queued:10,start:20,end:40,peak:{bytes:16},passed:1,exit:0,success:true}
+test('preflight uses the live gate budget and a refusal is never ACCEPT work', () => {
+  const check = bytes => checkSweepDisk('test:chat', {data:{}, available:()=>bytes, measuredMiB:'4'})
+  assert.throws(()=>check(50e9), /disk short/)
+  const enough = 50 * 1024 ** 3 + 5 * 1024 ** 2
+  assert.throws(()=>check(enough-1), /disk short 1 byte /)
+  assert.doesNotThrow(()=>check(enough))
+  const denied = {...one,exit:75,job:{disk:{reason:'disk short 4096 bytes'}}}
+  assert.throws(()=>chain([{},{}],'group',()=>denied,assert.fail),/disk short 4096 bytes/)
+})
 test('only development selects sets, both modes reuse complete configs without duplicating ACCEPT time',()=>{
   const ids = ['agent+blueprints-b']
   assert.throws(()=>localGroups(plan,scripts,'--run',ids))

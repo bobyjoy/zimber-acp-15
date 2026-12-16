@@ -139,6 +139,25 @@ test('worker averages include recent idle calls and exclude expired and future c
   assert.match(second.report,/CTX 60m avg input tokens\/calls L624=301\/2 others n\/a\/0 .*busy workers 1/);
   assert.ok(second.report.trim().split('\n').length<=40);
 });
+test('a down watcher and a later same-lane pass cannot hide a lost queue attempt in any report',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-missing-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=join(root,'.deploy-temp/heavy-completions');
+  mkdirSync(dir,{recursive:true});
+  const at=Date.parse('2026-12-15T17:51:49Z'), id='bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const row={id,lane:'626',label:'626-render-local-0123456789-r1',supervisorPid:2147483647,
+    ticket:at+'000000-2147483647',supervisorStartedAt:new Date(at).toISOString()};
+  writeFileSync(join(dir,id+'.gate.running.json'),JSON.stringify(row));
+  const newer={...row,id:'99999999-aaaa-4bbb-8ccc-dddddddddddd',at:at+60000,outcome:'passed',code:0};
+  const sample={...fixture,now:at+120000,data:{...data,watchers:[],acceptanceRoot:root,
+    wake:{...wake,activity:{heavy:{latest:[newer]}}}}};
+  const first=render(sample);
+  assert.match(first.report,/WAKE NOT ARMED .*LOST 626-render-local-0123456789-r1 .*no replay/);
+  assert.match(render({...sample,previous:first.state}).report,/LOST 626/);
+  writeFileSync(join(dir,id+'.gate.json'),JSON.stringify({...row,code:1,outcome:'failed',endedAt:new Date(at+1000).toISOString()}));
+  assert.doesNotMatch(render(sample).report,/LOST 626/);
+});
+
 test('a fresh step-aside suppresses ordinary refill in this report without changing landing readiness',t=>{
   const root=mkdtempSync(join(tmpdir(),'acp-refill-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -655,6 +674,75 @@ test('compact repeated queue keeps all numbers and resources including staffing 
   assert.doesNotMatch(first.report,/No confirmed assignment/);
   assert.match(next.report,/APP BUSY - .*UNKNOWN refs .*secondPC RUNNING \?/);
   assert.match(next.report,/G1 4\/4 .*active 626,628,632,617/);
+});
+test('16 Dec night routes decisions only until the first morning report and reminds once even on unchanged rounds',()=>{
+  const due=Date.parse('2026-12-16T08:00:00+03:00');
+  const run=(at,previous,extra={})=>render({...fixture,now:at,previous,data:{...data,...extra}});
+  const request={statuses:{617:{question:'617-CHECK · Need decision'}}};
+  const night=run(due-1,{},request);
+  assert.match(night.report,/NIGHT .*packet to Claude.*owner exceptions.*617-CHECK/);
+  assert.doesNotMatch(night.report,/SUMMARY DUE|QUESTION FOR OWNER/);
+  const morning=run(due,night.state,request);
+  assert.match(morning.report,/QUESTION FOR OWNER .*617-CHECK/);
+  assert.match(morning.report,/08:00 local time SUMMARY DUE .*night decisions.*every paid attempt including failures/);
+  assert.doesNotMatch(run(due+1,morning.state).report,/SUMMARY DUE|NIGHT ·/);
+  const quiet=run(due+hour/2,run(due-1).state);
+  assert.match(quiet.report,/SUMMARY DUE/);
+  assert.doesNotMatch(run(due+24*hour).report,/SUMMARY DUE|NIGHT ·/);
+});
+
+test('unraised owner decisions lead each report even on unchanged, valid cards with a blank question',()=>{
+  const statuses={};
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'pending',tests:'',
+    next:lane==='626'?'Coordinator to route the v1 service dependency through the owner. Then check the screen.':'',
+    blocker:lane==='625'?'Configured /side-views missing. Deployment requires owner approval.':'None',
+    decision:'',question:lane==='628'?'628-ACCESS · Approve read by 22 local time? Recommend yes.':'',
+    time:new Date(now-1).toISOString(),mergeReady:false}),now,[],statuses);
+  const input={...fixture,board,data:{...data,statuses},questions:'## Open\nNone.\n## Answered\n'};
+  const first=render(input);
+  const second=render({...input,previous:first.state});
+  for (const {report,state} of [first,second]) {
+    const alert=report.split('\n')[1];
+    assert.match(alert,/^QUESTION FOR OWNER .*625 .*side-views/);
+    assert.match(alert,/626 .*v1 service dependency through the owner/);
+    assert.match(alert,/628-ACCESS .*Recommend yes/);
+    assert.doesNotMatch(JSON.stringify(state),/v1 service|side-views|628-ACCESS/);
+    assert.ok(report.trim().split('\n').length<=40);
+  }
+  assert.match(second.report,/BOARD unchanged/);
+  assert.equal(decode(Buffer.from(JSON.stringify(first)).toString('base64'),{},now).report,first.report);
+  const questions='## Open\n628-ACCESS pending\n## Answered\n**626-SERVICE (ANSWERED)**\n'+
+    '<!-- owner-route:626-SERVICE | v1 service -->\n## Deferred\n**625-SIDE-VIEWS (DEFERRED)**\n'+
+    '<!-- owner-route:625-SIDE-VIEWS | /side-views -->\n';
+  const done=render({...input,questions,previous:second.state});
+  assert.doesNotMatch(done.report,/QUESTION FOR OWNER/);
+  statuses[626].question='626-SERVICE (retry old card)';
+  statuses[625].question='625-SIDE-VIEWS · Update service?';
+  assert.doesNotMatch(render({...input,questions,previous:done.state}).report,/QUESTION FOR OWNER/);
+  statuses[626].question='626-SERVICE-NEW · New limit?';
+  assert.match(render({...input,questions,previous:done.state}).report,/QUESTION FOR OWNER .*626-SERVICE-NEW/);
+});
+test('owner alert ignores landed, negated, historical and technical ownership, not new blocker-only requests',()=>{
+  const statuses={617:{question:'617-TOKEN · Another key?'},624:{next:'Route shared test evidence to dev owners.'},
+    625:{blocker:'No owner approval needed. Owner already approved.'},626:{blocker:'Owner approval required to deploy v1.'},
+    627:{question:'None.'},628:{question:'628-MODE · Approve testing?'}};
+  const output=render({...fixture,data:{...data,statuses,phases:{rows:[],landed:['617'],missing:[]}},
+    questions:'## Open\nNone.\n## Answered\n**628-MODE (ANSWERED)**\n'});
+  const line=output.report.split('\n')[1];
+  assert.match(line,/^QUESTION FOR OWNER .*626 .*deploy v1/);
+  assert.doesNotMatch(line,/617|624|625|627|628/);
+});
+test('oversized evidence prompts verification only, never dispatch or a clipped owner request',()=>{
+  const statuses={},invalid=[],ownerPreviews={};
+  const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'pending',tests:'',
+    next:'',blocker:'',decision:'',question:lane==='626'?'626-SCREEN '+'x'.repeat(1201)+'PRIVATE TAIL':'',
+    time:new Date(now-1).toISOString(),mergeReady:false}),now,[],statuses,invalid,ownerPreviews);
+  const input={...fixture,board,data:{...data,statuses,ownerPreviews}};
+  const result=render({...input,previous:render(input).state});
+  assert.match(result.report,/QUESTION FOR OWNER .*626 verify oversized card before asking/);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE TAIL/);
+  assert.equal(statuses[626],undefined);
+  assert.doesNotMatch(render({...input,questions:'**626-SCREEN (ANSWERED)**'}).report,/QUESTION FOR OWNER/);
 });
 test('only changed status fields repeat and decisions and questions remain complete',()=>{
   function make(tests,decision=''){

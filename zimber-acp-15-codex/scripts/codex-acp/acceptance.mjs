@@ -1,5 +1,6 @@
 // Wall-clock intervals can overlap. Never charge unknown time to a lane as idle.
 import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {readFileSync, readdirSync, appendFileSync, lstatSync, openSync, readSync, closeSync, writeFileSync} from 'node:fs'
 import {join,resolve,dirname,basename} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -7,6 +8,8 @@ import {homedir} from 'node:os'
 import {createRequire} from 'node:module'
 import {appInput} from './lane-admission.mjs'
 import {localClaims} from './lane-activity.mjs'
+import {frameworkFile} from './layout.mjs'
+const {linkedGate,nonstart}=createRequire(import.meta.url)(frameworkFile('heavy-ticket.cjs'))
 import {dayStart,lastGreen,stepAside,contenders,dispatch,asideLine,independentReviewer} from './step-aside.mjs'
 
 const file=fileURLToPath(import.meta.url)
@@ -29,21 +32,43 @@ export function readyEvidence(root,id,status,until) {
   } catch { /* missing or malformed evidence cannot supply a ready timestamp */ }
   if(Number.isFinite(earliest)) return earliest
 }
+function slot(id,job,ticket,end) {
+  const start=Date.parse(ticket.queuedAt)
+  const stop=Date.parse(ticket.admittedAt??ticket.refusedAt??ticket.withdrawnAt)
+  if(start>0&&stop>=start&&stop<=end) return {id,job,kind:'slot',start,end:stop}
+}
 function jobs(root,now) {
   const dir=join(root,'.deploy-temp/heavy-completions'), rows=new Map()
-  for(const name of names(dir)) {
-    if(!/^[a-f0-9-]{36}(\.running)?\.json$/.test(name)) continue
+  const files=new Set(names(dir))
+  for(const name of files) {
+    if(!/^[a-f0-9-]{36}(\.gate)?(\.running)?\.json$/.test(name)) continue
+    const active=name.includes('.running.'), gate=name.includes('.gate.')
+    if(active&&files.has(name.replace('.running.','.'))) continue
     const x=json(dir,name)
     if(!valid(x?.lane)||x.id!==name.slice(0,36)||x.outcome==='startup-failed'||x.reusedCheck) continue
-    const active=name.includes('.running.')
-    if(active&&rows.has(x.id)) continue
     const end=active?now:Date.parse(x.endedAt)
     if(!(end>0&&end<=now)) continue
+    let ticket=x
+    if(active&&x.pendingAdmission) {
+      try { ticket=linkedGate(x,dir,true) } catch { continue }
+      if(!ticket) continue
+    }
+    // A standalone suite/control has no detached parent. Retain its wait
+    // only. Its work is measured separately by the suite or control receipt.
+    // While waiting, only observedWaits can establish a fresh queue end.
+    // A stranded running file is not proof of a live ticket.
+    if(gate||nonstart(ticket)||active&&ticket.queuedAt&&!ticket.admittedAt) {
+      if(gate&&x.parent) continue
+      const wait=slot(String(x.lane),x.id,ticket,end)
+      if(wait) rows.set(x.id,wait)
+      continue
+    }
     const mode=x.label?.match(/^\d+-(walk-build|walk|split|generate|types)-/)?.[1]
     if(!mode) continue
     const kind=mode!=='walk'?'build':/-walk-dev-/.test(x.label)?'compare':'walk'
     const sha=x.label.match(/-([a-f0-9]{10,40})-/)?.[1]
-    rows.set(x.id,{id:String(x.lane),job:x.id,kind,mode,start:Date.parse(x.startedAt??x.supervisorStartedAt),end,active,
+    rows.set(x.id,{id:String(x.lane),job:x.id,kind,mode,queued:Date.parse(ticket.queuedAt),
+      start:Date.parse(ticket.admittedAt??x.startedAt??x.supervisorStartedAt),end,active,
       outcome:!active&&x.code===0&&x.outcome==='passed'?'passed':x.outcome!=='passed'?x.outcome:undefined,
       check:sha&&mode+'-'+sha})
   }
@@ -82,7 +107,7 @@ export function delays(first,until,rows) {
     else if(kind==='wait'||kind==='slot') add('slot',start,end)
     else if(['round','worker','decision'].includes(kind)) add(kind,start,end)
     // The old inventory timestamp is preparation, never a queue ticket.
-    if(kind==='sweep'&&!row.inventory) add('slot',row.queued,start)
+    if(workKinds.includes(kind)&&!row.inventory) add('slot',row.queued,start)
   }
   const totals={active:0,slot:0,round:0,worker:0,decision:0,unknown:0}
   const counts={}
@@ -234,14 +259,15 @@ function content(dir,name,max=65536) {
     return buf.toString('utf8',0,readSync(fd,buf,0,buf.length,0)).replace(/^\uFEFF/,'')
   } catch { return '' } finally { if(fd!=null) closeSync(fd) }
 }
-function json(dir,name) {
-  try { return JSON.parse(content(dir,name)) } catch { return null }
+function json(dir,name,max) {
+  try { return JSON.parse(content(dir,name,max)) } catch { return null }
 }
 function trees(root) {
   try {
     const result=execFileSync('git',['worktree','list','--porcelain','-z'],{cwd:root,windowsHide:true,
       encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']})
-    return result.split('\0\0').map(row=>({path:row.split('\0')[0].slice(9),id:row.match(/branch refs\/heads\/(\d+)-/)?.[1]}))
+    return result.split('\0\0').map(row=>({path:row.split('\0')[0].slice(9),
+      id:row.match(/branch refs\/heads\/(\d+)-/)?.[1],head:row.match(/\0HEAD ([a-f0-9]{40})\0/)?.[1]}))
       .filter(tree=>tree.path&&!/[/\\]acp-lane-501$/i.test(tree.path))
   } catch { return [] }
 }
@@ -259,7 +285,8 @@ function sweep(dir,files,rows) {
         const r=json(dir,name)
         const queued=Date.parse(r?.queued)
         if(queued>0) rows.push({kind:'start',end:queued})
-        const start=Date.parse(r?.job?.startedAt),end=Date.parse(r?.job?.endedAt)
+        const start=Date.parse(r?.job?.admittedAt??r?.job?.startedAt),end=Date.parse(r?.job?.endedAt)
+        if(r?.job?.refusal&&!r.job.admittedAt) continue
         if(start>0&&end>=start) rows.push({kind:'sweep',group:dir,start,end,queued})
       } else if(name.endsWith('.json')) {
         const header=content(dir,name,4096)
@@ -273,14 +300,74 @@ function sweep(dir,files,rows) {
   }
 }
 
-export function evidence(root,id,first,until,markers,worktrees=trees(root)) {
+// A sweep interval alone missed one lane's verified remote progress. Credit only
+// complete observed jobs, using the original group ends and local check IDs.
+function remotePasses(dir,id,head,until,results) {
+  try {
+    const r=json(dir,'receipt.json'), observer=json(dir,'observer-end.json')
+    if(!r||!observer||!/^[a-f0-9]{40}$/.test(head)||r.sha!==head||!/^[a-f0-9]{40}$/.test(r.tree)||
+      r.completed!==true||r.success!==true||r.exit!==0||r.failed!==0||r.missing.length!==0||r.issues.length!==0||
+      observer.job!==r.job||observer.exit!==0||!(Date.parse(r.at)<=Date.parse(observer.at)&&Date.parse(observer.at)<=until)) return []
+    const d=json(dir,'dispatch.json'), plan=json(dir,'manifest.json'), expected=json(dir,'expected.json')
+    const key=basename(dir).replace('-sweep-','-sets-'), hash=/^[a-f0-9]{64}$/
+    if(key.replace(/-r[1-9]\d*$/,'')!==id+'-sets-'+head.slice(0,10)||key!==plan.key||
+      /^\d{8}-\d{6}-codex-(.+)$/.exec(r.job)?.[1]!==key||r.job!==d.job||r.submitted!==d.time||
+      ![r.script,r.pack,r.manifest].every(v=>hash.test(v))||r.script!==plan.scriptHash||r.script!==d.script||
+      r.pack!==plan.pkg||r.pack!==d.pkg||r.manifest!==plan.manifest||!(plan.guardMiB>=4096)) return []
+    const inv=json(dir,'inventory.json',1024*1024), groups=Object.keys(plan.keys)
+    if([d,plan,inv].some(x=>x.sha!==head||x.tree!==r.tree)||r.groups!==groups.length||r.groups!==r.rows.length||
+      r.groups!==inv.remote||r.files!==inv.remoteFiles||Object.keys(expected).length!==r.groups||
+      ['files','passed','skipped'].some(k=>r[k]!==r.rows.reduce((n,g)=>n+g[k],0))) return []
+    const raw=content(results,r.job+'.out.txt',1024*1024)
+    if(r.log!==join(results,r.job+'.out.txt')||content(results,r.job+'.exit',32).trim()!=='0'||
+      createHash('sha256').update(raw).digest('hex')!==r.logHash) return []
+    const [header,...runs]=raw.trimEnd().replaceAll('\r','').replaceAll('\\','/').split(/^STARTED_AT /m)
+    if(runs.length!==r.groups||/^(FAILED |CASE |STOP |BLOCKED )/m.test(raw)||
+      !header.includes('VERIFIED lane='+id+' sha='+head+' inputs='+plan.count+' manifest='+r.manifest+'\n')||
+      !runs.at(-1).endsWith('\nACP-END '+key+' HEAD='+head+' exit=0')) return []
+    const passes=[]
+    let previous=Date.parse(r.submitted)
+    for(const [i,g] of r.rows.entries()) {
+      const {name,start,end,passed,skipped,files}=g, config=inv.inventory[name], run=runs[i]
+      if(name!==groups[i]||!hash.test(g.key)||g.key!==plan.keys[name]||!/^[A-F0-9]{64}$/.test(g.reportHash)||
+        ![passed,skipped].every(n=>Number.isSafeInteger(n)&&n>=0)||
+        g.exit!==0||g.failed!==0||g.stopped!==true||g.children!==0||g.ramStop!==false||
+        !(g.peakMiB>0&&g.minMiB>=plan.guardMiB&&g.entryMiB===plan.floors[name]&&g.entryMiB>=plan.guardMiB)||
+        !(previous<=start&&start<end&&end<=Date.parse(r.at))) return []
+      const lines=run.split('\n'), finish=/^ENDED_AT (\S+) (.+)$/m.exec(run)
+      const command='node node_modules/vitest/vitest.mjs run --config '+config.cfg+
+        ' --no-cache --allowOnly=false --maxWorkers=1 --testTimeout=240000 --reporter=json --outputFile='+
+        key+'/'+name+'.report.json TEST_MODE=true NODE_ENV=test'
+      if(!lines[0].startsWith(name+' ')||Date.parse(lines[0].slice(name.length+1))!==start||
+        finish?.[1]!==name||Date.parse(finish[2])!==end||
+        g.command.replace(/--outputFile=\S+\/(\S+\/\S+)/,'--outputFile=$1')!==command||!lines.includes('COMMAND '+g.command)||
+        !lines.includes('VITEST_EXIT=0 PID='+g.pid+' STOPPED=True')||
+        !lines.includes('FREE_MIN_MiB='+g.minMiB+' PEAKMiB='+g.peakMiB+' CHILDREN=0 RAM_STOP=False')||
+        !lines.includes('SKIPPED '+skipped+' TODO=0')||
+        !lines.includes('TOTAL '+passed+'/'+(passed+skipped)+' failures=0 SHA256='+g.reportHash+' HEAD='+head)||
+        !lines.includes('RESULT '+name+' exit=0 count='+(passed+skipped)+' passed='+passed+' files='+files+' missingOrFailed=0')) return []
+      const detail=[...run.matchAll(/^FILE (\S+) (.+) assertions=(\d+) passed=(\d+)$/gm)]
+      if(!files||detail.length!==files||files!==expected[name].length||files!==config.files.length||
+        detail.some(([,group,path,n,p],j)=>group!==name||path!==expected[name][j]||path!==config.files[j]||
+          +n===0||+n!==+p+(plan.pending[path]??0))||detail.reduce((s,x)=>s+Number(x[4]),0)!==passed||
+        detail.reduce((s,x)=>s+Number(x[3]),0)!==passed+skipped) return []
+      if(passed>0) passes.push({kind:'remote',check:name+'-'+head,outcome:'passed',end})
+      previous=end
+    }
+    return passes
+  } catch { return [] }
+}
+
+export function evidence(root,id,first,until,markers,worktrees=trees(root),results=join(homedir(),'.claude/second-pc-link/results')) {
   const rows=markers.filter(r=>r.id===id).map(r=>({...r}))
   const peaks=Object.values(json(join(root,'.planning/workstreams/dev'),'HEAVY-PAUSES.json')?.peaks??{})
   const paths=[]
-  function collect(dir,depth) {
+  function collect(dir,depth,head) {
     let list
     try { list=readdirSync(dir,{withFileTypes:true}) } catch { return }
     const files=list.filter(f=>f.isFile()).map(f=>f.name)
+    if(depth===2&&head&&basename(dir).startsWith(id+'-sweep-')&&files.includes('observer-end.json'))
+      rows.push(...remotePasses(dir,id,head,until,results))
     // Both development and landing chains write one receipt per fresh
     // config. Neither a reused pointer nor an incomplete job is a new pass.
     if(basename(dir).startsWith(id+'-batch-')) for(const name of files) {
@@ -289,8 +376,8 @@ export function evidence(root,id,first,until,markers,worktrees=trees(root)) {
       if(!r||name!==r.name+'-receipt.json'||!/^[a-f0-9]{40}$/.test(r.sha)||
         !(r.end>=r.start&&r.start>0&&r.end<=until&&r.peak?.bytes)||r.peak.stopped||r.resumeOwed) continue
       const passed=r.exit===0&&r.success===true&&r.failed===0&&r.passed>0
-      if(passed||r.exit===1&&r.success===false) rows.push({kind:'suite',end:r.end,
-        check:r.name+'-'+r.sha,outcome:passed?'passed':'failed'})
+      if(!passed&&!(r.exit===1&&r.success===false)) continue
+      rows.push({kind:'suite',end:r.end,check:r.name+'-'+r.sha,outcome:passed?'passed':'failed'})
     }
     if(/(?:^|[-_])(?:full|sweep|suites)(?:[-_]|$)/i.test(basename(dir))) sweep(dir,files,rows)
     if(files.includes('phone-launch.json')) {
@@ -302,11 +389,11 @@ export function evidence(root,id,first,until,markers,worktrees=trees(root)) {
     if(depth) for(const entry of list) {
       if(!entry.isDirectory()||entry.isSymbolicLink()) continue
       if(depth===3 ? new RegExp('(^|\\D)'+id+'(\\D|$)').test(entry.name) :
-          /walk|build|production|canvas|lock|control|split|types|^live-/i.test(entry.name)) collect(join(dir,entry.name),depth-1)
+          /walk|build|production|canvas|lock|control|split|types|^live-/i.test(entry.name)) collect(join(dir,entry.name),depth-1,head)
     }
   }
   for(const tree of worktrees) {
-    if(tree.id===id) collect(join(tree.path,'.deploy-temp'),3)
+    if(tree.id===id) collect(join(tree.path,'.deploy-temp'),3,tree.head)
     else if(basename(tree.path).startsWith('ACP-dev-'+id+'-')) collect(join(tree.path,'.deploy-temp/production-dev'),0)
   }
   for(const dir of paths) {
@@ -321,6 +408,15 @@ export function evidence(root,id,first,until,markers,worktrees=trees(root)) {
     }
     const result=json(dir,'result.json')
     if(run&&result&&result.id!==run.id) continue
+    // Lane evidence can outlive a completion marker. Never reconstruct a
+    // withdrawn or refused walk from the Bash owner's earlier start time.
+    if(run&&nonstart(result)) {
+      const wait=slot(id,run.id,result,Date.parse(result.endedAt))
+      if(marker) rows.splice(index,1)
+      if(wait&&wait.end<=until) rows.push(wait)
+      continue
+    }
+    if(marker?.kind==='slot'&&!result?.admittedAt) continue
     const owner=json(dir,'owner.json')
     const prior=legacy&&json(dir,'gate-result.json')
     const gate=result?.gate??prior?.last
@@ -328,10 +424,11 @@ export function evidence(root,id,first,until,markers,worktrees=trees(root)) {
     if(!['build','walk-build','walk','generate','types'].includes(mode)) continue
     const compare=/-walk-dev-/.test(run?.label)||/-(?:phone-)?(?:dev|vs)-[a-f0-9]{8}-|[\\/]control[-/]/i.test(dir)
     const kind=mode!=='walk'?'build':compare?'compare':'walk'
-    const start=Date.parse(legacy?.started??(owner?.id===run?.id?owner?.startedAt:undefined)??result?.startedAt)
+    const start=Date.parse(result?.admittedAt??legacy?.started??(owner?.id===run?.id?owner?.startedAt:undefined)??result?.startedAt)
     const end=marker?.end??Date.parse(legacy?.ended??result?.endedAt??gate?.endedAt)
     if(!(end>=first&&end<=until)) continue
-    const row={...marker,kind,mode,job:run?.id??dir,start:start>0?start:marker?.start,end,
+    const row={...marker,kind,mode,job:run?.id??dir,queued:marker?.queued??Date.parse(result?.queuedAt),
+      start:marker?.queued>0?marker.start:start>0?start:marker?.start,end,
       aborted:gate?.type==='build-compile'&&gate.code!==0}
     if(!marker&&run&&result) {
       row.outcome=result.code===0||result.outcome!=='passed'?result.outcome:undefined
@@ -365,7 +462,8 @@ function beginning(entry,rows,until) {
   const candidates=[entry.started,entry.first]
   for(const r of rows) {
     if(['ready','start'].includes(r.kind)) candidates.push(r.end)
-    if(['build','walk','compare','sweep'].includes(r.kind)) candidates.push(r.start,r.queued,r.end)
+    if(['build','walk','compare','sweep'].includes(r.kind)) candidates.push(r.start,r.end)
+    if(r.kind==='sweep') candidates.push(r.queued)
   }
   return Math.min(...candidates.filter(v=>v>0&&v<=until))
 }

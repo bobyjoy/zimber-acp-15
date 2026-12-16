@@ -26,7 +26,10 @@ test('tracked text readers, config, unknowns, local runtime, effective env and e
   const key = extras=>inputKey({...opts,...extras})
   let prev
   mkdirSync(join(cwd,'.planning'))
-  for (const name of ['app.ts','reader.test.ts','vitest.agent.config.ts','unknown.xyz','.planning/rules.md']) {
+  mkdirSync(join(cwd,'scripts/__tests__'),{recursive:true})
+  // Full Blueprints reads every tracked script, including the standalone checker and test.
+  for (const name of ['app.ts','reader.test.ts','vitest.agent.config.ts','unknown.xyz','.planning/rules.md',
+    'scripts/standalone-check.mts','scripts/__tests__/standalone-check.test.mts']) {
     write(name,'file')
     git('add','--','.gitignore',name)
     git('commit','-q','-m','test')
@@ -37,6 +40,15 @@ test('tracked text readers, config, unknowns, local runtime, effective env and e
     prev=now
   }
   assert.equal(key(),prev)
+  // Checkout 506 keeps this independent npm install record in the project root.
+  write('.deploy-temp-npm-ci.log','first install')
+  const withLog = key()
+  assert.match(withLog,/^[a-f0-9]{64}$/)
+  assert.notEqual(withLog,prev)
+  write('.deploy-temp-npm-ci.log','second install')
+  prev = key()
+  assert.match(prev,/^[a-f0-9]{64}$/)
+  assert.notEqual(prev,withLog)
   assert.notEqual(key({definition:['test:other']}),prev)
   assert.notEqual(key({env:{SECRET:'different'}}),prev)
   write('node_modules/vitest/vitest.mjs','changed')
