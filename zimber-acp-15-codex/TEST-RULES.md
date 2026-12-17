@@ -17,3 +17,56 @@ Codex guide (`ACP-FOR-CODEX.md#correct-tests`, not included); the cards link her
 7. Keep dev green. The author fixes any new dev failure immediately; otherwise it becomes the coordinator's next task. "Matches dev" is a temporary diagnosis. Never park it in a to-do and make every lane repeat the investigation. Repair once, verify the affected groups and refresh shared controls once on the final revision. Keep genuine pricing issues visible under step 8.
    One exactly identified failure that is already parked (for example a pricing test kept red until step 8) may skip a new stop, but only when the complete guarded result (counts, failing file, assertion and line, report and gate receipt) matches the recorded dev control. Remove that exception as soon as the test passes. The source project's check for its one parked failure is project-specific and not included.
 8. Plan test changes before coding. Overlooked consumers can break shared tests and force every lane to repeat the diagnosis. In every plan, name the behavior tests whose expectations should change, the list and count guards to revise and the shared fake or fixture shapes to update. The executor compares that list with the actual diff and the first focused failures. Record any unexpected break caused by the change as a planning miss on the progress card and fix it in the same task. Update affected consumers in the same commit as the contract. Preserve expectations for unchanged behavior.
+
+<a id="catch-up"></a>
+
+## Catch-up after a dev merge
+
+Added in 15.4. Test keys cover the whole tree, so merging dev into a tested lane used to void every pass. A new dev commit
+can leave a group's inputs intact, but tests also read files as text, so checking imports alone misses changes.
+
+1. Run Check 0 in the main checkout. Keep the original sweep plan, environment and evidence. On local dev run
+   `node scripts/codex-acp/sweep-catchup.mjs --dry <lane> <full-merge-SHA> <plan.json>` (add `--worktree` for an
+   isolated sweep), then `--run` for the guarded local chain. Without a verified decision run the normal full sweep.
+2. A pass carries only if it is an original first-parent pass with intact receipt, report and log, an unchanged selection,
+   test tools, dependencies and environment, and none of its readers changed. Readers are checked against every incoming
+   path: both names of a rename, deletions, conflicts even when the lane's side won, and the actual resolutions
+   (`sweep-readers.mjs`, which needs the `typescript` package; without it every group runs). Affected groups, uncertain
+   readers and groups near conflicts run again. Reach that cannot be bounded, or evidence older than a daily sync (24 h),
+   means the full sweep. Sets assigned to a second machine run again at the new SHA.
+3. Check the lane's `.deploy-temp/<lane>-catchup-*/` decision and result next to the original batches. Keep original SHAs
+   and times; renew the candidate's review and suite times only when its own gates pass. Rerun the build and full types
+   after a catch-up. Keep the signed-in walk and the independent review.
+
+<a id="landing-and-release"></a>
+
+## Checks before landing and before release
+
+Added in 15.4. Each lane JSON keeps two arrays of remaining check names on its current full SHA. A proven check leaves
+the list; its receipt stays.
+- `beforeLanding`: OFF proof and risks to dev. Keep the existing product gates. Land with unproven features OFF.
+- `beforeRelease`: live quality runs and checks that need new test tools. They stay on the release checklist after landing.
+
+The later of the independent review pass and the suite pass on that SHA starts a two-hour target. After it, land or record
+one `landingBlocker` with `check` (from `beforeLanding`), `owner` and `at` (the next action, zoned ISO). An expired time
+needs a new decision. First readiness is kept separately for throughput. The round report shows each lane's window and
+what is overdue (`landing-time.mjs`). The shared gate gives the next turn to the queued lane with the fewest
+`beforeLanding` checks on a verified tip, oldest ticket on ties (`heavy-priority.cjs`). Only the coordinator lands.
+
+Before any one-time live check, run its result checker on passing and failing sample output. A faulty checker can waste
+the only attempt.
+
+<a id="free-evidence-retry"></a>
+
+## Free evidence retry
+
+Added in 15.4. After a step aside, a second return needs an independent yes, with one narrow exception. When a signed-in
+walk failed because of its own checker, and only that tracked checker and its matching test changed, the worker who
+recorded the cause may retry without a reviewer. From the main checkout run
+`node scripts/codex-acp/acceptance.mjs self-check <lane> <failed-job-ID> <absolute-proof.json>`, then check dispatch.
+The proof, saved under the lane's `.deploy-temp`, records `lane`, full `sha`, the failed `job`, `scope: "evidence-only"`,
+`testMode`, `testCopy` and `reversible` true, `production` and `defect` false, `costUSD` 0, the lane-relative `checker` (a `scripts/e2e-autotest/walk-*.mjs` file),
+the previous `evidence` folder, a new `retry` folder and a TAP sample `log` with `passed`, `failed` (0) and rejected
+`badSamples` counts. The script checks all of it against the failed job's records and Git, and the next walk must use
+exactly that checker, SHA and retry folder. Paid, production or hard-to-undo steps keep their independent review.
+Approvals, queue priority and spending limits still apply. When unsure, ask for the review.

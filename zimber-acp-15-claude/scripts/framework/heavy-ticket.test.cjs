@@ -211,6 +211,17 @@ test('one-shot launch survives a real supervisor exit with no ticket or finish p
   assert.equal(lost.status,'lost')
 })
 
+test('the terminal gate keeps full type guard evidence after the active ticket disappears',t=>{
+  const {folder,root,dir,options}=fixture(t)
+  const id=execFileSync(process.execPath,[join(folder,'heavy-ticket.cjs'),'snapshot'],{...options,encoding:'utf8'})
+  const ticket=require(join(root,'.deploy-temp','gate-'+id,'heavy-ticket.cjs'))
+  ticket.open('9001-01a-0123456789-tsc',Date.now()+'000000-'+process.pid)
+  const stats={minFreeBytes:2**31+64,minFreeAt:new Date().toISOString(),sampleCount:40,maxGapMs:270}
+  ticket.close(id,0,false,undefined,stats)
+  assert.deepEqual(json(join(dir,id+'.gate.json')).typeMemory,stats)
+  assert.equal(fs.existsSync(join(dir,id+'.gate.running.json')),false)
+})
+
 test('an isolated gate records a terminal for invalid signed-in launch without starting an app',t=>{
   const {gate,dir,options}=fixture(t)
   assert.throws(()=>execFileSync(shell,[gate,'--signed-in-walk','617-test','false'],

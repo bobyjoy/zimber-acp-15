@@ -386,8 +386,8 @@ function watchers() {
 export const slotCount=names=>names.filter(s=>/^slot-[1-4]$/.test(s)).length;
 export function resourceLine(freeBytes,slots,alert='') {
   const status='RAM free '+(freeBytes/2**30).toFixed(2)+' GiB | main PC locks '+(slots??unknown)+
-    '/4 | parallel suites by measured peaks and free RAM, exclusive builds and signed-in walks'+
-    ' | guard floors for exclusive signed-in walk 2 GiB, builds and suites 4 GiB';
+    '/4 | parallel suites by measured peaks and free RAM, exclusive builds, signed-in walks and full lane type checks'+
+    ' | guard floors for walks and full lane type checks 2 GiB, builds and suites 4 GiB';
   return [status,compact(alert)].filter(Boolean).join(' | ');
 }
 function heavyStatus(latest,now) {

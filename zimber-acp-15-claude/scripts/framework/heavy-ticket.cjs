@@ -81,7 +81,7 @@ function linkedGate(owner, folder=dir, running=false) {
       (row.label===owner.label || row.label+'-'+owner.id.slice(0,8)===owner.label)) return row
 }
 
-function close(id,code,shell=false,signal) {
+function close(id,code,shell=false,signal,typeMemory) {
   if (!uuid.test(id) || !Number.isInteger(code)) throw Error('Invalid gate exit')
   if (fs.existsSync(result(id))) return
   const row = read(active(id))
@@ -92,7 +92,7 @@ function close(id,code,shell=false,signal) {
     try { process.kill(pid,0); return }
     catch (error) { if (error.code!=='ESRCH') return }
   }
-  const done = {...row,endedAt:stamp(),code}
+  const done = {...row,endedAt:stamp(),code,typeMemory}
   if (row.refusedAt) done.outcome = 'refused'
   else if (shell && signal && !row.admittedAt && !row.childPid)
     Object.assign(done,{outcome:'withdrawn',reason:signal,withdrawnAt:done.endedAt})
@@ -119,11 +119,11 @@ async function run(id,args) {
     atomic(file,row)
   }
   let code = 1
-  try { code = await require('./heavy-run.cjs').main(args,child,decision) }
+  try { code = await require('./heavy-run.cjs').main(args,child,decision,row) }
   finally {
     // WAIT is internal admission contention. An actual command exiting 76
     // already has a child, even if its ticket disappeared during the run.
-    if (code!==76 || row.admittedAt || row.childPid) close(id,code)
+    if (code!==76 || row.admittedAt || row.childPid) close(id,code,false,undefined,row.typeMemory)
   }
   return code
 }

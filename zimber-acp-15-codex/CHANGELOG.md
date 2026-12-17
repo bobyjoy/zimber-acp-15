@@ -1,5 +1,16 @@
 # ACP for Codex
 
+## 2026-12-17 — Zimber ACP 15.4
+
+Landing runs on a two-hour clock from the later of the review and suite passes on a full SHA; after it a lane lands or
+names one blocker with owner and time. Lanes split their remaining checks into `beforeLanding` (OFF proof, risks to dev)
+and `beforeRelease` (live quality runs, checks needing new tools), and the shared gate gives the next turn to the lane
+with the fewest landing checks left, exclusive walks included. After a dev merge into a tested lane, `sweep-catchup.mjs`
+keeps only passes whose readers did not change (`sweep-readers.mjs` proves it). The cause author may self-check one free,
+evidence-only walk retry on a test copy (`acceptance.mjs self-check`). Configured lanes (`ACP_SOLO_LANES`) run their full
+type check alone with a 2 GiB reserve and log their lowest free RAM; their whole slowest suite and walk build run alone,
+with 2 GiB only when 4 will not fit. Planned handbacks stop lanes cleanly. Rules: [TEST-RULES.md](TEST-RULES.md).
+
 ## 2026-12-16 — Zimber ACP 15.3
 
 Tests must be right the first time: eight [test rules](TEST-RULES.md#correct-tests) (prove red then green on real code, update

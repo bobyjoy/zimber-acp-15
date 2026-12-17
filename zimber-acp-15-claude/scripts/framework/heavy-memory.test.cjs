@@ -4,10 +4,43 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
-const { withMemory, supervise, diskPlan } = require('./heavy-memory.cjs')
+const { withMemory, supervise, diskPlan, jobType, peakFor, needFor } = require('./heavy-memory.cjs')
 
 const MiB = 1024 ** 2, GiB = 1024 ** 3, floor = 50 * GiB
 const ram = () => 10 * GiB
+test('direct Vitest sweep profiles keep generic suites separate and retain measured needs', async t => {
+  for (const [name,bytes] of [['owner-fixes',1653366784],['user-media',1357430784]]) {
+    const type = 'vitest:'+name
+    const args = ['node','node_modules/vitest/vitest.mjs','run','--config','vitest.'+name+'.config.ts',
+      '--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
+    const output = '.deploy-temp/701-batch-0123456789-mxr41dzp/'+name+'.json'
+    const cmd = [...args,'--outputFile.json='+output]
+    assert.equal(jobType(false,cmd),type)
+    assert.equal(jobType(false,[...args,'--outputFile.json=C:/lanes/acp-lane-801/'+output]),type)
+    assert.equal(jobType(true,cmd),'signed-in-walk')
+    for (const other of [args,['bash','-c',cmd.join(' ')],[...cmd,'src/a.test.ts'],
+      cmd.map(arg=>arg.replace('Workers=1','Workers=2')), cmd.map(arg=>arg.replace('vitest.'+name,'vitest.other')),
+      cmd.map(arg=>arg.replace('/'+name+'.json','/else.json')),cmd.map(arg=>arg.replace('vitest.mjs','fake.mjs'))])
+      assert.equal(jobType(false,other),'suite')
+    const {root,read} = ledger(t)
+    const data=read()
+    data.peaks.suite={bytes:7434862592,label:'example-suite-0123456789-r1'}
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),JSON.stringify(data))
+    assert.equal(needFor(peakFor(data,type)),bytes)
+    assert.equal(needFor(peakFor(data,'suite')),7434862592)
+    const attempt=(free,fn=assert.fail)=>withMemory(root,name,type,fn,()=>free,()=>'',undefined,{available:()=>floor+GiB})
+    assert.equal(await attempt(bytes+4*GiB-1),75)
+    assert.equal(read().last.refusal.shortfall,1)
+    assert.equal(await attempt(bytes+4*GiB,(sample,stop)=>{
+      assert.equal(stop,4)
+      assert.equal(read().active.shared,false)
+      sample(bytes+100)
+      return 125
+    }),125)
+    assert.deepEqual(read().peaks.suite,data.peaks.suite)
+    assert.equal(needFor(peakFor(read(),type)),Math.ceil((bytes+100)*1.1))
+  }
+})
 test('only decisions at admission report a measured shortfall, never WAIT or a child exit',async t=>{
   const {root}=ledger(t), decisions=[]
   const gate={ready:()=>false,enter(){},decision:info=>decisions.push(info)}

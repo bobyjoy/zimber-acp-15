@@ -73,3 +73,84 @@ test('bound overtaking by ticket time and keep ordinary, unknown and released tu
   save({617:{closed:true,aside},632:{started:1}})
   assert.deepEqual(order(),[a,b,c,d])
 })
+
+// Two real unmerged local refs and no external checkout, live ticket or launch.
+function ranked(t) {
+  const f=fixture(t), {root,save}=f
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid','-c','commit.gpgSign=false',...args],
+    {cwd:root,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  git('init','-q','-b','dev')
+  git('commit','--allow-empty','-qm','base')
+  git('symbolic-ref','HEAD','refs/heads/711-sample')
+  git('commit','--allow-empty','-qm','work')
+  const sha=git('rev-parse','HEAD')
+  git('worktree','add','-qb','712-sample',join(root,'second'),sha)
+  const lanes=join(root,'.planning/workstreams/dev/lanes')
+  mkdirSync(lanes,{recursive:true})
+  const write=(lane,beforeLanding,extra={})=>writeFileSync(join(lanes,lane+'.json'),JSON.stringify({
+    lane,sha,time:new Date().toISOString(),tree:lane==='711'?root:join(root,'second'),
+    beforeLanding,beforeRelease:['output','probe'],...extra
+  }))
+  save({711:{started:1},712:{started:1}})
+  write('711',['sweep','types','walk'])
+  write('712',['Jobs'])
+  return {...f,sha,write,git}
+}
+
+test('nearest exclusive drains the main PC, even beyond the old window, then admits before more suites',t=>{
+  const {root,dir,add,gate,order,sha,write}=ranked(t)
+  const held=add('711-running',0), suite=add('711-kb',1)
+  const walk=add('712-walk-'+sha.slice(0,10)+'-12345678',42), later=add('711-agent',43)
+  const marker='gate-held '+'a'.repeat(36)+'\n'
+  writeFileSync(join(dir,held),marker)
+  assert.deepEqual(order(),[held,walk,suite,later])
+  assert.equal(gate(suite).ready([]),false)
+  assert.equal(gate(later).ready([]),false)
+  assert.equal(gate(walk).ready([]),true)
+  assert.equal(readFileSync(join(dir,held),'utf8'),marker)
+  write('711',['types'],{beforeRelease:[]})
+  assert.deepEqual(order(),[held,suite,walk,later]) // tie, irrespective of release work
+  write('711',['types','walk'])
+  assert.equal(gate(suite).ready([]),false) // re-evaluate at the lock
+  const frozen=join(root,'.deploy-temp/gate-123')
+  mkdirSync(frozen)
+  copyFileSync(join(__dirname,'heavy-priority.cjs'),join(frozen,'heavy-priority.cjs'))
+  assert.deepEqual(execFileSync(process.execPath,[join(frozen,'heavy-priority.cjs'),dir],
+    {cwd:root,windowsHide:true,encoding:'utf8'}).split(/\r?\n/),[held,walk,suite,later])
+  mkdirSync(join(root,'slot-1'))
+  writeFileSync(join(root,'slot-1/owner'),'in-flight job=running\n')
+  const refill=queueGate(join(dir,later),join(root,'slot-2'),'more',root)
+  assert.equal(refill.ready([{slot:'slot-1',id:'running'}]),false)
+  rmSync(join(dir,suite))
+  assert.equal(refill.ready([{slot:'slot-1',id:'running'}]),false)
+  assert.equal(readFileSync(join(root,'slot-1/owner'),'utf8'),'in-flight job=running\n')
+})
+
+test('stale or invalid declarations, completed lanes and step-aside cannot buy priority',t=>{
+  const {add,order,write,save,git}=ranked(t)
+  const old=add('711-split',1), next=add('712-types',2)
+  assert.deepEqual(order(),[next,old])
+  for (const extra of [{sha:'a'.repeat(40)},{time:'bad'},{time:'2999-01-01T00:00:00Z'},{lane:'711'},
+    {tree:'elsewhere'},{beforeLanding:[]},{beforeLanding:[' ']},{beforeRelease:['Jobs']}]) {
+    write('712',['Jobs'],extra)
+    assert.deepEqual(order(),[old,next])
+  }
+  write('712',['Jobs'])
+  for (const entry of [{closed:true},{aside:{waiting:true,yield:true}},{aside:{waiting:false,yield:true}}]) {
+    save({711:{started:1},712:entry})
+    assert.deepEqual(order(),[old,next])
+  }
+  save({711:{started:1},712:{started:1}})
+  git('-C','second','commit','--allow-empty','-qm','moved tip')
+  assert.deepEqual(order(),[old,next])
+})
+
+test('a ticket for the previous tip or an unreadable ticket cannot jump a known queue',t=>{
+  const {add,order,dir}=ranked(t)
+  const first=add('711-kb',1), stale=add('712-walk-0000000000-12345678',2)
+  assert.deepEqual(order(),[first,stale])
+  writeFileSync(join(dir,stale),'incomplete')
+  const next=add('712-walk',3)
+  assert.deepEqual(order(),[first,stale,next])
+})

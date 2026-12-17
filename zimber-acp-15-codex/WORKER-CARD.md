@@ -4,58 +4,62 @@ On local dev read this card and your charter once, then only deltas. [Index](TOP
 
 ## Own one plan
 
-Verify owner, checkout, branch, status, gate, disk and claims. Resume saved work. NOW is generated. Retire closed lane worktrees fully merged into local dev.
+Verify owner, checkout, branch, status, gate, disk and claims. Resume saved work. Retire closed lanes fully merged into local dev.
 
-One return (≤15 lines) on done or a real blocker. Save receipts, decisions, evidence paths and excluded causes. Never poll (wait-cell and empty write_stdin too): wait once (≥5 min) or use a watcher with a measured timeout.
+One return (≤15 lines) on done or a real blocker. Save receipts, decisions, evidence paths and excluded causes. Never poll: wait once (≥5 min) or use a timed watcher.
 
-At 95% weekly only the worker nearest merge continues; others save by path, update cards and stop. No handover.
+<!-- acp-covers:2026-12-17-1455 -->
+At 95% weekly only the worker nearest merge continues; others save by path, update cards and stop. Planned handback: no new plans after the cut-off; stop by the agreed time, logging full SHA, passes, next step and blockers.
 
 ## Save and test
 
 <!-- acp-covers:2026-12-15-1822 2026-12-15-2005 -->
-Check the plan's [test changes](TEST-RULES.md#correct-tests) against the diff and the first failures; log and fix misses. Prove red then green on real code. Search every consumer. Update guards and doubles with real shapes. Derive counts. Cache scans. Measure under parallel load.
+Plans list test data, grants, access, cost and UI automation; verify access early. Match the plan's [test changes](TEST-RULES.md#correct-tests) to the diff and first failures; log and fix misses. Red then green on real code. Search every consumer. Real shapes, derived counts, cached scans. Measure under parallel load.
 
-Start ACCEPT at first prep. Fill gaps; review uncovered work independently. Prove fixes via `sweep-run.mjs --dev`, then freeze inputs. Reuse exact keys; they cover all tracked files, planning text included.
+Start ACCEPT at first prep. Independent review of uncovered work. Prove fixes via `sweep-run.mjs --dev`, then freeze inputs. Exact keys by default.
 
-Balance with `sweep-plan.mjs`; chain whole groups under the guard. Time work, gaps and proven waits apart. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work; check its receipts. Fix setup or report the cause now.
+Balance with `sweep-plan.mjs`; chain whole groups under the guard. Time work, gaps and waits. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work; check its receipts and setup.
 
 <!-- acp-covers:2026-12-15-1533 -->
-Run whole test groups before each commit; on dev include every reader of a changed path, docs and knowledge files too. Save ACP edits via `node scripts/codex-acp/acp-save.mjs -- <owned paths>`. Skip generated or unknown work.
+Run whole test groups before each commit; on dev every reader of a changed path, docs and knowledge files too. Save ACP edits via `node scripts/codex-acp/acp-save.mjs -- <owned paths>`. Skip generated or unknown work.
 
 - Commit green paths now, later fixes separately. Flag over 30 min unsaved.
 - Original sets in test mode with test keys. Retry only a valid run's failed files. Redo sealed or offline sets.
-- Use the [shared gate](SESSION-COORDINATION.md#heavy-run-admission). Parallel suites by guarded peak. Builds and walks alone. Continue light work.
-- Log command, exit, counts and stage times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
+- Use the shared gate: nearest lane next, exclusive walks included. Parallel suites by guarded peak. Builds and walks alone.
+- Log command, exit, counts and times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
 
-Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) to the coordinator now and in the lane's `question` with ID, recommendation, deadline, impact and parallel work. Only the coordinator routes packets.
+Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and in the lane's `question` with ID, advice, deadline, impact and parallel work. Only the coordinator routes packets.
 
 ## Testing a running app
 
 <!-- acp-covers:2026-12-16-1838 2026-12-16-1859 2026-12-16-2031 -->
-1. Real app, network, sign-in, database, jobs, storage and providers. No private guards, seals, offline or loopback wrappers, address blocks or remaps, fake proxies or stubs.
-2. Approved test account in test mode only. Stored keys through the app. Test fixes first. Pay only without free proof.
-3. First verify the app responds, the job server lists all functions and a signed-in page shows real data.
-4. Capture desktop and phone. Fail broken UI, controls or playback, console errors, HTTP 4xx/5xx and failed requests. Exempt only browser-canceled media range reads (keep them in the walk's request log) and designed unavailability notices; keep their evidence and verify the notice.
-5. Trace the code path before writing assertions. Dry-run early. Own ports and processes only. No private harness. Full sweep, slowest group last; quick `walk-build` (reuse matching inputs), signed-in `walk`, profiled full `types`, land locally.
-6. A safeguard must cost less than the worst loss it prevents. No test guards in app code.
-7. A merge blocker may run even over <CAP_USD> per check. <CAP_USD_RUN> per regression run quote. No balance floor. One minimal paid test at a time across lanes. Never repeat a failure unchanged. Log estimate, actual cost and both balances for the morning summary.
+1. Real app, network, sign-in, database, jobs, storage and providers. No private guards, seals, offline or loopback wrappers, address remaps, fake proxies or stubs.
+2. Approved test account in test mode; stored keys through the app. Prove fixes first. Pay only without free proof. Drive the browser walk yourself.
+3. Verify the app responds, the job server lists all functions and a signed-in page shows real data. Test a result checker on good and bad samples before a one-time run.
+4. Capture desktop and phone. Fail broken UI, controls or playback, console errors, HTTP 4xx/5xx and failed requests. Exempt only logged browser-canceled media range reads and designed unavailability notices (keep evidence, verify the notice).
+5. Trace the code path before assertions. Dry-run early. Own ports and processes only. No private harness. Full coverage, slowest group last; quick `walk-build`, signed-in `walk`, profiled full `types`.
+6. [Self-check](TEST-RULES.md#free-evidence-retry) free evidence-only retries on test copies; paid, production or hard-to-undo steps need independent review. Safeguards cost less than the loss they prevent; none in app code.
+7. A merge blocker may run even over <CAP_USD> per check. <CAP_USD_RUN> per regression run quote. No balance floor. One minimal paid test at a time across lanes; one approval, one use. Never repeat a failure unchanged. Log quote, cost and both balances for the morning.
 
-Keep your own local-app setup guide next to this card. When the local app shares real data, keep production-only scheduled jobs off on the local job server. Compare against one dev control with `compare-walk-control.mjs`. Fix lane and setup failures now. A dev match needs its author's repair now, or it is the coordinator's next task. Retry a free flake once; research before a third try. Each new failure kind gets a rule and a check.
+Keep your local-app setup guide next to this card. If the local app shares real data, keep production-only scheduled jobs off locally. Compare against one dev control with `compare-walk-control.mjs`. Fix lane and setup failures now. A dev match goes to its author now, or the coordinator next. Retry a free flake once; research before a third try. Each new failure kind gets a rule and a check.
 
-STEP ASIDE at 3 h, 3 walks or 70M tokens without a new green. Finish running jobs. Diagnose once; log the cause and the new plan. Yield the gate to closer lanes.
+STEP ASIDE at 3 h, 3 walks or 70M tokens without a new green. Finish running jobs. Diagnose once; log the cause and the plan. Yield.
 
 ## Heavy jobs and memory
 
-Pin the gate before queueing (`gate-slot.sh` snapshots itself and its helpers). Publish records atomically. Save the job ID. Diagnose a LOST job (no live owner, no result) before any retry. A withdrawn or refused job counts as waiting only. Walks start at admission.
+Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only. Walks count from admission.
 
-Guard free RAM against logged peaks. Stay responsive. Pause only own jobs; report the GB short and programs to free them. After a stop free RAM or change the job. The main PC keeps 2 GiB free for exclusive walks and 4 GiB for builds and suites; tune by measurement. Check that [pauses](../workstreams/dev/HEAVY-PAUSES.json) resume on every exit.
+<!-- acp-covers:2026-12-16-2326 2026-12-17-1202 -->
+Admit at measured peak (+10% if stopped) plus reserve; stop below the reserve, 4 GiB by default. Signed-in walks and full type checks of `ACP_SOLO_LANES` lanes run alone with 2 GiB; their whole slowest suite and walk build run alone, with 2 GiB only if 4 won't fit. Pause only own jobs. Verify [pauses](../workstreams/dev/HEAVY-PAUSES.json) resume.
 
 ## Order 19 lane catch-up
 
 From main run `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync. Merge code daily, before gates, on shared edits or >150 behind. Resolve conflicts. Honor protected notice and G1/G2.
 
-Only its owner edits the lane JSON. At every review or stop, log the full SHA, scope, next action and evidence. Fix or log deadline risks.
+<!-- acp-covers:2026-12-17-1510 -->
+After a [dev merge](TEST-RULES.md#catch-up) keep passes only for unchanged reads. Rerun affected and conflict groups, build and types. Stale or unbounded means full.
 
-Per SHA log independent `reviewPassedAt`, lane `suitesPassedAt` (zoned ISO), the coordinator's `landingDecision` (solo/combined) and `candidateSha` that round; clear them when the SHA changes. [Combine and land today](COORDINATOR-START.md#order-19-landing-sequence) (<3 h). Only the coordinator lands.
+<!-- acp-covers:2026-12-17-1424 -->
+Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO), `landingDecision` and `candidateSha` that round; keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands.
 
-Land finished features ON per the [release policy](COORDINATOR-START.md#release-policy). Log pending or failed checks and OFF reasons. Walk when eligible after the service is proven.
+Land finished features ON per the [release policy](COORDINATOR-START.md#release-policy). Log failures and OFF reasons. Walk after the service is proven.

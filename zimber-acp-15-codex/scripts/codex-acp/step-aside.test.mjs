@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {DatabaseSync} from 'node:sqlite'
 import {appendFileSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -160,3 +162,78 @@ test('report repeats all open holds, honors active assignments and lets closed l
   assert.match(acceptanceReport(root,data,next,{landing},now+hour),/STEP ASIDE 617 #1/)
   assert.equal(next['617'].aside.since,landing['617'].aside.since)
 })
+
+function retryScenario(t,mixed) {
+  const root=fixture(t),id='718',worker=randomUUID(),old=process.env.CODEX_THREAD_ID
+  t.after(()=>{if(old) process.env.CODEX_THREAD_ID=old; else delete process.env.CODEX_THREAD_ID})
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid','-c','commit.gpgSign=false',...args],{cwd:root,windowsHide:true,encoding:'utf8'}).trim()
+  const put=(name,value)=>{
+    const file=join(root,name)
+    mkdirSync(join(file,'..'),{recursive:true})
+    writeFileSync(file,typeof value==='string'?value:JSON.stringify(value))
+    return file
+  }
+  git('init','-q','-b',id+'-retry')
+  const checker='scripts/e2e-autotest/walk-sample.mjs'
+  put(checker,'original')
+  git('add','--',checker);git('commit','-qm','walk')
+  const head=git('rev-parse','HEAD')
+  put(checker,'updated checker')
+  git('commit','-qam','evidence only')
+  const sha=git('rev-parse','HEAD'),job=randomUUID(),end=Date.now()-10000,now=end+2000
+  const evidence='.deploy-temp/718-sweep/jobs',retry='.deploy-temp/718-sweep/jobs-next',log='.deploy-temp/samples.log'
+  const label=id+'-walk-'+head.slice(0,10)+'-'+job.slice(0,8)
+  const result={id:job,lane:id,label,code:1,outcome:'failed',endedAt:new Date(end),admittedAt:new Date(end-1000)}
+  put('.deploy-temp/heavy-completions/'+job+'.json',result)
+  put(evidence+'/run.json',{id:job,lane:id,mode:'walk',head,extra:checker,cwd:root,label})
+  put(evidence+'/result.json',{...result,gate:{type:'signed-in-walk:next-start',code:1}})
+  const episode={since:end,n:2,waiting:true,reason:'3 walks+walk failed',yield:true,ahead:['719']}
+  put('.deploy-temp/round-state.json',{landing:{718:{first:end-9000},719:{first:end-8000}}})
+  note(root,id,{...cause(episode,end+1),author:worker})
+  const proof={lane:id,sha,job,checker,scope:'evidence-only',testMode:true,testCopy:true,reversible:true,
+    production:false,defect:false,costUSD:0,evidence,retry,log,passed:3,failed:0,badSamples:2}
+  put(log,'# pass 3\n# fail 0\n')
+  const submit=(extra={})=>decision(root,'self-check',id,job,put('.deploy-temp/proof.json',{...proof,...extra}),now)
+  if(mixed) {
+    process.env.CODEX_THREAD_ID=worker
+    put('src/application.js','a real change')
+    git('add','--','src/application.js')
+    assert.throws(()=>submit())
+    git('commit','-qm','changed product')
+    assert.throws(()=>submit({sha:git('rev-parse','HEAD')}))
+    return
+  }
+  process.env.CODEX_THREAD_ID=randomUUID()
+  assert.throws(()=>submit())
+  process.env.CODEX_THREAD_ID=worker
+  assert.throws(()=>assertCanWalk(root,id,now),/independent yes/)
+  for(const extra of [{costUSD:1},{testMode:false},{testCopy:false},{production:true},{reversible:false},
+    {defect:true},{scope:'product'},{sha:head},{job:randomUUID()},{checker:'scripts/other.mjs'},
+    {failed:1},{passed:0},{badSamples:0},{log:'../other.log'},{retry:evidence},{paid:true}])
+    assert.throws(()=>submit(extra))
+  put(log,'# pass 3\n# fail 1\n')
+  assert.throws(()=>submit())
+  put(log,'# pass 3\n# fail 0\n')
+  put('.deploy-temp/heavy-completions/'+job+'.json',{...result,admittedAt:undefined})
+  assert.throws(()=>submit())
+  put('.deploy-temp/heavy-completions/'+job+'.json',result)
+  const row=submit()
+  note(root,id,{...row,worker:randomUUID()})
+  assert.throws(()=>assertCanWalk(root,id,now),/independent yes/)
+  note(root,id,row)
+  const aside=currentPolicy(root,id,now+1).aside
+  assert.equal(aside.via,'worker self-check')
+  assert.equal(aside.yield,true)
+  assert.equal(aside.causeAt,end+1)
+  assert.throws(()=>submit())
+  decision(root,'dispatch',id,null,null,now+1)
+  const next={mode:'walk',lane:id,sha,cwd:root,extra:checker,evidence:join(root,retry)}
+  assertCanWalk(root,id,now+1,next)
+  for(const change of [{sha:head},{evidence:join(root,evidence)},{extra:'scripts/other.mjs'}])
+    assert.throws(()=>assertCanWalk(root,id,now+1,{...next,...change}))
+  note(root,id,failed(now+2))
+  assert.throws(()=>assertCanWalk(root,id,now+3,next),/Acceptance pause/)
+}
+test('only the cause author can resume the same failed free walk for an evidence-only fix on a test copy',t=>retryScenario(t,false))
+test('a staged or saved product edit requires independent review despite a favorable declaration',t=>retryScenario(t,true))

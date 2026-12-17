@@ -40,6 +40,40 @@ test('decide on both exact-tip passes, retain first ready through fixes and meas
   assert.match(fourth.report,/617 dev@bbbbbbbbbb 181m MISS/);
 });
 
+test('all-green clock uses exact 624 suite evidence and one actionable overdue landing blocker',()=>{
+  const head='1234567890abcdef1234567890abcdef12345678', id='624'
+  const row={lane:id,sha:head,time:'2026-12-17T14:24:00+03:00',reviewPassedAt:'2026-12-17T07:45:52.721Z',
+    suitesPassedAt:'2026-12-17T10:19:56.633Z',beforeLanding:['Jobs'],beforeRelease:['R1','R2','R3']}
+  const due=Date.parse(row.suitesPassedAt)+2*hour
+  const prior={landing:{624:{first:1797487170522}}}
+  const sample=(now,previous,patch={},tip=head)=>render({...fixture,now,previous,data:{...data,
+    statuses:{624:{...row,...patch}},phases:{rows:[{id,head:tip}]}}})
+  const early=sample(due-1,prior)
+  assert.equal(early.state.landing[id].first,prior.landing[id].first)
+  assert.match(early.report,/all-green→dev 2h .*624 open 119m elapsed .*13:19:56→15:19:56 local time/)
+  assert.doesNotMatch(early.report,/624 open .*MISS/)
+  const landingBlocker={check:'Jobs',owner:'lead624_jobs',at:'2026-12-17T15:40:00+03:00'}
+  const late=sample(due+1,early.state,{landingBlocker})
+  assert.match(late.report,/624 open 120m MISS .*Jobs .*lead624_jobs .*15:40:00 local time/)
+  for (const bad of [null,[landingBlocker],{...landingBlocker,check:'R1'},{...landingBlocker,owner:' '},
+    {...landingBlocker,at:'15:40'},{...landingBlocker,at:row.time}])
+    assert.match(sample(due+1,early.state,{landingBlocker:bad}).report,/624 open 120m MISS .*land or name one blocker, owner and time/)
+  assert.match(sample(due+1,early.state,{beforeLanding:[]}).report,/624 open 120m MISS .*land now/)
+  assert.doesNotMatch(sample(due+1,early.state,{landingBlocker},'b'.repeat(40)).report,/13:19:56→|lead624_jobs/)
+  const arrival={at:due-1,commit:'c'.repeat(40)}
+  const closed=render({...fixture,now:due+10,previous:late.state,data:{...data,statuses:{624:row},
+    phases:{rows:[],landed:[id],landedHeads:{624:head}},arrival:()=>arrival}})
+  assert.match(closed.report,/624 dev@cccccccccc 119m met/)
+  const tip='d'.repeat(40)
+  for (const previous of [closed.state,{}]) {
+    const after=render({...fixture,now:due+100,previous,data:{...data,statuses:{624:{sha:tip,time:row.time,
+      landedCandidate:{sha:head,reviewPassedAt:row.reviewPassedAt,suitesPassedAt:row.suitesPassedAt}}},
+      phases:{rows:[{id,head:tip,followup:{arrival}}]}}})
+    assert.match(after.report,/624 dev@cccccccccc 119m met/)
+    assert.doesNotMatch(after.report,/624 open|land now/)
+  }
+})
+
 test('check every open row against the live numbered order, including engine and unreadable rows',()=>{
   const order=parseLandingOrder([
     '<!-- acp-merge-order -->','| 2 | 631 | Chat |','| 1 | 627 | Viewer |',
@@ -609,18 +643,18 @@ test('unchanged packet payloads are omitted and long changes preserve merge stat
 test('orphaned pause stays on the resources line through unchanged rounds and clears on recovery',()=>{
   const alert='ORPHANED PAUSE\n633';
   const resources=resourceLine(7*2**30,0,alert);
-  assert.match(resources,/parallel suites.*measured peaks.*exclusive builds and signed-in walks/);
+  assert.match(resources,/parallel suites.*measured peaks.*exclusive builds, signed-in walks and full lane type checks/);
   assert.doesNotMatch(resources,/big-test limit/);
   const first=render({...fixture,resources});
   const next=render({...fixture,resources,previous:first.state});
   assert.match(next.report,/BOARD unchanged/);
   for (const {report} of [first,next]) {
-    assert.match(report,/^RAM free 7\.00 GiB .*exclusive signed-in walk 2 GiB, builds and suites 4 GiB \| ORPHANED PAUSE 633$/m);
+    assert.match(report,/^RAM free 7\.00 GiB .*walks and full lane type checks 2 GiB, builds and suites 4 GiB \| ORPHANED PAUSE 633$/m);
     assert.equal(report.match(/ORPHANED PAUSE/g).length,1);
     assert.ok(report.trim().split('\n').length<=40);
   }
   const clear=render({...fixture,resources:resourceLine(8*2**30,0,''),previous:next.state});
-  assert.match(clear.report,/^RAM free 8\.00 GiB .*exclusive signed-in walk 2 GiB, builds and suites 4 GiB$/m);
+  assert.match(clear.report,/^RAM free 8\.00 GiB .*walks and full lane type checks 2 GiB, builds and suites 4 GiB$/m);
   assert.doesNotMatch(clear.report,/ORPHANED PAUSE|^RAM .*running walk stop 2 GiB/m);
   assert.match(resourceLine(7*2**30,1,'running walk stop 2 GiB'),/builds and suites 4 GiB \| running walk stop 2 GiB$/);
 });

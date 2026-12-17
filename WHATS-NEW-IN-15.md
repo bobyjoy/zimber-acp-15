@@ -1,5 +1,78 @@
 # What is new in Zimber ACP 15
 
+## Version 15.4 (17 December 2026)
+
+Codex side and the shared heavy-job scripts: brought up to date with the source project as of 17 December 2026 (its commit
+a939ab6015), merged three-way so the 15.1 to 15.3 package edits stay. In the source project that day, merging dev into a
+tested lane voided every earlier pass and forced full sweeps again; the "first ready" landing clock started before a lane
+was actually all green; suites refilled the shared gate ahead of a lane that was one walk from landing; idle-machine RAM
+blocked the biggest exclusive sweep; an evidence-only checker fix needed a separate reviewer before a free retry; and owner
+decisions surfaced overnight, after planning. The changes below answer those problems.
+- **Landing clock and two check lists.** A lane's JSON card now keeps two lists of remaining check names on its current
+  full SHA: `beforeLanding` (proof that unfinished features are OFF, and risks to dev) and `beforeRelease` (live quality
+  runs and checks that need new test tools; they stay on the release checklist after landing). The later of the
+  independent review pass and the suite pass starts a two-hour target. After it the lane lands, or records one
+  `landingBlocker` with the check, an owner and a time. The round report (`landing-time.mjs`) shows each open lane's window;
+  once the two hours have passed it says "land now" when nothing is left, shows the named blocker, or asks to land or name
+  one. A lane still on the old first-ready clock is shown separately.
+- **Nearest lane first in the gate queue** (`zimber-acp-15-claude/scripts/framework/heavy-priority.cjs`). At each admission
+  the queue compares waiting lanes by how many `beforeLanding` checks are left on a verified tip (the lane card must match
+  an unmerged local branch and its registered worktree) and moves the nearest one to the head, oldest ticket on ties. A
+  queued exclusive walk then keeps the head while running suites finish, so another suite cannot refill the slot. A stale
+  card, an unreadable ticket or a ticket for an older tip earns nothing. Without verified counts the 15.2 bounded step aside
+  still applies.
+- **Catch-up after a dev merge** (new `sweep-catchup.mjs` and `sweep-readers.mjs` in `zimber-acp-15-codex/scripts/codex-acp/`).
+  For a resolved merge of dev into a tested lane, `sweep-catchup.mjs --dry|--run <lane> <merge-SHA> <plan.json>` works out
+  every path the merge brought in (both names of a rename, deletions, conflicts even when the lane's side won, and the
+  actual resolutions). It keeps a group's earlier pass, at its original age, only when the receipt, report and log are
+  intact, tools, dependencies and environment match, and `sweep-readers.mjs` proves that none of the group's test files,
+  their imports or the files they read as text changed. Everything else, and everything after a broad change or with
+  evidence older than 24 hours, runs through the normal sweep runner. The build and full type check always run again. It
+  writes its decision and result next to the original batches and never issues a green by itself.
+- **Free evidence retry** (`acceptance.mjs self-check`, `step-aside.mjs`). After a step aside a second return still needs an
+  independent yes, except in one narrow case: a signed-in walk failed because of its own checker, and only that tracked
+  checker and its test changed. Then the worker who recorded the cause may retry once with a proof file (test mode, test
+  copy, reversible, no production, no defect, zero cost, samples that pass and samples the checker correctly rejects). The
+  script checks the proof against the failed job's records and Git, and the next walk must use exactly that checker, commit
+  and evidence folder. Paid, production or hard-to-undo steps keep their reviewer.
+- **Memory admission for exclusive jobs** (`heavy-run.cjs`, `heavy-memory.cjs`, `heavy-ticket.cjs`). Admission is the
+  measured peak (plus 10% if the last run was stopped) plus a reserve, and the job is stopped if free RAM falls below the
+  reserve; the reserve is 4 GiB by default. New: for lanes you name in `ACP_SOLO_LANES`, the exact full type check runs
+  alone with a 2 GiB reserve and needs a measured peak, and its lowest free RAM, sample count and longest sampling gap are
+  saved in the job's ticket. The same lanes' whole sweep of the slowest suite and their detached walk build run alone and
+  drop to 2 GiB only when 4 GiB will not fit. Two direct Vitest configs without an npm script get their own peak keys, and
+  a small table of example baselines sets the lowest need they plan with.
+- **Smaller rule changes in the cards:** a planned handback (no new plans after a cut-off, clean stops with full SHA, passes,
+  next step and blockers, then the handback note); `round-wake.mjs --finish` only for a weekly stop; plans list the test
+  data, grants, access, cost and UI automation they need; test a result checker on good and bad samples before a one-time
+  live run; a separate service package runs its own tests when its inputs change; an approval covers one quoted action
+  once; before the owner sleeps, batch the next eight hours of decisions. The new detailed rules are in
+  `zimber-acp-15-codex/TEST-RULES.md` (catch-up, checks before landing and release, free evidence retry).
+- **Left out:** the source project's private handback card (owner orders with times, lane names, prices) and its session
+  coordination card; their general rules are in the cards and `TEST-RULES.md`. Inside shipped files: the source project's
+  lane and worktree table and its side-project checkout path (now `ACP_SOLO_LANES`), one reviewed scheduler revision pinned
+  by commit and file hashes (the package starts with an empty list), and real job labels in the baselines.
+- **Package-only changes:**
+  - `heavy-run.cjs` reads the solo-reserve lanes from `ACP_SOLO_LANES` (JSON; default none) instead of a fixed table;
+    `ACP_MAIN_REPO` and `ACP_LANE_PARENT` locate the main checkout and the lane worktrees as elsewhere. Its tests pass a
+    synthetic table.
+  - `sweep-catchup.mjs` keeps reviewed scheduler-only changes in `reviewedQueueChanges` (empty) and reads `ACP_BASH`,
+    `ACP_LANE_PARENT` and the Claude-side scripts through `layout.mjs`, like `sweep-run.mjs`.
+  - `sweep-readers.mjs` loads without the `typescript` package; every reader proof then fails closed and the whole group
+    runs. Its test builds a small Vitest config in a temp folder instead of reading the source project's own sources.
+  - `landing-time.mjs` imports the Claude-side `heavy-priority.cjs` through `layout.mjs`.
+  - A config name that named a product feature is now `user-media`; fixtures use synthetic commits, ids, lanes and paths.
+- **Card sizes:** `COORDINATOR-START.md` is 9.4 KB against its own 8 KB cap and `WORKER-CARD.md` 6.0 KB against 5 KB, about
+  as in 15.3 although both gained rules. `TEST-RULES.md` grew to 7.2 KB with the three new sections.
+- **Tests.** In `scripts/codex-acp`, 259 of 271 tests pass. 5 failures (all in `round-efficiency.test.mjs`) fail the same
+  way in the source project's committed code; the other 7 are the catch-up and reader-proof tests, which need the
+  `typescript` package. With `typescript` installed those 12 pass. In `scripts/framework`, 70 of 73 pass and 1 is skipped; of
+  the 2 failures one needs the `typescript` package and the other the `next` package, as before. `gate-slot.test.sh`: 23 of 23 pass (two
+  of its memory tests depend on the machine's free RAM staying above the 4 GiB reserve). The exchange inbox test still needs
+  a project planning file, as in 15.2.
+- **Version strings.** `zimber-acp-15-codex/VERSION` now says 15.4. The Claude side's `.claude/get-shit-done/VERSION` stays
+  `1.11.1-acp.13`; the GSD-ACP files under `.claude/` did not change in this version.
+
 ## Version 15.3 (16 December 2026)
 
 Codex side: brought up to date with the source project as of 16 December 2026 (its commit 75fdcd67ee), merged three-way so

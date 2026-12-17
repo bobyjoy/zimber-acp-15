@@ -5,13 +5,15 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
 - `AGENTS.md`: the top-level rules Codex reads first (inbox check, handover, local-only delivery, spending caps).
 - `COORDINATOR-START.md`: the one card for the coordinator (dispatch, wakes, landing order, five merge checks).
 - `WORKER-CARD.md`: the one card for a worker (own one plan, save early, test with the heavy-job lock, one hand-back).
-- `TEST-RULES.md`: the eight rules that make a test right the first time; both cards link to it (new in 15.3).
+- `TEST-RULES.md`: the eight rules that make a test right the first time; both cards link to it (new in 15.3). Since 15.4
+  also the catch-up after a dev merge, the checks before landing and before release, and the free evidence retry.
 - `TOPIC-INDEX.md`, `LESSONS.md`, `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
 - `leads/EXAMPLE-lane-charter.md`: one example lane charter.
 - `scripts/codex-acp/`: tools for status, lane admission (is the lane current with the main branch), round reports, capacity
   watch, wakes and receipts, the landing timeline (`acceptance.mjs`), step aside, test-group planning (`sweep-plan.mjs`,
-  `sweep-run.mjs`), rule saving (`acp-save.mjs`), lost-job checks (`heavy-jobs.mjs`) and an isolated sweep for a protected
-  lane (`sweep-worktree.mjs`). Run a test with `node --test scripts/codex-acp/<name>.test.mjs`.
+  `sweep-run.mjs`), rule saving (`acp-save.mjs`), lost-job checks (`heavy-jobs.mjs`), an isolated sweep for a protected
+  lane (`sweep-worktree.mjs`) and a catch-up sweep after a dev merge (`sweep-catchup.mjs` with `sweep-readers.mjs`, new in
+  15.4; the reader proof needs the `typescript` package, and without it every group runs). Run a test with `node --test scripts/codex-acp/<name>.test.mjs`.
 
 Layout and settings (15.2):
 - In a project, `scripts/codex-acp/` and `scripts/framework/` sit side by side, and the inbox script from `exchange/scripts/`
@@ -21,6 +23,9 @@ Layout and settings (15.2):
   checkout's parent), `ACP_BASH` (Git Bash on Windows), `ACP_RESERVED_PORTS` (ports a lane may not use; default `3000,8288`).
 - `ACP_DISK_GROWTH_MIB` (15.3): a measured disk growth in MiB for the next heavy command. Without it the gate estimates from
   logged peaks; admission always keeps 50 GiB free plus what running jobs may still write.
+- `ACP_SOLO_LANES` (15.4): a JSON object naming the lanes whose exact full type check runs alone with a 2 GiB reserve, and
+  whose whole slowest suite or walk build runs alone (2 GiB only when 4 GiB will not fit). Format and fields are in the
+  comment above `soloConfig()` in `zimber-acp-15-claude/scripts/framework/heavy-run.cjs`. Default: none.
 - Several scripts count days and print times in UTC+3, the source project's time zone. Search for `3*hour` and `+03:00`
   and change them for yours.
 

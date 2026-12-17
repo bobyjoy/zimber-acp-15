@@ -410,7 +410,7 @@ async function supervise(job) {
         reuseCheck(job)?.id===job.reusedCheck.id)
     } else startCheck(job)
   }
-  if (mode === 'walk' && !job.reusedCheck) require(codexAcp('acceptance.mjs')).assertCanWalk(root, job.lane)
+  if (mode === 'walk' && !job.reusedCheck) require(codexAcp('acceptance.mjs')).assertCanWalk(root, job.lane, Date.now(), job)
   atomic(path.join(evidence, 'run.json'), { ...job, head, node: process.version })
   if (job.reusedCheck) {
     return finish(job, { mode, checkKey:job.checkKey, reusedCheck:job.reusedCheck, code:0, outcome:'passed' })

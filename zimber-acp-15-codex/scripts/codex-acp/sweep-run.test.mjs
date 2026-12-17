@@ -13,9 +13,12 @@ const plan = {sets:[mainPc('blueprints'), mainPc('agent+blueprints-b'), mainPc('
 test('chains original local scripts only, preserving whole groups with full Blueprints last', () => {
   const {commands, secondPc} = localGroups(plan,scripts)
   assert.deepEqual(secondPc,['drafts+model-tiers'])
-  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:blueprints:b','suite','test:blueprints'])
+  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:blueprints:b','vitest:owner-fixes','test:blueprints'])
   assert.deepEqual(commands[0].args,['npm.cmd','run','test:agent','--'])
   assert.deepEqual(commands[2].args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.owner-fixes.config.ts'])
+  const [user] = localGroups({sets:[mainPc('user-media')]},scripts).commands
+  assert.equal(user.type,'vitest:user-media')
+  assert.deepEqual(user.args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.user-media.config.ts'])
 })
 
 test('rejects arbitrary commands, lifecycle hooks and partial or overlapping sets before launching', () => {

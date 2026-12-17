@@ -5,8 +5,14 @@ const { spawn } = require('node:child_process')
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
-const { run, launch, queueGate, groupBytes, timedStage } = require('./heavy-run.cjs')
+const { run, launch, queueGate, groupBytes, timedStage, fullTypes, soloCapacity } = require('./heavy-run.cjs')
 const { withMemory: admit, supervise, pauseAlert, jobType, needFor } = require('./heavy-memory.cjs')
+// A synthetic lane table (ACP_SOLO_LANES in real use): 701-703 run their whole slowest suite alone, 703 also its walk
+// build, 704 only its full type check; 9001 is another checkout whose plain tsc run is its full type check.
+const lanes = {main:'C:/main-repo', parent:'C:/lanes', trees:{701:'801',702:'802',703:'803',704:'804'},
+  suite:['701','702','703'], walkBuild:['703'], tsc:{9001:'D:/other-repo'}}
+const solo = (ticket,args,cwd,scripts) => soloCapacity(ticket,args,cwd,scripts,lanes)
+const full = (ticket,argv,cwd) => fullTypes(ticket,argv,cwd,lanes)
 
 const shell = process.platform === 'win32'
   ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '/bin/bash'
@@ -35,6 +41,160 @@ function ledger(t, data) {
   writeFileSync(file, JSON.stringify({ pauses: [], ...data }))
   return { root, load: () => JSON.parse(readFileSync(file)) }
 }
+
+test('solo capacity matches only configured lanes’ full original Blueprints sweeps and detached walk builds', () => {
+  const scripts = {'test:blueprints':'vitest run --config vitest.blueprints.config.ts'}
+  for (const [lane,tree] of Object.entries({701:801,702:802,703:803,704:804})) {
+    const cwd='C:/lanes/acp-lane-'+tree, group='0123456789-mxr41dzp'
+    const ticket={lane,label:lane+'-blueprints-'+group}
+    const args=['bash','npm.cmd','run','test:blueprints','--','--no-cache','--allowOnly=false',
+      '--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
+    const output='.deploy-temp/'+lane+'-batch-'+group+'/blueprints.json'
+    const original=[...args,'--outputFile.json='+output]
+    const allowed=lane==='704' ? undefined : 'blueprints'
+    assert.equal(solo(ticket,original,cwd,scripts),allowed)
+    const detached=cwd+'/.deploy-temp/sweep-0123456789ab'
+    const isolated=[...args,'--outputFile.json='+cwd+'/'+output]
+    assert.equal(solo(ticket,isolated,detached,scripts),allowed)
+    assert.equal(solo(ticket,isolated,detached+'0',scripts),undefined)
+    assert.equal(solo(ticket,original,'C:/main-repo',scripts),undefined)
+    assert.equal(solo({...ticket,label:ticket.label+'x'},original,cwd,scripts),undefined)
+    for (const change of [{'test:blueprints':'echo bad'},{'pretest:blueprints':'echo bad'},{'posttest:blueprints':'echo bad'}])
+      assert.equal(solo(ticket,original,cwd,{...scripts,...change}),undefined)
+    for (const bad of [[...original,'--watch'],['bash','bash','-c',original.join(' ')],
+      original.map(a=>a.replace('test:blueprints','test:blueprints:b')),original.map(a=>a.replace('Workers=1','Workers=2'))])
+      assert.equal(solo(ticket,bad,cwd,scripts),undefined)
+    const walk={lane,parent:'cccccccc-dddd-4eee-8fff-000000000000',label:lane+'-walk-build-0123456789-cccccccc'}
+    const next=['node','--max-old-space-size=12288','node_modules/next/dist/bin/next','build','--experimental-build-mode']
+    const stages=['--landing-build','bash','--walk-build',...next,'compile','--next-stage',...next,'generate']
+    assert.equal(solo(walk,stages,cwd),lane==='703'?'walk-build':undefined)
+    for (const bad of [[...stages,'--watch'],stages.slice(1),stages.filter(a=>a!=='--walk-build'),
+      stages.map(a=>a.replace('next/dist','fake/dist')),stages.slice(0,-1)])
+      assert.equal(solo(walk,bad,cwd),undefined)
+    assert.equal(solo({...walk,parent:undefined},stages,cwd),undefined)
+    assert.equal(solo(walk,stages,detached),undefined)
+  }
+})
+
+test('solo capacity uses 4 GiB when possible and 2 GiB only on shortfall, never without a peak or with peers', async t => {
+  const GiB=1024**3
+  for (const type of ['test:blueprints','typescript','build-compile','build-generate']) {
+    const capacity=type==='test:blueprints'?'blueprints':'walk-build'
+    const need=type==='test:blueprints'?7588843520:1100
+    const {root,load}=ledger(t,{peaks:{[type]:{bytes:1000,stopped:true},'test:a':{bytes:100}}})
+    const gate={capacity,ready:()=>true,enter(){}}
+    const attempt=(free,fn=assert.fail)=>withMemory(root,'solo',type,fn,()=>free,()=>'',gate)
+    assert.equal(await attempt(need+2*GiB-1),75)
+    assert.equal(load().last.refusal.shortfall,1)
+    for (const extra of [2*GiB,4*GiB-1,4*GiB]) {
+      assert.equal(await attempt(need+extra,async (_,stop)=>{
+        assert.equal(stop,extra===4*GiB?4:2)
+        assert.equal(load().active.stopGiB,stop)
+        assert.equal(load().active.shared,false)
+        assert.equal(load().active.need,need)
+        assert.equal(await withMemory(root,'peer','test:a',assert.fail,()=>boundary*6),76)
+        return 0
+      }),0)
+    }
+    assert.equal(await withMemory(root,'peer','test:a',async ()=>{
+      assert.equal(await attempt(boundary*6),76)
+      return 0
+    },()=>boundary*6),0)
+    assert.equal(await withMemory(root,'regular',type,assert.fail,()=>need+4*GiB-1,()=>''),75)
+    if (type!=='test:blueprints') {
+      const empty=ledger(t,{peaks:{}})
+      await assert.rejects(withMemory(empty.root,'empty',type,assert.fail,()=>boundary*6,()=>'',gate),/measured peak/)
+    }
+  }
+})
+
+test('only configured lanes’ pinned full type commands qualify for the solo reserve', () => {
+  const id = 'eeeeeeee-ffff-4000-8111-222222222222', parent = 'cccccccc-dddd-4eee-8fff-000000000000'
+  const file = '/c/main-repo/.deploy-temp/gate-' + id + '/next-16-typecheck.cjs'
+  const next = ['node','--max-old-space-size=12288',file]
+  for (const [lane,tree] of Object.entries({701:801,704:804,702:802,703:803})) {
+    const cwd = 'C:\\lanes\\acp-lane-' + tree
+    const ticket = {id,lane,parent,label:lane+'-types-0123456789-cccccccc'}
+    assert.equal(full(ticket,next,cwd),true)
+    assert.equal(full(ticket,[...next.slice(0,2),file.replace('/c/','C:/')],cwd),true)
+    for (const change of [{parent:undefined},{label:lane+'-split-0123456789'},
+      {label:lane+'-types-test-cccccccc'},{lane:'705'},{id:parent}]) {
+      assert.equal(full({...ticket,...change},next,cwd),false)
+    }
+    for (const args of [[...next,'--watch'],['bash','-c',next.join(' ')],
+      ['npm.cmd','run','test:types','--',file],['node','heavy-tsc-changes.cjs'],
+      ['npx.cmd','--no-install','tsc','--noEmit'],[...next.slice(0,2),'other/next-16-typecheck.cjs']]) {
+      assert.equal(full(ticket,args,cwd),false)
+    }
+    assert.equal(full(ticket,next,'C:/main-repo'),false)
+    assert.equal(full(undefined,next,cwd),false)
+  }
+  const engine = {id,lane:'9001',label:'9001-01a-0123456789-tsc'}
+  const cwd = 'D:\\other-repo'
+  const args = ['npx.cmd','--no-install','tsc','--noEmit']
+  assert.equal(full(engine,args,cwd),true)
+  assert.equal(full(engine,[...args,'--tsBuildInfoFile','.deploy-temp/9001-01a/green-a.tsbuildinfo'],cwd),true)
+  for (const argv of [[...args,'--project','small'],[...args,'--watch'],[...args,'--noCheck'],
+    ['npm.cmd','run','test:types'],['bash','-c',args.join(' ')],next]) {
+    assert.equal(full(engine,argv,cwd),false)
+  }
+  assert.equal(full(engine,args,'C:/lanes/acp-lane-802'),false)
+})
+
+test('full types reserve measured need plus 2 GiB and exclude other jobs in both directions', async t => {
+  for (const type of ['build-types','typescript']) {
+    const {root,load} = ledger(t,{peaks:{[type]:{bytes:1000,stopped:true},'test:a':{bytes:100}}})
+    const gate = {fullTypes:true, ready:()=>true, enter:()=>{}}
+    const attempt = (free,execute=assert.fail) => withMemory(root,'full',type,execute,()=>free,()=>'',gate)
+    const reserve = boundary / 2
+    assert.equal(await attempt(reserve + 1099),75)
+    assert.equal(load().last.refusal.shortfall,1)
+    assert.equal(await attempt(reserve + 1100,async (observe,stop,stats)=>{
+      assert.equal(stop,2)
+      assert.equal(load().active.shared,false)
+      assert.equal(load().active.need,1100)
+      assert.equal(stats.minFreeBytes,null)
+      assert.equal(await withMemory(root,'suite','test:a',assert.fail,()=>boundary*5),76)
+      observe(2000)
+      return 0
+    }),0)
+    assert.equal(load().last.stopGiB,2)
+    assert.equal(load().last.typeMemory.sampleCount,0)
+    assert.equal(await withMemory(root,'suite','test:a',async ()=>{
+      assert.equal(await attempt(boundary*5),76)
+      return 0
+    },()=>boundary*5),0)
+    assert.equal(await withMemory(root,'preflight',type,assert.fail,()=>reserve+2000,()=>''),75)
+    assert.equal(load().last.stopGiB,4)
+    assert.equal(load().last.typeMemory,undefined)
+    const empty = ledger(t,{peaks:{}})
+    await assert.rejects(withMemory(empty.root,'full',type,assert.fail,()=>boundary*5,()=>'',gate),/measured peak/)
+  }
+})
+
+test('full types retain direct guard samples through a stop, with no second memory read',async () => {
+  const reserve=boundary/2, stats={minFreeBytes:null,sampleCount:0,maxGapMs:0}
+  const values=[reserve+1200,reserve,reserve+100,reserve-1]
+  let reads=0
+  const code=await run(shell,['bash','-c','sleep 7'],()=>values[reads++],50,undefined,2,undefined,stats)
+  assert.equal(code,125)
+  assert.equal(reads,4)
+  assert.equal(stats.sampleCount,reads)
+  assert.equal(stats.minFreeBytes,reserve-1)
+  assert.ok(Date.parse(stats.minFreeAt)>0)
+  assert.ok(stats.maxGapMs>=40)
+})
+
+test('a completed type check reports the lowest actual reading even when memory recovers',async () => {
+  const reserve=boundary/2, stats={minFreeBytes:null,sampleCount:0,maxGapMs:0}
+  let reads=0
+  const code=await run(shell,['bash','-c','sleep 0.6'],()=>++reads===2?reserve:reserve+300,40,undefined,2,undefined,stats)
+  assert.equal(code,0)
+  assert.ok(reads>2)
+  assert.equal(stats.sampleCount,reads)
+  assert.equal(stats.minFreeBytes,reserve)
+  assert.ok(stats.maxGapMs>0)
+})
 
 test('only measured named suites share, with the live floor plus every reserved peak', async t => {
   const peak = {bytes:1000}

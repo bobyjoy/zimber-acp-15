@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, writeFileSync, utimesSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { withMemory, supervise, jobType, NEXT_START_WALK } = require('./heavy-memory.cjs')
+const { withMemory, supervise, jobType, sweepOutput, NEXT_START_WALK } = require('./heavy-memory.cjs')
 const { queueOrder } = require('./heavy-priority.cjs')
 
 function spawnJob(shell, args, env) {
@@ -37,7 +37,7 @@ function stopGroup(pid, signal) {
     if (e.code !== 'ESRCH') console.error('gate-slot: check owned job cleanup', pid)
   }
 }
-function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4, onChild) {
+function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4, onChild, stats) {
   const win = process.platform === 'win32'
   const env = { ...process.env }
   delete env.ACP_GATE_LABEL
@@ -66,6 +66,13 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
     let stopped = false
     let started = !win
     let escalation
+    // Include launcher readiness and the final wait for exit in the longest gap.
+    let last = performance.now()
+    function gap() {
+      const now = performance.now()
+      stats.maxGapMs = Math.max(stats.maxGapMs, Math.ceil(now - last))
+      last = now
+    }
     const timer = setInterval(() => {
       if (stopped || !child.pid || child.exitCode !== null || child.signalCode !== null) return
       if (!started) {
@@ -73,7 +80,16 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
         started = true
       }
       sample()
-      if (!(free() < stopGiB * 1024 ** 3)) return
+      const available = free()
+      if (stats) {
+        gap()
+        stats.sampleCount++
+        if (stats.minFreeBytes === null || available < stats.minFreeBytes) {
+          stats.minFreeBytes = available
+          stats.minFreeAt = new Date().toISOString()
+        }
+      }
+      if (!(available < stopGiB * 1024 ** 3)) return
       stopped = true
       console.error('gate-slot: free RAM below ' + stopGiB + ' GiB, stopping owned job', child.pid)
       if (win) {
@@ -88,6 +104,7 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
     child.once('close', code => {
       clearInterval(timer)
       clearTimeout(escalation)
+      if (stats) gap()
       // The leader may exit on TERM while a descendant ignores it.
       if (!win && stopped) stopGroup(child.pid, 'SIGKILL')
       sample()
@@ -229,7 +246,78 @@ async function timedStage(type, execute, log = console.error) {
   finally { log('[landing-stage]', type.slice(6), start, Date.now()) }
 }
 
-async function main(args, onChild, decision) {
+// Exclusive jobs with a smaller memory reserve. The source project granted these to a few named lanes during one
+// handover. A configured lane's exact full type check runs alone with a 2 GiB reserve. Its exact whole sweep of the
+// slowest suite (`test:blueprints` in the source project) or its detached walk build runs alone and drops to 2 GiB only
+// when 4 GiB will not fit. Configure lanes in ACP_SOLO_LANES, a JSON object. The default grants nothing:
+//   {"trees":{"<lane>":"<tree>"},"suite":["<lane>"],"walkBuild":["<lane>"],"tsc":{"<lane>":"<absolute checkout>"}}
+// trees: lane -> its acp-lane-<tree> worktree (in ACP_LANE_PARENT, default the main checkout's parent). Every lane in
+// trees qualifies for the full Next type check pinned in the gate's ticket folder. suite, walkBuild: lanes (also in trees)
+// whose sweep or walk build runs alone. tsc: other checkouts whose plain `npx tsc --noEmit` is the full type check.
+// Check the original argument vector, never a 'tsc' substring, suite name or label alone.
+const nativePath = path => path.replaceAll('\\','/').replace(/^(?:\/c|c:)\//i,'C:/')
+function soloConfig(env = process.env) {
+  if (!env.ACP_SOLO_LANES) return {}
+  const config = JSON.parse(env.ACP_SOLO_LANES)
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('ACP_SOLO_LANES must be a JSON object')
+  return config
+}
+function soloLanes(config) {
+  const main = nativePath(config.main ?? process.env.ACP_MAIN_REPO ?? resolve(__dirname, '../..')).replace(/\/+$/, '')
+  const parent = nativePath(config.parent ?? process.env.ACP_LANE_PARENT ?? dirname(main)).replace(/\/+$/, '')
+  const list = value => Array.isArray(value) ? value.map(String) : []
+  return { main, suite: list(config.suite), walkBuild: list(config.walkBuild),
+    trees: new Map(Object.entries(config.trees ?? {}).map(([lane, tree]) => [lane, parent + '/acp-lane-' + tree])),
+    tsc: new Map(Object.entries(config.tsc ?? {}).map(([lane, dir]) => [lane, nativePath(String(dir)).replace(/\/+$/, '')])) }
+}
+function fullTypes(ticket, argv, cwd = process.cwd(), config = soloConfig()) {
+  if (!ticket) return false
+  const lanes = soloLanes(config)
+  const {lane, label, parent, id} = ticket
+  if (lanes.tsc.has(lane)) {
+    return nativePath(cwd) === lanes.tsc.get(lane) &&
+      argv[0] === 'npx.cmd' && argv[1] === '--no-install' && argv[2] === 'tsc' && argv[3] === '--noEmit' &&
+      (argv.length === 4 || (argv.length === 6 && argv[4] === '--tsBuildInfoFile' &&
+        /^\.deploy-temp\/[\w/-]+\.tsbuildinfo$/.test(nativePath(argv[5]))))
+  }
+  return lanes.trees.has(lane) && nativePath(cwd) === lanes.trees.get(lane) &&
+    !!parent && /^\d{3}-types-[a-f0-9]{10}-[a-f0-9]{8}$/.test(label) &&
+    label.startsWith(lane+'-') && label.endsWith('-'+parent.slice(0,8)) &&
+    argv.length === 3 && argv[0] === 'node' && argv[1] === '--max-old-space-size=12288' &&
+    nativePath(argv[2]) === lanes.main + '/.deploy-temp/gate-' + id + '/next-16-typecheck.cjs'
+}
+
+// No label, job type or optional flag alone grants a smaller reserve.
+// Match the shared sweep or detached launcher exactly.
+function soloCapacity(ticket,args,cwd=process.cwd(),scripts,config=soloConfig()) {
+  const {lane,label,parent} = ticket || {}
+  const lanes = soloLanes(config)
+  const assigned = lanes.trees.get(lane)
+  if (!assigned || !lanes.suite.includes(lane) && !lanes.walkBuild.includes(lane)) return
+  const here = nativePath(cwd)
+  if (args[0] === '--landing-build') {
+    if (!lanes.walkBuild.includes(lane) || here !== assigned || !parent ||
+        /^(\d+)-walk-build-[a-f0-9]{10}-[a-f0-9]{8}$/.exec(label)?.[1] !== lane || !label.endsWith('-'+parent.slice(0,8))) return
+    const next = ['node','--max-old-space-size=12288','node_modules/next/dist/bin/next','build','--experimental-build-mode']
+    const expected = ['--walk-build',...next,'compile','--next-stage',...next,'generate']
+    if (args.length === expected.length + 2 && expected.every((arg,i) => args[i+2] === arg)) return 'walk-build'
+    return
+  }
+  if (!lanes.suite.includes(lane)) return
+  const group = /^(\d{3})-blueprints-([a-f0-9]{10}-[a-z0-9]+)$/.exec(label)
+  if (group?.[1] !== lane || args[1] !== 'npm.cmd' || args[2] !== 'run' ||
+      args[3] !== 'test:blueprints' || args[4] !== '--') return
+  const isolated = here !== assigned
+  if (isolated && (here.slice(0,-2) !== assigned+'/.deploy-temp/sweep-'+group[2].slice(0,10) ||
+      !/[a-f0-9]{2}$/.test(here))) return
+  const output = (isolated ? assigned+'/' : '') + '.deploy-temp/'+lane+'-batch-'+group[2]+'/blueprints.json'
+  if (sweepOutput(args.slice(5)) !== output) return
+  scripts ??= JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts
+  if (scripts['test:blueprints'] === 'vitest run --config vitest.blueprints.config.ts' &&
+      !scripts['pretest:blueprints'] && !scripts['posttest:blueprints']) return 'blueprints'
+}
+
+async function main(args, onChild, decision, ticket) {
   const root = resolve(__dirname, '../..')
   const label = (process.env.ACP_GATE_LABEL || 'heavy').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0,100)
   if (args[0] === '--restartable') {
@@ -245,6 +333,13 @@ async function main(args, onChild, decision) {
   const { ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER } = process.env
   for (const key of ['ACP_GATE_TICKET', 'ACP_GATE_CANDIDATE', 'ACP_GATE_OWNER']) delete process.env[key]
   const gate = ACP_GATE_TICKET && queueGate(ACP_GATE_TICKET, ACP_GATE_CANDIDATE, ACP_GATE_OWNER, root, decision)
+  let tscLane = false
+  if (gate && ticket?.label === label) {
+    const config = soloConfig()
+    if (stages.length === 1) gate.fullTypes = fullTypes(ticket, argv, process.cwd(), config)
+    gate.capacity = soloCapacity(ticket, args, process.cwd(), undefined, config)
+    tscLane = soloLanes(config).tsc.has(ticket.lane)
+  }
   // The head may wait for a helper to acknowledge a pause while Bash is
   // waiting on this process. Keep its ticket from appearing abandoned.
   const heartbeat = gate && setInterval(() => {
@@ -252,13 +347,19 @@ async function main(args, onChild, decision) {
     try { utimesSync(ACP_GATE_TICKET, now, now) } catch { clearInterval(heartbeat) }
   }, 1000)
   try {
-    const types = stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
+    // A build-info path can contain the word "build". Only classify the
+    // exact solo command here, keeping the prior peak key for each checker.
+    const types = gate?.fullTypes ? [tscLane ? 'typescript' : 'build-types'] :
+      stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
     for (const [index, stage] of stages.entries()) {
       const type = types[index]
       const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
       const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
       const code = await withMemory(root, name, type,
-        (observe, stopGiB) => timedStage(type, () => run(shell, stage, freemem, 250, observe, stopGiB, onChild)),
+        (observe, stopGiB, stats) => timedStage(type, () => {
+          if (stats) ticket.typeMemory = stats
+          return run(shell, stage, freemem, 250, observe, stopGiB, onChild, stats)
+        }),
         freemem, undefined, gate, {following: types.slice(index + 1)})
       if (code) return code
     }
@@ -269,4 +370,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { main, run, launch, startHelper, queueGate, groupBytes, timedStage }
+module.exports = { main, run, launch, startHelper, queueGate, groupBytes, timedStage, fullTypes, soloCapacity }

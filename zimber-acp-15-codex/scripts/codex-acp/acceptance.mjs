@@ -1,8 +1,8 @@
 // Wall-clock intervals can overlap. Never charge unknown time to a lane as idle.
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {readFileSync, readdirSync, appendFileSync, lstatSync, openSync, readSync, closeSync, writeFileSync} from 'node:fs'
-import {join,resolve,dirname,basename} from 'node:path'
+import {readFileSync, readdirSync, appendFileSync, lstatSync, openSync, readSync, closeSync, writeFileSync,realpathSync,existsSync} from 'node:fs'
+import {join,resolve,dirname,basename,sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {homedir} from 'node:os'
 import {createRequire} from 'node:module'
@@ -562,10 +562,74 @@ export function currentPolicy(root,id,now) {
   return {aside,rows,entry}
 }
 
-export function assertCanWalk(root,lane,now=Date.now()) {
-  const {aside}=currentPolicy(root,String(lane),now)
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
+const localFile=(dir,file,max=1024*1024)=>{
+  const path=resolve(dir,file), stat=lstatSync(path)
+  if(!path.startsWith(dir+sep)||!stat.isFile()||stat.nlink!==1||!stat.size||stat.size>max||
+    realpathSync.native(path)!==path) throw Error('Expected local evidence file')
+  return readFileSync(path)
+}
+
+// Bind one worker's self-check to one admitted failed walk and the same
+// tracked checker. The declaration covers the copy and the action, never
+// product changes, altered input sets or a general permission to spend.
+function selfCheck(root,id,job,file,end,aside,rows) {
+  const need=ok=>{if(!ok) throw Error('Expected free, reversible evidence-only retry on a verified test copy')}
+  const worker=process.env.CODEX_THREAD_ID
+  const cause=rows.find(r=>r.kind==='cause'&&r.end===aside.causeAt)
+  need(worker&&worker===cause?.author&&cause.cause&&cause.change&&cause.end<end&&
+    cause.episode?.since===aside.since&&aside.n>1&&/^[a-f0-9-]{36}$/.test(job))
+  const marker=json(join(root,'.deploy-temp/heavy-completions'),job+'.json')
+  need(marker?.id===job&&marker.lane===id&&marker.outcome==='failed'&&marker.code===1&&
+    Date.parse(marker.admittedAt)>0&&Date.parse(marker.admittedAt)<=aside.since&&Date.parse(marker.endedAt)===aside.since)
+  const tree=trees(root).find(t=>t.id===id&&resolve(file).startsWith(join(resolve(t.path),'.deploy-temp')+sep))
+  need(tree&&tree.head)
+  const cwd=resolve(tree.path), temp=join(cwd,'.deploy-temp')
+  const bytes=localFile(temp,file,8192)
+  const parse=b=>JSON.parse(b.toString().replace(/^\uFEFF/,''))
+  const proof=parse(bytes)
+  const {lane,sha,checker,scope,testMode,testCopy,reversible,production,defect,costUSD,evidence,retry,log,
+    passed,failed,badSamples,job:source,...extra}=proof
+  need(!Object.keys(extra).length&&source===job&&lane===id&&sha===tree.head&&scope==='evidence-only'&&
+    testMode===true&&testCopy===true&&reversible===true&&production===false&&defect===false&&costUSD===0&&
+    [passed,badSamples].every(n=>Number.isSafeInteger(n)&&n>0)&&failed===0&&
+    /^scripts\/e2e-autotest\/walk-[\w-]+\.mjs$/.test(checker)&&
+    [evidence,retry,log].every(s=>typeof s==='string'&&s.startsWith('.deploy-temp/')&&
+      resolve(cwd,s).startsWith(temp+sep)&&!s.split('/').some(v=>!v||v==='..'||v==='.')))
+  const target=resolve(cwd,retry)
+  need(!existsSync(target)&&realpathSync.native(dirname(target))===dirname(target))
+  const record=name=>parse(localFile(temp,join(cwd,evidence,name)))
+  const run=record('run.json'), result=record('result.json')
+  need(run.mode==='walk'&&run.extra===checker&&resolve(run.cwd)===cwd&&/^[a-f0-9]{40}$/.test(run.head)&&
+    marker.label===id+'-walk-'+run.head.slice(0,10)+'-'+job.slice(0,8)&&
+    [run,result].every(r=>r.id===job&&r.lane===id&&r.label===marker.label)&&
+    result.endedAt===marker.endedAt&&result.admittedAt===marker.admittedAt&&result.outcome==='failed'&&
+    result.code===1&&result.gate?.code===1&&result.gate.type==='signed-in-walk:next-start')
+  const git=(...args)=>execFileSync('git',['--no-optional-locks','--no-replace-objects',...args],{cwd,
+    timeout:4000,windowsHide:true,stdio:['ignore','pipe','pipe'],encoding:'utf8'}).trim()
+  git('merge-base','--is-ancestor',run.head,sha)
+  const changed=git('diff','--no-renames','--name-only','-z',run.head,sha,'--').split('\0').filter(Boolean)
+  const spec='scripts/__tests__/'+basename(checker,'.mjs')+'.test.mjs'
+  need(changed.includes(checker)&&changed.every(path=>path===checker||path===spec)&&
+    !git('status','--porcelain','--untracked-files=no')&&git('rev-parse','HEAD')===sha)
+  const samples=localFile(temp,resolve(cwd,log),4*1024*1024)
+  const text=samples.toString()
+  need(text.split(/\r?\n/).includes('# pass '+passed)&&/^# fail 0\r?$/m.test(text)&&
+    !/^(?:not ok |# (?:fail|cancelled) [1-9])/m.test(text))
+  return {kind:'self-check',end,worker,causeAt:cause.end,job,failedAt:aside.since,sha,checker,retry,
+    proofHash:digest(bytes),checkerHash:digest(localFile(cwd,checker)),sampleHash:digest(samples),passed,badSamples}
+}
+
+export function assertCanWalk(root,lane,now=Date.now(),job) {
+  const {aside,rows}=currentPolicy(root,String(lane),now)
   if(aside?.waiting) throw Error('Acceptance pause: '+lane+' '+(aside.causeAt?
     'independent yes or land '+aside.ahead.join(','):'record the cause and changed next step'))
+  if(job&&aside?.via==='worker self-check'&&!rows.some(r=>r.kind==='walk'&&r.outcome==='passed'&&r.end>aside.returned)) {
+    const vote=rows.find(r=>r.kind==='self-check'&&r.end===aside.returned&&r.causeAt===aside.causeAt&&r.worker===aside.worker)
+    if(!vote||job.mode!=='walk'||job.lane!==String(lane)||job.sha!==vote.sha||job.extra!==vote.checker||
+      job.evidence!==resolve(job.cwd,vote.retry)||digest(localFile(job.cwd,job.extra))!==vote.checkerHash)
+      throw Error('Acceptance pause: retry must match worker self-check')
+  }
 }
 
 export function decision(root,kind,id,a,b,end) {
@@ -580,6 +644,7 @@ export function decision(root,kind,id,a,b,end) {
     return
   }
   if(!aside?.waiting) throw Error('No open step-aside episode')
+  if(kind==='self-check') return selfCheck(root,id,a,b,end,aside,rows)
   if(kind==='released'&&aside.claimed&&a===readFileSync(claimFile(root,id,aside),'utf8')&&b?.trim().length>=10)
     return {kind,end,since:aside.since,n:aside.n,worker:a,proof:b}
   if(kind==='cause'&&!aside.causeAt&&[a,b].every(v=>v?.trim().length>=10&&v.length<=500)&&
@@ -602,7 +667,7 @@ if(process.argv[1]&&resolve(process.argv[1])===file) {
   if(!valid(id)) throw Error('Expected lane number')
   const end=Date.now()
   let row
-  if(['dispatch','released','cause','approve'].includes(kind))
+  if(['dispatch','released','cause','approve','self-check'].includes(kind))
     row=decision(root,kind,id,a,b,end)
   else if(['ready','start'].includes(kind)&&Date.parse(a)>0&&Date.parse(a)<=end&&b?.length>=10)
     row={kind,end:Date.parse(a),source:b}

@@ -85,12 +85,28 @@ function pauseAlert(root) {
     return lines.join(' | ')
   } catch { return 'RESUME CHECK unavailable: HEAVY-PAUSES.json' }
 }
+// Original whole-config sweep flags. The output path changes for each batch.
+const sweepFlags = ['--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000',
+  '--reporter=default','--reporter=json']
+function sweepOutput(args) {
+  if (args.length === sweepFlags.length + 1 && sweepFlags.every((flag,i) => args[i] === flag) &&
+      args.at(-1).startsWith('--outputFile.json=')) return args.at(-1).slice('--outputFile.json='.length)
+}
 function jobType(walk, args) {
   if (walk) return 'signed-in-walk'
   // Only a named suite launched directly can share. Shell wrappers, browser
   // walks and mixed commands cannot borrow a suite peak from their arguments.
   if (/^(?:.*[\\/])?npm(?:\.cmd)?$/i.test(args[0]) && /^(run|run-script)$/.test(args[1]) &&
       /^test:[\w:-]+$/.test(args[2])) return args[2]
+  // These two configs have no npm script (the source project's names; list your own here and in sweep-run.mjs).
+  // Keep them exclusive and separate from generic commands in both directions.
+  if (args[0] === 'node' && args[1] === 'node_modules/vitest/vitest.mjs' &&
+      args[2] === 'run' && args[3] === '--config') {
+    const name = /^vitest\.(owner-fixes|user-media)\.config\.ts$/.exec(args[4])?.[1]
+    const output = sweepOutput(args.slice(5))
+    if (name && /^(?:.*\/acp-lane-\d{3}\/)?\.deploy-temp\/\d{3}-batch-[a-f0-9]{10}-[a-z0-9]+\/(owner-fixes|user-media)\.json$/.exec(output)?.[1] === name)
+      return 'vitest:' + name
+  }
   const words = args.join(' ')
   const mode = /--experimental-build-mode (compile|generate)\b/.exec(words)
   if (mode) return 'build-' + mode[1]
@@ -103,6 +119,19 @@ function needFor(peak) {
   // An incomplete run measured a lower bound. Reserve a margin for the next step.
   if (!Number.isSafeInteger(peak?.bytes) || peak.bytes <= 0) return 0
   return peak.stopped ? Math.ceil(peak.bytes * 1.1) : peak.bytes
+}
+
+// Example baselines: the largest comparable completed whole configs the source project measured (bytes).
+// Replace them with your own measurements or empty the table. A larger measured peak in peaks[type] wins.
+const sweepBaselines = {
+  'vitest:owner-fixes': {bytes:1653366784, stopped:false, label:'example-owner-fixes-0123456789-r1', time:'2026-12-16T00:00:00.000Z'},
+  'vitest:user-media': {bytes:1357430784, stopped:false, label:'example-user-media-0123456789-r2', time:'2026-12-17T00:00:00.000Z'},
+  'test:blueprints': {bytes:7588843520, stopped:false, label:'example-blueprints-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
+}
+function peakFor(data,type) {
+  const measured = data.peaks[type]
+  const baseline = sweepBaselines[type]
+  return needFor(baseline) > needFor(measured) ? baseline : measured
 }
 
 // Measured in the source project on 16 Dec, allocated outputs in three lanes. Largest suite report + log
@@ -176,24 +205,31 @@ async function acknowledged(root, item, paused) {
 }
 
 async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate, disk = {}) {
-  const stopGiB = type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
+  const full = gate?.fullTypes === true && (type === 'build-types' || type === 'typescript')
+  const solo = (gate?.capacity === 'blueprints' && type === 'test:blueprints') ||
+    (gate?.capacity === 'walk-build' && ['typescript','build-compile','build-generate'].includes(type))
+  let stopGiB = full || type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   const job = { id: randomUUID(), pid: process.pid, label, type, startedAt: stamp(), stopGiB }
   let code = 1, peak = 0, registered = false
   try {
     const status = await locked(root, async data => {
       const peers = running(data)
       if (gate && !gate.ready(peers)) return WAIT
-      job.need = needFor(data.peaks[type])
+      const peak = peakFor(data,type)
+      if (peak !== data.peaks[type]) job.baseline = peak
+      job.need = needFor(peak)
+      if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
+      if (solo && !job.need) throw Error('Missing measured peak for exclusive job: ' + type)
       if (type === NEXT_START_WALK && !job.need) {
         job.need = needFor(WALK_BASELINE)
         job.baseline = WALK_BASELINE
       }
-      job.shared = /^test:[\w:-]+$/.test(type) && !/\b(e2e|playwright|walk|build|watch)\b/i.test(type) && job.need > 0
+      job.shared = !solo && /^test:[\w:-]+$/.test(type) && !/\b(e2e|playwright|walk|build|watch)\b/i.test(type) && job.need > 0
       // The monitor records a peak, not current usage. Reserve the full
       // remaining worst case even for peers which have only just spawned.
       if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need))) return WAIT
       job.reserved = peers.reduce((sum, p) => sum + p.need, 0)
-      const required = job.need + job.reserved + stopGiB * GiB
+      let required = job.need + job.reserved + stopGiB * GiB
       if (peers.length && free() < required) return WAIT
 
       // Pauses remain exclusive. A helper resuming when its owner finishes
@@ -210,6 +246,12 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       }
       job.freeStart = free()
       if (peers.length && job.freeStart < required) return WAIT
+      // Rule: keep 4 GiB whenever it fits after helper pauses. The same
+      // chosen floor goes to the live child monitor.
+      if (solo && job.freeStart < required) {
+        stopGiB = job.stopGiB = 2
+        required = job.need + stopGiB * GiB
+      }
       if (gate) job.slot = gate.slot
       // Re-read after the FIFO wait and any helper acknowledgements, under
       // the same admission lock as RAM. Refusal is terminal, never WAIT.
@@ -238,7 +280,8 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       if (gate) gate.enter(job)
       job.admittedAt = stamp()
       gate?.decision?.({ admittedAt: job.admittedAt })
-      if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed dev walk ' +
+      if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed ' +
+        (type === NEXT_START_WALK ? 'dev walk ' : 'sweep ') +
         job.baseline.label + ' (' + job.baseline.bytes + ' bytes, ' + job.baseline.time + ')')
       console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
         (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') +
@@ -257,12 +300,16 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           job.disk.observed = Math.max(job.disk.observed || 0, job.disk.free - remaining)
       } catch { /* retain the preceding sample */ }
     }
+    if (full) job.typeMemory = {minFreeBytes:null, sampleCount:0, maxGapMs:0}
     try {
       code = await execute(bytes => {
         peak = Math.max(peak, bytes || 0)
         if (Date.now() >= next) { next = Date.now() + 1000; observeDisk() }
-      }, stopGiB)
-    } finally { observeDisk() }
+      }, stopGiB, job.typeMemory)
+    } finally {
+      observeDisk()
+      if (full) console.error('gate-slot: full types RAM ' + JSON.stringify(job.typeMemory))
+    }
     return code
   } finally {
     if (registered) await locked(root, async data => {
@@ -276,7 +323,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       }
       if (peak) {
         data.peaks[type] = { bytes: peak, stopped: code === 125, label, time: stamp() }
-        if (job.baseline) {
+        if (job.baseline && type === NEXT_START_WALK) {
           data.walkProfileChanges ??= []
           data.walkProfileChanges.push({
             time: stamp(), change: 'First measured ' + type + ' using the production build',
@@ -328,4 +375,4 @@ async function supervise(root, label, distance, start) {
   }
 }
 
-module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, NEXT_START_WALK, diskPlan }
+module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan }

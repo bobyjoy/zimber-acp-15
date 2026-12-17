@@ -59,9 +59,16 @@ export function stepAside({first,now,rows,previous,landing={},ahead=[],tokens,gr
     if(!state?.waiting||!state.causeAt) return
     const vote=events.find(r=>r.kind==='approve'&&r.causeAt===state.causeAt&&
       r.end>state.causeAt&&r.end<=until&&r.reviewer)
+    const cause=events.find(r=>r.kind==='cause'&&r.end===state.causeAt)
+    const retry=events.find(r=>r.kind==='self-check'&&r.causeAt===state.causeAt&&r.end>state.causeAt&&
+      r.end<=until&&r.worker&&r.worker===cause?.author&&r.failedAt===state.since&&
+      [r.proofHash,r.checkerHash,r.sampleHash].every(hash=>/^[a-f0-9]{64}$/.test(hash))&&
+      failures.some(f=>f.end===state.since&&f.kind==='walk'&&f.outcome==='failed'&&f.job===r.job)&&
+      !failures.some(f=>f.end>state.since&&f.end<=r.end))
     const clear=state.ahead.every(lane=>landing[lane]?.closed)
     const landed=clear?Math.max(state.causeAt,...state.ahead.map(lane=>landing[lane].arrival?.at??now)):Infinity
     if(vote||landed<=until) state={...state,waiting:false,returned:vote?.end??landed,via:vote?'independent yes':'ahead landed'}
+    else if(retry) state={...state,waiting:false,returned:retry.end,via:'worker self-check',worker:retry.worker}
   }
   for(const note of events) {
     if(note.kind==='cause') resolve(note.end)
