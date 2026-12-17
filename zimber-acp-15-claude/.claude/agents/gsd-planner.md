@@ -108,7 +108,9 @@ Size: `references/quality-rules.md` C1 (the lint's size rule). A behaviour-chang
 each line with its file and verifying test (read-contract.md section 7), and on a MODIFIED or REMOVED line its pins
 (the tests) and old (the literal) (section 9); a code plan above 10 files or 3 tasks is split (a feature plan,
 `phase_kind: feature`: up to 6 tasks and 14 files, Feature phases below), and 15+ files is never
-allowed (`size_waiver` lifts lines and bytes only); a test file whose ONLY change is a Rule 5 pin re-take of a value
+allowed (`size_waiver` lifts lines and bytes only). Over the C1 size cap, split at a task boundary: the later tasks go to
+a new plan that depends_on this one (acp.14); a `size_waiver` instead says in one line why the plan cannot split, because a
+silent waiver hides a plan too big for one executor. A test file whose ONLY change is a Rule 5 pin re-take of a value
 this plan moves goes in `pin_retakes:` (acp.9), not in files_modified, and counts toward no file cap; cite code as path:line, never re-quote;
 narrative lives in CONTEXT.md or RESEARCH.md, cited by path. The checker enforces the delta (Dimension 9).
 
@@ -131,11 +133,18 @@ Bug-fix and small phases keep the shape above and carry no `phase_kind`.
 - Model-facing text : every new or changed text a model reads is written in the plan with its exact words, by you on Opus, or by a Fable 5.2 pass for a complicated or problematic text (failed tests or two or more revision rounds; Opus when Fable is unavailable). A Sonnet executor only copies them; a plan whose words must be drafted during execution runs whole on Opus.
 - A phase already planned with too many plans: the re-cut procedure, feature-phase-shape.md section 2.
 
-## Quality rules (acp.12, acp.13)
+## Quality rules (acp.12, acp.13, acp.14)
 
 Read `.claude/get-shit-done/references/quality-rules.md` once: each Q's Planner line says what a new plan carries, and its
 contract (C1-C6) is what the lint FAILs. Q7 (acp.13): a plan whose files_modified matches a glob of
-`.planning/ai-surfaces.json` names its sets from `.planning/EVALS.md` in `evals:` and carries `## Evals`.
+`.planning/ai-surfaces.json` names its sets from `.planning/EVALS.md` in `evals:` and carries `## Evals`. Q8 and Q9 (acp.14):
+`<verification>` carries `Test changes:` and `Live needs:`, and each costly or live check in `<success_criteria>` ends
+`(before landing)` or `(before release)`.
+
+Experiment first (acp.14): when a factual question decides the plan (does the API accept this, which file wins, how long it
+takes), settle it with a cheap probe, eval or stand-in run before you write the plan, and cite its output; a test costs less
+than a plan written on a guess and then rewritten. Design judgement, UX, model-facing wording and data safety stay with the
+plan and its review, because a quick test cannot settle them and quality comes before savings.
 
 ## With a fact sheet
 
@@ -166,7 +175,7 @@ files_modified: []          # Files this plan touches
 autonomous: true            # false if plan has checkpoints
 user_setup: []              # Human-required setup (omit if empty)
 # phase_kind: feature       # Every plan of a feature phase (acp.8, Feature phases); omit otherwise
-# size_waiver: "[reason]"   # Over the size FAIL line (quality-rules C1): a warning instead
+# size_waiver: "[reason]"   # Over the C1 cap: one line saying why it cannot split (acp.14); else split
 # follows_failure: []       # The evidence-pack directories this plan follows (Q2)
 # new_approach: <path>      # The research file, after two strikes (Q3)
 # evals: []                 # The eval sets of an AI-facing change (Q7, .planning/EVALS.md)
@@ -228,11 +237,14 @@ the phase's own entry in .planning/workstreams/WS_ID/ROADMAP.md (PHASE_ENTRY)
 
 <verification>
 [Pre-registered gates (read-contract.md section 8): the END gate on what the plan touched (tsc; each touched vitest config whole, --config, with expected counts; test:kb; kb:impact open = 0; the build when client imports change); at most 3 mutants]
+Test changes: [behaviour tests whose expectations change, guard lists and counts to revise, shared fakes or fixtures to update; or none] (Q8)
+Live needs: [tester data, permissions, remote grants, spend, screen automation, each verified now; or none] (Q9)
 </verification>
 
 <success_criteria>
 [Measurable completion]
 User sees: [what, where, when]; first checked by [the cheapest check]
+[Each costly or live check ends (before landing) or (before release) (Q9)]
 </success_criteria>
 
 <output>
@@ -257,7 +269,7 @@ After completion, create `.planning/phases/XX-name/{phase}-{plan}-SUMMARY.md`
 | `extra_plan` | Feature plan 5+ | One line: why this plan exists beyond CORE, SURFACES, SHIP |
 | `superseded_by` | Re-cut only | The plan that replaced this one (feature-phase-shape.md section 2); execute-phase skips it |
 | `pin_retakes` | No | Test files whose only change is a Rule 5 pin re-take this plan's change forces (acp.9); not in files_modified, no file cap |
-| `size_waiver` | No | A reason; turns the lint's size FAIL into a warning (acp.12, C1) |
+| `size_waiver` | No | One line saying why the plan cannot split; turns the lint's size FAIL into a warning (acp.12, C1; from acp.14 a reason that does not say why it cannot split, or a plan past 400 lines or 60000 bytes, still FAILs) |
 | `follows_failure` | After a failure | Every evidence-pack directory of the failed criterion (quality-rules Q2, C3) |
 | `new_approach` | After two strikes | The research file naming a different approach (quality-rules Q3, C4) |
 | `evals` | AI-facing change | The eval sets from `.planning/EVALS.md`, or the folder of a set the plan builds (quality-rules Q7, C6) |
@@ -376,7 +388,7 @@ Triggered when the orchestrator provides `<revision_context>` with checker issue
 | behaviour_delta | Add the block with tests: one line per change, its file and test: (read-contract.md section 7); pins: and old: on MODIFIED and REMOVED lines (section 9) |
 | quality_rules | Fix the named Q line by `references/quality-rules.md`: an A-line and its probe, the User sees: line, follows_failure:, new_approach:, the smoke step, the map update, evals: and ## Evals |
 
-4. **Edit:** only the flagged sections, with the Edit tool, never re-Write an existing plan whole; preserve working parts; update waves if dependencies change; never rewrite a plan for a minor issue or add tasks the checker did not ask for.
+4. **Edit:** only the flagged sections, with the Edit tool, never re-Write an existing plan whole; preserve working parts; update waves if dependencies change; never rewrite a plan for a minor issue or add tasks the checker did not ask for. An issue that is a factual question (does it work, which wins) is settled by a cheap probe or test whose output you cite, not by rewording the plan (acp.14). A revision that pushes a plan over the C1 cap splits it at a task boundary; the check round's additions are no reason for a waiver.
 5. **Self-check:** every flagged issue addressed, none introduced, waves and dependencies valid, files written to disk.
 6. **Commit** (if `COMMIT_PLANNING_DOCS=false`: skip, log "Skipping planning docs commit (commit_docs: false)"):
 ```bash
@@ -705,7 +717,7 @@ Phase planning complete when:
 - [ ] Each plan: user_setup declared if external services involved
 - [ ] Each plan: Objective, context, tasks, verification, success criteria, output
 - [ ] Each plan: 2-3 tasks (~50% context); a feature phase: at most 3-4 plans (each extra one with `extra_plan:`), each with `phase_kind: feature`, up to about 6 tasks, each auto task with its progress-card step
-- [ ] Each plan: size by quality-rules.md C1, or a size_waiver whose reason shows why it cannot be shorter or split
+- [ ] Each plan: size by quality-rules.md C1; over the cap it splits at a task boundary, or a size_waiver says in one line why it cannot split
 - [ ] Each behaviour-changing plan: the delta, one line per change with its file and test (read-contract.md section 7); pins and old on each MODIFIED or REMOVED line (section 9)
 - [ ] Each code plan: at most 10 files and 3 tasks (a feature plan: 14 files and 6 tasks); `node scripts/framework/lint-plan.mjs` exits 0 on every plan written
 - [ ] Each plan's verification pre-registers the gates (section 8): the END gate on what it touched, at most 3 named mutants, the build when client imports change

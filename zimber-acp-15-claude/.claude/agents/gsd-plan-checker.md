@@ -185,7 +185,9 @@ logic in a pin_retakes file (anything beyond the pin values and their WAS notes)
 
 The lint's size rule (`references/quality-rules.md` C1) ran before you; its warnings are info here. Step 8 runs the
 check-sizes backstop: 250 / 40000, 400 / 60000 with size_waiver (or an older plan's size_exception). Judge only each
-`size_waiver:` reason: one that does not show why the plan cannot be shorter or split is a warning.
+`size_waiver:` reason: one that does not show why the plan cannot split at a task boundary is a blocker for a plan created
+from 2026-12-17 (acp.14: a plan over the cap splits, and a silent waiver hides a plan too big for one executor), a warning
+for an older plan.
 
 ## Dimension 9: Behaviour delta
 
@@ -207,11 +209,20 @@ issue:
   fix_hint: "test: path per line, or test: none, <why>"
 ```
 
-## Dimension 10: Quality rules (acp.12, acp.13)
+## Dimension 10: Quality rules (acp.12, acp.13, acp.14)
 
-Judge the meaning of Q1-Q7 in `references/quality-rules.md` (read once; the lint proved the form). Blockers: every Q's
-"Checker blocks" line there; a plan created before 2026-12-10 (Q7: before 2026-12-11) gets warnings (grandfathered). Issues
-carry `dimension: quality_rules` and the Q number.
+Judge the meaning of Q1-Q9 in `references/quality-rules.md` (read once; the lint proved the form of Q1-Q7). Blockers: every
+Q's "Checker blocks" line there; a plan created before 2026-12-10 (Q7: before 2026-12-11; Q8 and Q9: before 2026-12-17) gets
+warnings (grandfathered). Q8: `Test changes:` matches the tests the delta's pins and changes imply. Q9: `Live needs:` is
+present, and each costly or live check ends `(before landing)` or `(before release)`. Issues carry `dimension:
+quality_rules` and the Q number.
+
+## The narrow re-check (acp.14)
+
+When the prompt says `**Mode:** re-check` and carries the previous issues and the changed lines, judge only whether each
+previous issue is fixed and whether the changed lines broke a dimension; do not re-run the full check or raise new findings
+on unchanged text, because a full re-check costs several times a narrow one and repeats what passed. Report each previous
+issue as fixed or open; a new issue is allowed only on a changed line.
 
 </verification_dimensions>
 
@@ -345,11 +356,12 @@ issue:
 - A pin_retakes file the plan's change does not move, or a task changing logic in one
 - A feature phase over 4 live plans without an `extra_plan:` line on each extra one
 - Dimension 9 gaps, the plan not committed or first committed at or after the acp.2 bump
-- Dimension 10 gaps, the plan created on or after 2026-12-10
+- Dimension 10 gaps, the plan created on or after 2026-12-10 (Q8 and Q9: 2026-12-17)
+- A size_waiver whose reason does not say why the plan cannot split, the plan created from 2026-12-17 (Dimension 8)
 
 **warning** - Should fix, execution may work
 - Scope 4 tasks (borderline; not for a feature plan)
-- A plan OVER check-sizes, or a size_waiver without a real reason (Dimension 8)
+- A plan OVER check-sizes, or an older plan's size_waiver without a real reason (Dimension 8)
 - Dimension 9 gaps, the plan first committed before the bump (grandfathered)
 - Dimension 10 gaps, the plan created before 2026-12-10 (grandfathered)
 - Implementation-focused truths
@@ -388,7 +400,7 @@ Both returns carry "### Dimensions", rows 1 to 10: ok, issues or n/a with the re
 | 7 Context compliance | {ok / n/a, no CONTEXT.md} | none |
 | 8 Size | ok {lines}/{cap} {bytes}/{cap} | none |
 | 9 Behaviour delta | {ok / n/a, no behaviour change} | none |
-| 10 Quality rules | ok {Q1-Q7 checked} | none |
+| 10 Quality rules | ok {Q1-Q9 checked} | none |
 
 ### Coverage Summary
 
@@ -482,7 +494,8 @@ Plan verification complete when:
 - [ ] must_haves derivation verified (user-observable truths)
 - [ ] Size checked (Dimension 8: check-sizes.mjs --file on each plan under check)
 - [ ] Behaviour delta checked (Dimension 9: a behaviour-changing plan has its lines with files and tests, pins and old on each MODIFIED or REMOVED line, every card pin named; severity by first commit against the VERSION bump)
-- [ ] Quality rules checked (Dimension 10: Q1-Q7 in meaning; the lint proved the form)
+- [ ] Quality rules checked (Dimension 10: Q1-Q9 in meaning; the lint proved the form)
+- [ ] A re-check judged only the previous issues and the changed lines
 - [ ] Context compliance checked (if CONTEXT.md provided):
   - [ ] Locked decisions have implementing tasks
   - [ ] No tasks contradict locked decisions

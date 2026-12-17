@@ -64,9 +64,9 @@ PHASE_ENTRY=$(awk -v n="$PHASE" 'BEGIN{p=0} /^## /{p=($0 ~ ("PHASE " n "([^0-9.]
 
 | Role | Reads | Never reads |
 |------|-------|-------------|
-| Orchestrator commands | the index; its own digest; `PHASE_ENTRY`; `.planning/config.json`; `references/quality-rules.md` Q2 when a check it ran or a verifier reported fails | the archives; other streams' digests; the milestone files; a whole KB |
+| Orchestrator commands | the index; its own digest; `PHASE_ENTRY`; `.planning/config.json`; `references/quality-rules.md` Q2 when a check it ran or a verifier reported fails; the coordinating session `references/coordinator.md` and `.planning/ACP-SETUP.md` (once per session) | the archives; other streams' digests; the milestone files; a whole KB |
 | Planner | `references/quality-rules.md` (once); for an AI-facing change (Q7) `.planning/ai-surfaces.json` and `.planning/EVALS.md`; the baseline card; the digest; `PHASE_ENTRY`; the fact sheet and the git delta since its commit (`git diff --name-only COMMIT..HEAD -- cited paths`); the phase's CONTEXT, RESEARCH, DISCOVERY; the SUMMARY frontmatter (first 30 lines) of the phase's own prior plans and of at most four named prior phases; KB by grep of a named heading; the source files it names; in revision, only the plans the issues name; a file over ~1,500 lines: its outline first (section 10) | the archive; every summary; other phases' plans |
-| Plan checker | `references/quality-rules.md` (once); for an AI-facing plan (Q7) `.planning/EVALS.md` and `.planning/ai-surfaces.json` (its notes say which set covers which glob); only the plan(s) under check, by path (first pass: the plans this run created; revision: the plans the issues name); `PHASE_ENTRY`; CONTEXT; the baseline card; a file over ~1,500 lines: its outline first (section 10) | sibling plans already checked or executed; the digest; the roadmap index |
+| Plan checker | `references/quality-rules.md` (once); for an AI-facing plan (Q7) `.planning/EVALS.md` and `.planning/ai-surfaces.json` (its notes say which set covers which glob); only the plan(s) under check, by path (first pass: the plans this run created; revision: the plans the issues name; a re-check: also the previous issues and the changed lines); `PHASE_ENTRY`; CONTEXT; the baseline card; a file over ~1,500 lines: its outline first (section 10) | sibling plans already checked or executed; the digest; the roadmap index |
 | Executor | the plan; the progress card (a continuation); the digest, inlined; `.planning/config.json`; `references/standard-brief.md` and `.planning/BRIEF-RULES.md` (once); the files the plan names; a prior SUMMARY only when the plan's context names it; the KB sections the plan names; a file over ~1,500 lines: its outline first (section 10) | other plans; either roadmap |
 | Verifier | the phase's plans' `must_haves`; the summaries' frontmatter and Gates table (its `eval-SET` rows, Q7); `PHASE_ENTRY`; the code | the digest; other phases |
 | Researcher | CONTEXT; `PHASE_ENTRY`; the digest's decisions section; KB by grep; the codebase | the archive; other phases' plans and summaries |
@@ -166,12 +166,13 @@ plan's verification.
   changed since its commit; a full START whenever the base moved (a merge of dev or another lane).
 - The END gate (acp.8; every plan, bug-fix or feature, acp.12) covers what the plan touched, once, at the end, pre-registered in the plan's
   verification with the expected file and test counts: `npx tsc --noEmit`; each vitest config whose
-  include map covers a file the plan edited, whole (the fact sheet's item 5), with `--config`, one
-  config at a time; `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with open = 0;
+  include map covers a file the plan edited, whole (the fact sheet's item 5), with `--config`, each
+  through the project's gate (it decides what overlaps; acp.14); `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with open = 0;
   `npm run build` when the plan changes a client import.
-- The full config sweep (every `vitest.*.config.ts`, the blueprints sweep among them, one at a time)
+- The full config sweep (every `vitest.*.config.ts` through the gate, the slowest browser-test configs last and alone)
   runs ONCE, at the phase merge (a lane into dev; a phase run on dev, after its last plan and before
-  the verifier) or the release merge; never per plan (execute-phase aggregate_results).
+  the verifier) or the release merge; never per plan (execute-phase aggregate_results). A catch-up merge of dev
+  into a lane retests by impact (`references/coordinator.md`, Catching up).
 - Re-run only the failing files, never the whole config. A timeout in a file the plan does not touch
   is re-run alone with a longer `--testTimeout` (240000) and recorded in the Gates table; it is not
   a plan failure.
@@ -208,11 +209,13 @@ plan's verification.
 ## Resuming and big files
 
 - The progress card: `templates/progress.md`. The executor keeps `{phase}-{plan}-PROGRESS.md` beside its plan
-  (`gsd-executor.md`, execute_tasks); a continuation reads it and the remaining tasks only; the close deletes it.
+  (`gsd-executor.md`, execute_tasks); a continuation reads it and the remaining tasks only; the close keeps it, committed
+  with the SUMMARY (acp.14: never deleted).
 - Continue or restart: an agent is continued by message only while it is warm (its last turn under 5 minutes ago) or for a
   small follow-up under about 150k context, never in a parallel wave; otherwise a fresh agent reads the card (execute-phase
   checkpoint_handling step 6). A plan checker is continued by message at any size, never split.
-- Fresh at about 300k (acp.12): past about 300,000 tokens of context (`usage.mjs --context`) the coordinator messages
+- Fresh at the hand-off threshold (acp.14 trial; the number is the project's `.planning/ACP-SETUP.md`, checked at a plan
+  boundary): past it (`usage.mjs --context`) the coordinator messages
   FRESH-NEEDED; the helper finishes its task, commits the card and hands back; a fresh one starts from the card.
 - A lane run (acp.8): one executor may run 2-3 consecutive plans of one lane, each with its own card, END gate, SUMMARY and
   metadata commit; the next 2-3 go to a fresh executor that reads the card and the SUMMARYs before it (execute-phase, Lane runs).

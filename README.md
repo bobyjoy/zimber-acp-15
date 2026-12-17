@@ -8,15 +8,16 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 15.4** (17 December 2026). What is new in 15.4, 15.3, 15.2, 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+**Current version: 15.5** (17 December 2026). What is new in 15.5, 15.4, 15.3, 15.2, 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
 ## Folder map
 
 | Folder | What is in it |
 |---|---|
-| `zimber-acp-15-claude/.claude/` | GSD-ACP commands (`commands/gsd/`), agents (`agents/gsd-*.md`), workflows, templates, references, changelog |
+| `zimber-acp-15-claude/.claude/` | GSD-ACP commands (`commands/gsd/`), agents (`agents/gsd-*.md`), workflows, templates, references (the coordinator rules `references/coordinator.md` are new in 15.5), changelog |
 | `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock with disk and memory admission, job tickets and nearest-lane queue order, detached build and walk supervisor, plan tracker, installer (`acp.mjs`), handover writer |
 | `zimber-acp-15-claude/FRAMEWORK.md` | The adoption guide for the Claude side |
+| `zimber-acp-15-claude/ACP-SETUP.example.md` | An example of the project setup file the rules link to: one project's measured numbers, to copy to `.planning/ACP-SETUP.md` and replace with your own (new in 15.5) |
 | `zimber-acp-15-claude/hooks/` | A hook that wakes a Claude Code session after a usage limit resets, and its installer |
 | `zimber-acp-15-codex/` | `AGENTS.md`, coordinator card, worker card, test rules (new in 15.3; landing, catch-up and retry rules added in 15.4), topic index, lessons, changelog, version |
 | `zimber-acp-15-codex/leads/` | One example lane charter |
@@ -36,7 +37,10 @@ Claude side
 - One orchestrator session plans and checks. Each plan is built by a fresh executor (a sub-agent with a clean context), so long
   sessions do not rot.
 - Work is kept in plain files: a PLAN, a SUMMARY after it, and a short digest (STATE) that the next session reads instead of history.
-- A plan lint (`lint-plan.mjs`) checks every plan mechanically before the AI plan checker spends tokens on it.
+- A plan lint (`lint-plan.mjs`) checks every plan mechanically before the AI plan checker spends tokens on it. The checker then
+  runs one full check and one narrow re-check of the fixes; after that the orchestrator decides.
+- The rules hold no project numbers. Memory reserves, the agent hand-off point, the landing target and similar values live in
+  one setup file per project (`ACP-SETUP.example.md` shows the shape).
 - A token ledger records the tokens and the cost of every delivered plan (`usage.mjs`).
 - A heavy-job lock (`gate-slot.sh`) with a memory guard decides from measured peaks how many test jobs run together; builds and app walks run alone.
 - Risky changes ship behind release levers (switches). The "off" state must be proven identical to before.
@@ -58,7 +62,7 @@ Between them
   constant, for example `ACP_MAIN_REPO`, `ACP_DEV_ROOT`).
 - Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
   of how the original project was organised.
-- Version strings inside files (for example `1.11.1-acp.13`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
-  which holds the package version (15.4). "Zimber ACP 15" is the package name.
+- Version strings inside files (for example `1.11.2-acp.14`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
+  which holds the package version (15.5). "Zimber ACP 15" is the package name.
 - This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
   and expect to adapt it.

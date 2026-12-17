@@ -1,6 +1,6 @@
-# Quality rules Q1-Q7 (GSD-ACP acp.13)
+# Quality rules Q1-Q9 (GSD-ACP acp.14)
 
-General engineering rules for any app . The
+General engineering rules for any app (CHANGELOG-ACP.md acp.12 to acp.14). The
 planner and the plan checker read this file once; the executor and the verifier carry their lines in their own files. The
 lint (`scripts/framework/lint-plan.mjs`) proves the contract's form (the last section), the checker the meaning (its
 Dimension 10).
@@ -138,8 +138,45 @@ The costly check stays the final proof.
   files (it only reads them); a missing row or score, or a worse result with no written owner acceptance (quoted and dated
   in the SUMMARY or the phase CONTEXT), is a gap: the merge waits.
 
+## Q8 Tests are right the first time (acp.14)
+
+- Rule: a new or changed test fails for the intended reason before the fix and passes after it, on real code, and its whole
+  group passes before the commit; a contract change (a field, signature, import or output shape) updates every consumer,
+  mock, fixture and guard list in the same commit. Why: a test proved alone or a missed consumer turned dev red for every lane.
+- When: every change that adds, edits or breaks a test, and every contract change.
+- Planner: `<verification>` carries `Test changes:` naming the behaviour tests whose expectations change, the list and count
+  guards to revise and the shared fakes or fixtures to update (or `Test changes: none`), beside the delta's pins.
+- Checker blocks: a contract change with no task that searches its consumers; a test change the plan's own delta implies but
+  `Test changes:` omits. Warns: a guard count written as a literal where its source could derive it.
+- Executor: red, green, then the whole group; each group that reads a changed path (imports, file reads, scans; docs and KB
+  text too) before the commit; one whole run per set, then only its failed files; a timeout raised only after measuring the
+  file under the normal parallel load. Compare `Test changes:` with the diff and the first failures: an unlisted break the
+  change caused is a planning miss, written on the card and fixed in the same task.
+- Everyone: dev stays green, so the author fixes a new red at once (`references/coordinator.md`); a package with its own test
+  command (`.planning/ACP-SETUP.md`) runs it when its inputs change; guard lists and counts derive from their sources and
+  keep a negative test; an exit 0 is not a pass, the counts are.
+
+## Q9 Real-app checks show what the user sees (acp.14)
+
+- Rule: a check of the running app judges what a person would see (the decoded picture, the moving frame, the right screen
+  and route), never an HTTP 200, a delay or a runner's exit code alone. Why: a walk passed on a 200 over an error page.
+- When: signed-in walks, screen tests, output checks and one-time live checks.
+- Planner: walks run on the production build, rebuilt only when app inputs change; a screen assertion follows the real code
+  path and is dry-run early at the cheapest level; a one-time live check's result checker runs first on a passing and a
+  failing sample, one of them a real earlier result; `<verification>` carries `Live needs:` (tester data, permissions, remote
+  grants, spend, screen automation, each verified now; or `Live needs: none`); each costly or live check in
+  `<success_criteria>` ends `(before landing)` (the OFF proof, a risk to dev) or `(before release)` (live quality runs,
+  checks that need new test tools).
+- Checker blocks: a criterion that a 200, a delay or an exit code alone can pass; a one-time live check whose checker was not
+  dry-run; a live check with no `Live needs:`.
+- Executor: builds and walks run under the project's detached supervisor when it has one (`.planning/ACP-SETUP.md`), so the
+  exit survives you; a missing process proves nothing. A flake gets one retry, and a second failure is researched before a
+  third try. A free retry on a test copy that changes only evidence collection gets your own self-check; paid, production
+  and hard-to-undo actions keep an independent review.
+
 ## The contract (the lint proves the form; the checker the meaning)
 
+Q8 and Q9 bind plans created from 2026-12-17 (the checker judges them; no lint rule; older plans get warnings).
 C1, C2 and C5 apply to plans created from 2026-12-10, C6 to plans created from 2026-12-11 (a valid `created:` date decides
 alone unless it is more than a day older than the plan's first commit: that FAILs and the commit date decides; with no `.planning/ai-surfaces.json`, C6 is silent). A rule named in dev's committed `.planning/config.json` `acp_off` (evals, n-before or n-tests only; a branch's own file does not count) does not run
 (the lint prints `rule NAME switched off`). check-sizes backstop: 250 / 40000, 400 / 60000 with size_waiver (or an
@@ -147,9 +184,9 @@ older plan's size_exception); an older plan's size is that backstop.
 
 | rule | the plan carries | the lint FAILs when |
 |------|------------------|---------------------|
-| size (C1) | without `phase_kind: feature`: at most 180 lines and 25000 bytes (warns over 150); a feature plan: at most 250 lines and 40000 bytes (warns over 220) | over the cap without `size_waiver: "<reason>"` (with it a warning; the checker judges only whether the reason shows why the plan cannot be shorter or split) |
+| size (C1) | without `phase_kind: feature`: at most 180 lines and 25000 bytes (warns over 150); a feature plan: at most 250 lines and 40000 bytes (warns over 220); over the cap it splits at a task boundary (the later tasks go to a new plan that depends_on it) | over the cap without `size_waiver: "<reason>"` (with it a warning); from 2026-12-17 (acp.14) also a reason that does not say why the plan cannot split (it holds the word split), and any plan past 400 lines or 60000 bytes, waiver or not |
 | assume (C2, Q1) | `## Assumptions (outside our code)`: the none line, or A-lines each with a probe | the section, a probe, or Task 1's STOP is missing; the none line or no A-line with `follows_failure:`; only `Task 1` probes after two strikes |
 | evidence (C3, Q2) | `follows_failure: [pack directories]` after a failure | a listed directory or its README.md is missing, or a FAILURES.md row of a listed pack's criterion is not listed |
 | strikes (C4, Q3) | `new_approach: <research file>` after two strikes | FAILURES.md holds two rows of a listed pack's criterion, and the file is missing or first committed before the latest row's date |
 | user-sees (C5, Q6) | a success-criteria line with `User sees:` | no such line |
-| evals (C6, Q7) | when files_modified matches a glob of `.planning/ai-surfaces.json`: `evals: <set>` (one or a list) and a section headed exactly `## Evals` holding, for a compare-ready set, an `eval-compare.mjs` line with `--before`, `--after` and `--max-drop`, and for any other set at least one command in backticks | either is missing or empty; a named set is neither in the first column of the table in `.planning/EVALS.md` nor the last segment of a folder entry (ending in / or with no extension) in files_modified; a "to be built" set without its folder there; that command line is missing; ai-surfaces.json is not valid JSON |
+| evals (C6, Q7) | when files_modified matches a glob of `.planning/ai-surfaces.json`: `evals: <set>` (one or a list) and a section headed exactly `## Evals` holding, for a compare-ready set, an `eval-compare.mjs` line with `--before`, `--after` and `--max-drop`, and for any other set at least one command in backticks | either is missing or empty; a named set is neither in the first column of the table in `.planning/EVALS.md` nor the last segment of a folder entry (ending in / or with no extension) in files_modified; a "to be built" set without its folder there; that command line is missing; from 2026-12-17 (acp.14 N8) a not-compare-ready set's only backticked spans are bare words or file names (a command holds a space or is the set's command in EVALS.md); ai-surfaces.json is not valid JSON |

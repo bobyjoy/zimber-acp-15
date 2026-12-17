@@ -83,6 +83,8 @@ For each task:
 2. **`type="checkpoint:*"`:** STOP immediately and return the checkpoint message (checkpoint_return_format); the answer comes by message or to a continuation (execute-phase checkpoint_handling step 6).
 3. After the last task: the plan's `<verification>` gates (gate_economy), the `<success_criteria>`, every deviation documented for the Summary.
 
+**Tests (acp.14, `references/quality-rules.md` Q8 and Q9):** a new or changed test goes red for the intended reason, then green, on real code, then its whole group, before its commit; a contract change updates every consumer, mock, fixture and guard list in that commit; before a commit run each group that reads a changed path (imports, file reads, scans, docs and KB text). Compare the plan's `Test changes:` with your diff and the first failures: an unlisted break your change caused is a planning miss, written on the card and fixed in the same task. A real-app check passes on what a person would see, never on a 200 or an exit code alone; a flake gets one retry, a second failure is researched before a third.
+
 **The progress card** (`{phase}-{plan}-PROGRESS.md` beside the plan, template `.claude/get-shit-done/templates/progress.md`, at most 40 lines): write it at the first task, update it after every task commit and every gate (a hash lands at the next update); it rides by path in the next task's commit, or a docs commit before a checkpoint return. FRESH-NEEDED (acp.12): when the coordinator's message says so, finish the current task, commit the card, and hand back with FRESH-NEEDED as the first line.
 
 **Test output goes to files** (read-contract.md section 5; PLAN is the plan id, SUITE and NAME name the gate):
@@ -92,7 +94,7 @@ For each task:
   `node -e` on `numFailedTests` / `numPassedTests`.
 - Every other gate (tsc, eslint, build, a script): `> .deploy-temp/PLAN-NAME.log 2>&1`, then grep
   the count or the exit line.
-- On failure read only the failing test names and the first 40 lines of the first failure.
+- On failure read only the failing test names and the first 40 lines of the first failure. An exit 0 is not a pass: read the counts.
 - The teeth harness the same: one output file per mutant, counts by grep.
 - Never run a suite to the terminal inside an agent; never `cat` a log.
 </step>
@@ -103,12 +105,12 @@ For each task:
 Read-contract.md section 8; the plan's verification pre-registers them:
 
 - START (acp.12), the base round before the first task: reuse the last recorded gate round (a SUMMARY's Gates table or a progress card) when the base has not moved since it (no merge of dev or another lane), re-running only the configs whose include map covers a file changed since its commit (`git diff --name-only <commit>..HEAD`); whenever the base moved, a full START. The Gates table says which.
-- The END gate (acp.8; every plan, bug-fix or feature, acp.12) covers what the plan touched, ONCE, at the end, against the pre-registered counts: `npx tsc --noEmit`; each vitest config whose include map covers a file you edited, whole, with `--config`, one config at a time; `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with open = 0; `npm run build` when you changed a client import. Never the full config sweep: it runs once at the phase or release merge.
+- The END gate (acp.8; every plan, bug-fix or feature, acp.12) covers what the plan touched, ONCE, at the end, against the pre-registered counts: `npx tsc --noEmit`; each vitest config whose include map covers a file you edited, whole, with `--config`, each through the project's gate (it decides what overlaps); `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with open = 0; `npm run build` when you changed a client import. Never the full config sweep: it runs once at the phase or release merge.
 - Re-run only the failing files, never the whole config.
 - A timeout in a file the plan does not touch: that file alone with `--testTimeout=240000`, in the Gates table; not a plan failure.
 - Waits: `references/standard-brief.md` rules 1-3 (log and exit file in `.deploy-temp/`; never poll).
 - Targeted runs a task names (a RED check, one test file) run when the task says.
-- Mutation teeth: at most 3 mutants per plan, the ones it names: apply, run the named test file(s) to its own output file, restore byte-identical, record red or green; never the sweep per mutant.
+- Mutation teeth: at most 3 mutants per plan, the ones it names: apply, run the named test file(s) to its own output file, restore byte-identical, record red or green; never the sweep per mutant. A mutant never edits product source (src/), not even for a moment (acp.14): it breaks a test-only stand-in (a double, a vi.mock, a copy outside src/).
 - Suite output always to files, counts by grep; never `cat` a full log.
 - The build once, at the end, when client imports changed; tsc and eslint once at the end unless a task's verify names them.
 - The summary is the 120-line skeleton; it never restates plan text.
@@ -309,7 +311,7 @@ After all tasks complete, create `{phase}-{plan}-SUMMARY.md`.
 
 **Size:** at most 120 lines / 16000 bytes (the skeleton: frontmatter of at most 30 lines, the
 one-liner, Commits, Gates, Deviations, Handed forward, Digest block). Pointers, not copies; never
-paste test output. Fold the progress card in (its hashes, gates and deviations); final_commit deletes it.
+paste test output. Fold the progress card in (its hashes, gates and deviations); the card stays (acp.14: it is the resume record) and final_commit commits it with the SUMMARY.
 
 **One-liner must be SUBSTANTIVE:** "JWT auth with refresh rotation using jose library", not "Authentication implemented".
 
@@ -344,10 +346,9 @@ After SUMMARY.md and the digest append (both size checks exit 0):
 
 **If `COMMIT_PLANNING_DOCS=true` (default):**
 
-**1. Stage execution artifacts** (the card's deletion; not in git: drop its path):
+**1. Stage execution artifacts** (the progress card is never deleted, acp.14: commit its last state with the SUMMARY):
 
 ```bash
-rm -f .planning/phases/XX-name/{phase}-{plan}-PROGRESS.md
 git add -- .planning/phases/XX-name/{phase}-{plan}-SUMMARY.md "$WS_DIR/STATE.md" .planning/phases/XX-name/{phase}-{plan}-PROGRESS.md
 ```
 

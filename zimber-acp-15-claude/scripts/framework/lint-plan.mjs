@@ -35,6 +35,12 @@ export const SIZE_OLD = { lines: 250, bytes: 40000, excLines: 400, excBytes: 600
 export const NEW_RULES_FROM = '2026-12-10';
 /** acp.13: rule evals (Q7) applies to plans created on or after this date (YYYY-MM-DD). */
 export const EVALS_FROM = '2026-12-11';
+/**
+ * acp.14, plans created on or after this date: size splits (a plan over the C1 cap splits at a task boundary; a waiver is one
+ * line saying why it cannot split, and none lifts a plan past SIZE_OLD.excLines / excBytes); evals N8 (a set that is not
+ * compare-ready names a real command: a backticked span holding a space, or the set's command from .planning/EVALS.md).
+ */
+export const ACP14_FROM = '2026-12-17';
 /** acp.12: a feature plan numbered above this carries extra_plan: (gsd-planner.md, Feature phases). */
 export const FEATURE_PLANS_MAX = 4;
 export const ASSUME_HEADING = '## Assumptions (outside our code)';
@@ -91,6 +97,9 @@ the plan needs frontmatter evals: <names> and a section headed exactly "## Evals
 the last segment of a FOLDER entry (ending in / or with no extension) the plan lists in files_modified (a plan that builds a new set); a row marked "to be built" needs that folder;
 a set whose "compare-ready" cell (the last column) is yes needs an eval-compare.mjs line with --before, --after and --max-drop in ## Evals, any other set at least one command in backticks;
 invalid JSON in .planning/ai-surfaces.json is a FAIL. A valid created: date in the frontmatter decides alone whether a plan is new.
+acp.14 (plans created on or after ${ACP14_FROM}): a plan over its size cap splits at a task boundary; size_waiver must say in one line why it
+cannot split (the reason holds the word "split"), and no waiver lifts a plan past ${SIZE_OLD.excLines} lines / ${SIZE_OLD.excBytes} bytes. evals (N8): a set that
+is not compare-ready needs a real command in backticks: a span holding a space, or the set's command from .planning/EVALS.md.
 The owner's off switch: "acp_off": ["evals", ...] in dev's COMMITTED .planning/config.json (git show dev:.planning/config.json; a branch's own file does not count, a difference warns); only evals, n-before and n-tests can be switched off: a listed rule does not run; one line "rule NAME switched off" is printed; an unknown or non-switchable name warns.
 A created: date more than one day older than the plan's first commit (today when uncommitted) FAILs (fm) and the commit date decides.
   --probe      also re-count the plan's claims at HEAD, on every line outside fences and the
@@ -492,14 +501,23 @@ function evalSetRows(root) {
   const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
   const isSep = (r) => /^\s*\|?\s*:?-{3,}/.test(r);
   let readyAt = -1;
+  let cmdAt = -1;
   for (let i = 0; i < lines.length; i++) {
     if (!/^\s*\|/.test(lines[i]) || isSep(lines[i])) continue;
-    if (isSep(lines[i + 1] ?? '')) { readyAt = cells(lines[i]).findIndex((c) => /^compare-ready$/i.test(c.replace(/`/g, '').trim())); continue; } // the header row
+    if (isSep(lines[i + 1] ?? '')) { // the header row
+      const hs = cells(lines[i]).map((c) => c.replace(/`/g, '').trim());
+      readyAt = hs.findIndex((c) => /^compare-ready$/i.test(c));
+      cmdAt = hs.findIndex((c) => /^(scripted command|command|run)$/i.test(c));
+      continue;
+    }
     const cs = cells(lines[i]);
     const first = cs[0]?.replace(/`/g, '').trim();
     if (!first) continue;
     const ready = readyAt >= 0 ? (cs[readyAt] ?? '').replace(/`/g, '').trim().toLowerCase() : 'no';
-    rows.set(first, { ready: ready === 'yes' ? 'yes' : 'no', tbd: /to be built/i.test(lines[i]) });
+    // acp.14 N8: the set's own command (the cell's first backticked span, else the cell), '' when none is given
+    const cell = cmdAt >= 0 ? (cs[cmdAt] ?? '') : '';
+    const cmd = (/`([^`\n]+)`/.exec(cell)?.[1] ?? cell).trim();
+    rows.set(first, { ready: ready === 'yes' ? 'yes' : 'no', tbd: /to be built/i.test(lines[i]), cmd: /^(none|to be built)\b/i.test(cmd) ? '' : cmd });
   }
   return rows;
 }
@@ -686,9 +704,18 @@ export function lintPlan(abs, ctx) {
   }
   if (newPlan) {
     const caps = feature ? SIZE_FEATURE : SIZE_PLAN;
+    // acp.14 (item 4): over the cap a plan splits at a task boundary; a waiver is one line saying why it cannot split, and
+    // no waiver lifts a plan past the check-sizes backstop (SIZE_OLD.excLines / excBytes).
+    const splits = isNewPlan(abs, fm, ctx, ACP14_FROM);
     if (lines > caps.fail || buf.length > caps.bytes) {
       const why = `${lines} lines / ${buf.length} bytes, over the ${feature ? 'feature plan' : 'plan'} cap ${caps.fail} lines / ${caps.bytes} bytes`;
-      if (waiver) fails.push({ rule: 'size', detail: `${why} (waived: ${waiver})`, warn: true });
+      const split = 'split it at a task boundary (the later tasks go to a new plan that depends_on this one)';
+      if (splits && (lines > SIZE_OLD.excLines || buf.length > SIZE_OLD.excBytes)) {
+        fail('size', `${why}, and past ${SIZE_OLD.excLines} lines / ${SIZE_OLD.excBytes} bytes no waiver applies: ${split}`);
+      } else if (splits && waiver && !/split/i.test(waiver)) {
+        fail('size', `${why}; size_waiver must say in one line why the plan cannot split ("cannot split: <why>"), else ${split}`);
+      } else if (waiver) fails.push({ rule: 'size', detail: `${why} (waived: ${waiver})`, warn: true });
+      else if (splits) fail('size', `${why} (${split}, or shorten it; only a plan that cannot split carries size_waiver: "cannot split: <why>")`);
       else fail('size', `${why} (shorten it, split it, or add size_waiver: "<reason it cannot be shorter or split>"; size_exception waives only plans before ${NEW_RULES_FROM})`);
     } else if (lines > caps.warn) {
       fails.push({ rule: 'size', detail: `${lines} lines, over ${caps.warn} (the FAIL line is ${caps.fail})`, warn: true });
@@ -784,12 +811,13 @@ export function lintPlan(abs, ctx) {
       const rows = evalSetRows(ctx.root);
       let needCompare = false;
       let needCommand = false;
+      const setCmds = [];
       for (const n of names) {
         const row = rows.get(n);
         if (!row && !folders.has(n)) fail('evals', `evals: "${n}" is not in the first column of the table in .planning/EVALS.md and the plan does not list that set's folder (a path ending in / or with no extension) in files_modified (a plan that builds a new set lists the folder)`);
         else if (row?.tbd && !folders.has(n)) fail('evals', `evals: "${n}" is marked "to be built" in .planning/EVALS.md: the plan must list that set's folder in files_modified to build it`);
         if (!row && !folders.has(n)) continue;
-        if (row?.ready === 'yes') needCompare = true; else needCommand = true;
+        if (row?.ready === 'yes') needCompare = true; else { needCommand = true; if (row?.cmd) setCmds.push(row.cmd); }
       }
       if (secAt >= 0 && sec.some((l) => l.trim()) && names.length) {
         const joined = sec.join('\n').replace(/\\\r?\n\s*/g, ' ');
@@ -797,7 +825,13 @@ export function lintPlan(abs, ctx) {
         if (needCompare && !cmpLines.some((l) => /--before\b/.test(l) && /--after\b/.test(l) && /--max-drop\b/.test(l))) {
           fail('evals', 'a set with compare-ready yes needs an eval-compare.mjs command line in "## Evals" with --before, --after and --max-drop');
         }
-        if (needCommand && !/`[^`\n]+`/.test(joined)) {
+        if (needCommand && isNewPlan(abs, fm, ctx, ACP14_FROM)) {
+          // acp.14 N8: a real command, not any backticked word: a span holding a space, or the set's own command (EVALS.md)
+          const spans = [...joined.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim());
+          if (!spans.some((s) => /\S\s+\S/.test(s) || setCmds.some((c) => s.includes(c)))) {
+            fail('evals', 'a set that is not compare-ready needs a real command in backticks in "## Evals" (a span holding a space such as `npm run eval:x`, or the set\'s command from .planning/EVALS.md), not a bare word or file name');
+          }
+        } else if (needCommand && !/`[^`\n]+`/.test(joined)) {
           fail('evals', 'a set that is not compare-ready needs at least one command line in backticks in "## Evals" (its scripted or dry run, before and after)');
         }
       }
@@ -1290,8 +1324,14 @@ function selfTest(out, err) {
       ['size feature 190 ok', fixture({ kind: 'feature', pad: 190 - BASE, actions: cardA }), null, 0],
       ['size feature fail', fixture({ kind: 'feature', pad: 252 - BASE, actions: cardA }), 'size', 1, 'feature plan cap 250 lines'],
       ['size feature bytes', fixture({ kind: 'feature', padBytes: 41000, actions: cardA }), 'size', 1, '40000 bytes'],
-      ['size waiver', fixture({ pad: 260, fmExtra: ['size_waiver: "a table-heavy fixture"'] }), null, 0],
+      ['size waiver', fixture({ pad: 260, fmExtra: ['size_waiver: "cannot split: one table the tasks share"'] }), null, 0],
       ['size empty waiver', fixture({ pad: 260, fmExtra: ['size_waiver: ""'] }), 'size', 1],
+      // acp.14 item 4 (plans from 2026-12-17; these fixtures are dated today): over the cap a plan splits at a task boundary;
+      // a waiver must say why it cannot split; no waiver lifts a plan past 400 lines / 60000 bytes.
+      ['size no waiver: split', fixture({ pad: 181 - BASE }), 'size', 1, 'split it at a task boundary'],
+      ['size waiver without a split reason', fixture({ pad: 260, fmExtra: ['size_waiver: "a table-heavy fixture"'] }), 'size', 1, 'why the plan cannot split'],
+      ['size waiver past 400 lines', fixture({ pad: 410, fmExtra: ['size_waiver: "cannot split: one table"'] }), 'size', 1, 'no waiver applies'],
+      ['size waiver past 60000 bytes', fixture({ padBytes: 61000, fmExtra: ['size_waiver: "cannot split: one table"'] }), 'size', 1, 'no waiver applies'],
       // acp.12 assume (Q1).
       ['assume missing', fixture({ assume: null }), 'assume', 1, 'no section headed exactly'],
       ['assume empty', fixture({ assume: [''] }), 'assume', 1, 'no "- " bullet'],
@@ -1416,7 +1456,8 @@ function selfTest(out, err) {
     write('.planning/ai-surfaces.json', JSON.stringify({ globs: ['src/ai/**', 'prompts/*.md', '**/planner-*.ts'] }));
     write('.planning/EVALS.md', ['# Eval sets', '', '| set | what | run | compare-ready |', '|---|---|---|---|',
       '| planner-quality | Planner plans | npm run eval:planner | no |', '| `handle-mode` | handle mode | npm run eval:handle | no |',
-      '| gated-set | a converted set | node run.mjs | yes |', '| future-set | later | to be built | to be built |'].join('\n') + '\n');
+      '| gated-set | a converted set | node run.mjs | yes |', '| future-set | later | to be built | to be built |',
+      '| solo-cmd | a set with a one-word command | `./evals.sh` | no |'].join('\n') + '\n');
     const AI = ['src/ai/planner.ts', 'tests/pinned.test.mjs'];
     const EV = ['## Evals', '', 'Set planner-quality: before 0.82, after 0.84 (`npm run eval:planner`, before and after); a worse score blocks unless the owner accepts.', ''];
     const EV_PROSE = ['## Evals', '', 'Set planner-quality: before 0.82, after 0.84; a worse score blocks unless the owner accepts.', ''];
@@ -1467,6 +1508,29 @@ function selfTest(out, err) {
     if (expect('fixture evals created: 2026-12-11 with an older commit: applies', evalOld('2026-12-10', ['created: 2026-12-11']) === 2)) fixturesPassed++;
     // N1: a valid created: date decides alone (it wins over the first-commit date).
     if (expect('fixture evals created: 2026-12-10 with a first commit 2026-12-11: silent (the date decides alone)', evalOld('2026-12-11', ['created: 2026-12-10']) === 0)) fixturesPassed++;
+    // acp.14 N8 (plans from 2026-12-17): a set that is not compare-ready names a real command, not any backticked word.
+    const n8 = (name, sets, line, when, want) => {
+      const rel = '.planning/phases/996-evals/996-31-PLAN.md';
+      write(rel, fixture({ files: AI, taskFiles: [AI], fmExtra: [`evals: ${sets}`], extraSection: ['## Evals', '', line, ''] }));
+      const got = [];
+      const code = main([rel], { root: tmp, out: (l) => got.push(l), err: (l) => got.push(l), firstCommit: () => when });
+      const fl = got.filter((l) => /^FAIL \S+ evals:/.test(l));
+      const ok = want ? code === 1 && fl.length === 1 && fl[0].includes(want) : code === 0 && fl.length === 0;
+      if (expect(`fixture evals N8 ${name}`, ok, `exit ${code}: ${got.join(' | ')}`)) fixturesPassed++;
+    };
+    n8('a bare file name is no command', 'planner-quality', 'Scores go to `SUMMARY.md`.', '2026-12-17', 'needs a real command');
+    n8('a span holding a space passes', 'planner-quality', 'Before and after: `npm run eval:planner`.', '2026-12-17', '');
+    n8("the set's own one-word command passes", 'solo-cmd', 'Before and after: `./evals.sh`.', '2026-12-17', '');
+    n8("a one-word span that is not the set's command", 'solo-cmd', 'Results in `report.json`.', '2026-12-17', 'needs a real command');
+    n8('a plan before 2026-12-17 keeps the acp.13 rule', 'planner-quality', 'Scores go to `SUMMARY.md`.', '2026-12-16', '');
+    // acp.14 item 4: a plan before 2026-12-17 keeps the acp.12 waiver (any reason warns).
+    {
+      const rel = `${DIR}/999-91-PLAN.md`;
+      write(rel, fixture({ pad: 260, fmExtra: ['size_waiver: "a table-heavy fixture"'] }));
+      const got = [];
+      const code = main([rel], { root: tmp, out: (l) => got.push(l), err: (l) => got.push(l), firstCommit: () => '2026-12-16' });
+      if (expect('fixture size waiver on a plan before 2026-12-17: a warning, no FAIL', code === 0 && got.some((l) => /^WARN \S+ size:/.test(l)), got.join(' | '))) fixturesPassed++;
+    }
     // S6: invalid JSON in ai-surfaces.json is a FAIL naming the file, not a silent switch-off.
     write('.planning/ai-surfaces.json', '{ "globs": ["src/ai/**",] }');
     if (expect('fixture evals invalid ai-surfaces.json: a FAIL line naming the file', evalOld('2026-12-11', []) === 1)) fixturesPassed++;

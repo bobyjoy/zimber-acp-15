@@ -487,6 +487,10 @@ Fill checker prompt with inlined content and spawn:
 
 **Phase:** {phase_number}
 **Phase Goal:** {the **Goal:** line of PHASE_ENTRY}
+**Mode:** {full on the first check; re-check after a revision (step 12)}
+
+**Re-check only: the previous issues:** {the last checker's structured issues}
+**Re-check only: the changed lines:** {CHANGED_LINES from step 12}
 
 **Plans to verify (only these; read a sibling's frontmatter only when a depends_on names it):**
 {plans_content}
@@ -543,11 +547,21 @@ Task(
 - Check iteration count
 - Proceed to step 12
 
-## 12. Revision Loop (Max 3 Iterations)
+## 12. Revision Loop (one full check, one narrow re-check, then you rule)
 
 Track: `iteration_count` (starts at 1 after initial plan + check)
 
+acp.14: the checker runs one full check (iteration 1) and one narrow re-check (iteration 2) that judges only the previous
+issues and the changed lines, because full re-checks cost several times a narrow one and repeated what had passed. After the
+re-check you rule on what is still open, without spawning the checker again: an issue blocks only when it is wrong
+user-visible behaviour, a money, data or security risk, or a failed required test; any other open issue goes into the
+executor's brief as a note and execution starts. A blocking issue gets one last targeted revision (iteration 3), which you
+verify yourself from the lint (9b) and the changed lines.
+
 **If iteration_count < 3:**
+
+At iteration 2 rule first (above): send only the blocking issues; with none, proceed to step 13 and carry the other issues
+as notes for the executor.
 
 Display: `Sending back to planner for revision... (iteration {N}/3)`
 
@@ -559,6 +573,7 @@ Read only the plans the checker's issues name (each issue's `plan` field):
 REVISE_PLANS="{paths of the plans the issues name}"
 PLANS_CONTENT=$(for p in $REVISE_PLANS; do echo "=== $p ==="; cat "$p"; done)
 DIGEST_BYTES=$(wc -c < "$WS_DIR/STATE.md")
+PRE_REVISION=$(git rev-parse HEAD)   # the re-check's changed lines: git diff "$PRE_REVISION" -- $REVISE_PLANS
 # CONTEXT_CONTENT already loaded in step 4
 ```
 
@@ -607,10 +622,10 @@ Task(
 )
 ```
 
-- After planner returns → append its ledger row (step 9, plan cell `${PHASE} revise {iteration}`), set `NEW_PLANS="$REVISE_PLANS"`, run 9b (a clean lint resumes step 9's checks)
+- After planner returns → append its ledger row (step 9, plan cell `${PHASE} revise {iteration}`), set `NEW_PLANS="$REVISE_PLANS"`, `CHANGED_LINES=$(git diff "$PRE_REVISION" -- $REVISE_PLANS)`, run 9b (a clean lint resumes step 9's checks: iteration 1's revision goes to the checker in re-check mode; iteration 2's goes to your ruling above, never to a third check)
 - Increment iteration_count
 
-**If iteration_count >= 3:**
+**If iteration_count >= 3:** (only a blocking issue by the ruling above is still open)
 
 Display: `Max iterations reached. {N} issues remain:`
 - List remaining issues

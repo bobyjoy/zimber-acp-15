@@ -6,7 +6,7 @@
 // Usage:  node scripts/framework/plan-tracker.mjs [--out FILE] [--self-test]
 //
 // Plan status (per phase/plan id, merged across worktrees, the most advanced wins):
-//   DONE (merged)        SUMMARY on the repo's main line (the branch of the repo's main checkout)
+//   DONE (merged)        SUMMARY on the repo's main line (main checkout unless repos[].mainRef is set)
 //   BUILT, NOT MERGED    SUMMARY only on a lane branch / worktree
 //   IN PROGRESS          a PROGRESS card named for the plan, or a phase-level card (one that names no plan) and no SUMMARY
 //   PLANNED AND CHECKED  a CHECK file in the phase, no SUMMARY, no card
@@ -24,9 +24,10 @@ const RANK = Object.fromEntries(ORDER.map((s, i) => [s, ORDER.length - i]));
 const GIT_MAX = 512 * 1024 * 1024;
 
 // Second review S3: every git child runs with GIT_OPTIONAL_LOCKS=0 (no index refresh, no index.lock in another session's worktree).
-const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' };
 // The owner's own worktree is never touched: no git, no file read.
-export const SKIP_WORKTREE_RE = /(^|[\\/])acp-lane-501[\\/]?$/i;
+export const SKIP_WORKTREE_RE = /(^|[\\/])acp-lane-501([\\/]|$)/i;
+const excluded = (p) => SKIP_WORKTREE_RE.test(path.resolve(p));
 function git(repo, args) {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: GIT_MAX, stdio: ['ignore', 'pipe', 'ignore'], env: GIT_ENV });
 }
@@ -34,6 +35,7 @@ function gitTry(repo, args) { try { return git(repo, args); } catch { return nul
 const norm = (p) => p.replace(/\\/g, '/');
 
 export function listWorktrees(repo) {
+  if (excluded(repo)) return null;
   const out = gitTry(repo, ['worktree', 'list', '--porcelain']);
   if (out === null) return null;
   const list = [];
@@ -93,20 +95,44 @@ function cardDate(c) {
   return cardDateCache.get(c.file);
 }
 
+// An explicit mainRef is a local branch name, full ref or full commit ID. No revision
+// expressions, implicit remote HEAD, ambiguous short names or fallback to the checkout.
+function configuredMain(repo, wts) {
+  const ref = repo.mainRef;
+  const fail = () => { throw new Error('Invalid, ambiguous or unavailable mainRef for ' + repo.name); };
+  if (typeof ref !== 'string' || !ref || ref.startsWith('-') || ref === 'HEAD' ||
+      gitTry(repo.path, ['rev-parse', '--show-prefix'])?.trim() !== '') fail();
+  const full = ref.startsWith('refs/');
+  const branch = full ? ref : 'refs/heads/' + ref;
+  const names = new Set(full ? [ref] : [branch, 'refs/' + ref, 'refs/tags/' + ref, 'refs/remotes/' + ref]);
+  const matches = (gitTry(repo.path, ['show-ref', '--', ref]) || '').trim().split(/\r?\n/)
+    .map((line) => line.split(' '))
+    .filter(([, name]) => names.has(name));
+  const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref);
+  if (oid ? matches.length !== 0 : matches.length !== 1 || matches[0][1] !== branch) fail();
+  const target = oid ? ref : matches[0][0];
+  const commit = gitTry(repo.path, ['rev-parse', '--verify', '--end-of-options', target + '^{commit}'])?.trim();
+  if (!commit) fail();
+  const main = wts.find((wt) => wt.head === commit && branch === 'refs/heads/' + wt.branch) || null;
+  return { commit, main };
+}
+
 function scanRepo(repo, since) {
   const wts = listWorktrees(repo.path);
+  const pinned = Object.hasOwn(repo, 'mainRef') ? configuredMain(repo, wts || []) : null;
   if (!wts || !wts.length) return { ...repo, unreachable: true };
-  const main = wts[0];
-  const mainRef = main.branch !== 'detached' ? main.branch : main.head;
-  const head = (gitTry(repo.path, ['rev-parse', '--short=10', mainRef]) || '').trim();
+  const main = pinned ? pinned.main : wts[0];
+  const mainRef = pinned ? repo.mainRef : main.branch !== 'detached' ? main.branch : main.head;
+  const target = pinned ? pinned.commit : mainRef;
+  const head = (gitTry(repo.path, ['rev-parse', '--short=10', target]) || '').trim();
   const merged = new Set();
-  const tree = gitTry(repo.path, ['ls-tree', '-r', '--name-only', mainRef, '--', '.planning/phases']) || '';
-  for (const f of tree.split(/\r?\n/)) if (f.endsWith('-SUMMARY.md')) merged.add(f);
+  const tree = gitTry(repo.path, ['ls-tree', pinned ? '-rz' : '-r', '--name-only', target, '--', '.planning/phases']);
+  if (pinned && (!head || tree === null)) throw new Error('Cannot read mainRef for ' + repo.name);
+  for (const f of (tree || '').split(pinned ? '\0' : /\r?\n/)) if (f.endsWith('-SUMMARY.md')) merged.add(f);
   const active = new Set(); // phase folders with any commit since `since` (any worktree)
   const unreachableWt = [];
   const plans = new Map(); // key phase|id
   const phases = new Map(); // phase -> {checks:Set, cards:[], places:Set}
-  const doneCountOld = { phases: new Set() };
   for (const wt of wts) {
     const phasesDir = path.join(wt.path, '.planning', 'phases');
     if (!isDir(wt.path)) { unreachableWt.push(wt.path); continue; }
@@ -114,6 +140,7 @@ function scanRepo(repo, since) {
     for (const f of log.split(/\r?\n/)) { const m = f.match(/^\.planning\/phases\/([^/]+)\//); if (m) active.add(m[1]); }
     if (!isDir(phasesDir)) continue;
     const place = `${wt.branch} @ ${wt.path}`;
+    let committed;
     for (const ph of fs.readdirSync(phasesDir)) {
       const dir = path.join(phasesDir, ph);
       if (!isDir(dir)) continue;
@@ -135,7 +162,15 @@ function scanRepo(repo, since) {
           } else {
             const rel = `.planning/phases/${ph}/${f}`;
             if (wt === main && merged.has(rel)) p.summaryMerged = true;
-            else p.summaryPlaces.push(place);
+            else {
+              p.summaryPlaces.push(place);
+              // Only recommend merging a branch that actually contains the SUMMARY.
+              // A dirty copy on the target itself is not a source branch.
+              if (pinned && wt !== main && wt.branch !== 'detached' && !p.mergeFrom) {
+                committed ??= new Set((gitTry(repo.path, ['ls-tree', '-rz', '--name-only', wt.head, '--', '.planning/phases']) || '').split('\0'));
+                if (committed.has(rel)) p.mergeFrom = wt.branch;
+              }
+            }
           }
         } else if ((m = f.match(/^(.+?)-PROGRESS\.md$/)) || (m = f.match(/^PROGRESS\.md$/))) {
           pinfo.cards.push({ id: m[1] || '', file: path.join(dir, f), place, mtime: fs.statSync(path.join(dir, f)).mtimeMs });
@@ -147,6 +182,15 @@ function scanRepo(repo, since) {
   }
   // status per plan
   const rows = [];
+  // The selected commit may have no checkout. Its SUMMARYs still count, even
+  // when another checkout has only the PLAN or no copy of that phase at all.
+  if (pinned) for (const file of merged) {
+    const m = file.match(/^\.planning\/phases\/([^/]+)\/([^/]+)-SUMMARY\.md$/);
+    if (!m || m[2].includes('-PLAN-CHECK')) continue;
+    const [, phase, id] = m;
+    plans.delete(phase + '|' + id);
+    rows.push({ phase, id, status: 'DONE (merged)', where: [mainRef + ' @ ' + (main?.path || head)], next: '' });
+  }
   for (const p of plans.values()) {
     if (!p.hasPlan && !p.summaryMerged && !p.summaryPlaces.length) continue;
     const info = phases.get(p.phase);
@@ -156,11 +200,15 @@ function scanRepo(repo, since) {
     if (p.summaryMerged) { status = 'DONE (merged)'; where = [`${mainRef} @ ${main.path}`]; }
     else if (p.summaryPlaces.length) {
       status = 'BUILT, NOT MERGED'; where = [...new Set(p.summaryPlaces)];
-      next = `merge ${where[0].split(' @ ')[0]} into ${mainRef}`;
+      const source = where[0].split(' @ ')[0];
+      next = pinned && !p.mergeFrom
+        ? source === 'detached' ? 'review SUMMARY in detached checkout' : 'review uncommitted SUMMARY on ' + source
+        : `merge ${p.mergeFrom || source} into ${mainRef}`;
     } else if (cardsFor.length || phaseCards.some((c) => { const d = cardDate(c); return !d || d >= since; })) {
       // the same card is committed into many worktrees: the main checkout's copy wins, else the newest by file time
       const fresh = phaseCards.filter((c) => { const d = cardDate(c); return !d || d >= since; });
-      const cand = (cardsFor.length ? cardsFor : fresh).slice().sort((a, b) => (b.place.endsWith(` @ ${main.path}`) - a.place.endsWith(` @ ${main.path}`)) || b.mtime - a.mtime);
+      const onMain = (card) => main && card.place.endsWith(' @ ' + main.path);
+      const cand = (cardsFor.length ? cardsFor : fresh).slice().sort((a, b) => onMain(b) - onMain(a) || b.mtime - a.mtime);
       const c = cand[0];
       status = 'IN PROGRESS'; where = [c.place];
       next = nextStep(readText(c.file));
@@ -169,7 +217,7 @@ function scanRepo(repo, since) {
     else { if (phaseCards.length) stale = true; status = 'DRAFT'; where = [...p.places]; next = 'plan check, then execute'; }
     rows.push({ phase: p.phase, id: p.id, status, where, next, planFile: p.planFile, stale });
   }
-  return { ...repo, unreachable: false, main, mainRef, head, rows, active, unreachableWt, worktrees: wts.length };
+  return { ...repo, unreachable: false, main, mainRef, pinned: !!pinned, head, rows, active, unreachableWt, worktrees: wts.length };
 }
 
 const esc = (s) => String(s || '').replace(/\|/g, '/').replace(/\r?\n/g, ' ');
@@ -197,6 +245,7 @@ export function parseMasterList(text) {
 }
 
 export function readLaneState(dir, repoPath, mainRef) {
+  if (excluded(dir) || excluded(repoPath)) return [];
   let files = [];
   try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
   const out = [];
@@ -219,17 +268,30 @@ export function readLaneState(dir, repoPath, mainRef) {
 }
 
 export function generate({ root, cfgPath, now = new Date() }) {
+  if (excluded(root) || excluded(cfgPath)) throw new Error('Excluded tracker source');
   const cfg = JSON.parse(readText(cfgPath) || '{"repos":[],"since":"2026-11-20"}');
   const since = cfg.since || '2026-11-20';
-  const repos = [{ name: cfg.selfName || '<PROJECT_NAME> (dev)', path: norm(root) }, ...(cfg.repos || []).map((r) => ({ name: r.name, path: norm(r.path) }))];
-  const results = repos.map((r) => (isDir(r.path) ? scanRepo(r, since) : { ...r, unreachable: true }));
+  const repos = [{ name: cfg.selfName || '<PROJECT_NAME> (dev)', path: norm(root) }, ...(cfg.repos || []).map((r) => ({
+    name: r.name, path: norm(r.path), ...(Object.hasOwn(r, 'mainRef') ? { mainRef: r.mainRef } : {}),
+  }))];
+  const results = repos.map((r) => {
+    if (!excluded(r.path) && isDir(r.path)) return scanRepo(r, since);
+    if (Object.hasOwn(r, 'mainRef')) throw new Error('Cannot verify mainRef for ' + r.name);
+    return { ...r, unreachable: true };
+  });
   // a SUMMARY merged on any repo's main line makes the same phase/plan DONE everywhere (lanes carry merged copies of dev's phases)
   const globalMerged = new Set();
-  for (const r of results) if (!r.unreachable) for (const x of r.rows) if (x.status === 'DONE (merged)') globalMerged.add(`${x.phase}|${x.id}`);
-  for (const r of results) {
+  const pinnedMerged = new Set();
+  for (const [i, r] of results.entries()) if (!r.unreachable) for (const x of r.rows) if (x.status === 'DONE (merged)') {
+    const key = `${x.phase}|${x.id}`;
+    globalMerged.add(key);
+    if (Object.hasOwn(repos[i], 'mainRef')) pinnedMerged.add(key);
+  }
+  for (const [i, r] of results.entries()) {
     if (r.unreachable) continue;
     for (const x of r.rows) {
-      if (x.status === 'BUILT, NOT MERGED' && globalMerged.has(`${x.phase}|${x.id}`)) { x.status = 'DONE (merged)'; x.next = ''; }
+      const merged = Object.hasOwn(repos[i], 'mainRef') || x.status === 'BUILT, NOT MERGED' ? globalMerged : pinnedMerged;
+      if (merged.has(`${x.phase}|${x.id}`)) { x.status = 'DONE (merged)'; x.next = ''; }
     }
   }
   // each non-DONE plan is listed once: under the repo where it is most advanced (ties: the earlier repo)
@@ -289,7 +351,7 @@ export function render({ results, master, mlName, since, now, doneKeys, lanes = 
   for (const r of results) {
     if (r.unreachable) continue;
     L.push(`## ${r.name}`, '');
-    L.push(`Main line: ${r.mainRef} @ ${r.main.path}; ${r.worktrees} worktrees.`, '');
+    L.push(`Main line: ${r.mainRef} @ ${r.main?.path || r.head + ' (not checked out)'}; ${r.worktrees} worktrees.`, '');
     const listed = r.rows.slice();
     const sortKey = (x) => -RANK[x.status];
     listed.sort((a, b) => sortKey(a) - sortKey(b) || a.phase.localeCompare(b.phase, undefined, { numeric: true }) || a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -306,7 +368,12 @@ export function render({ results, master, mlName, since, now, doneKeys, lanes = 
     if (inpHidden > 0) hidden['IN PROGRESS plans'] = inpHidden;
     for (const st of ['BUILT, NOT MERGED', 'PLANNED AND CHECKED', 'DRAFT']) {
       const byPh = new Map();
-      for (const x of listed.filter((y) => y.status === st)) { if (!byPh.has(x.phase)) byPh.set(x.phase, []); byPh.get(x.phase).push(x); }
+      // Pinned BUILT plans can require different actions in the same phase.
+      for (const x of listed.filter((y) => y.status === st)) {
+        const key = r.pinned && st === 'BUILT, NOT MERGED' ? x : x.phase;
+        if (!byPh.has(key)) byPh.set(key, []);
+        byPh.get(key).push(x);
+      }
       const groups = [...byPh.values()].sort(phaseOrder);
       const keep = st === 'DRAFT' && !FULL ? groups.slice(0, CAP_DRAFT) : groups;
       if (keep.length < groups.length) {
@@ -433,8 +500,71 @@ Lane plan ${id}.
   assert.equal(data2.results[0].worktrees, 2, 'the 501 worktree is not scanned');
   assert.match(md, /## Not reachable[\s\S]*Gone/);
   assert.match(md, /\| 01-alpha \| 01-03 \|.*IN PROGRESS/);
+  // N9: the other repo is on a lane, with no checkout containing the main-line SUMMARYs.
+  const other = path.join(tmp, 'other');
+  fs.mkdirSync(other);
+  sh(other, 'init', '-q', '-b', 'topic');
+  sh(other, 'config', 'user.email', 't@t'); sh(other, 'config', 'user.name', 't');
+  const otherPhase = path.join(other, '.planning/phases/05-other');
+  w(path.join(otherPhase, '05-02-SUMMARY.md'), 'lane');
+  w(path.join(other, '.planning/phases/01-alpha/01-01-PLAN.md'), 'merged on dev');
+  sh(other, 'add', '--', '.planning'); sh(other, 'commit', '-qm', 'topic');
+  const mainPath = path.join(tmp, 'stable');
+  sh(other, 'worktree', 'add', '-q', '--orphan', '-b', 'stable', mainPath);
+  w(path.join(mainPath, '.planning/phases/05-other/05-01-SUMMARY.md'), 'main only');
+  w(path.join(mainPath, '.planning/phases/01-alpha/01-04-SUMMARY.md'), 'draft elsewhere');
+  sh(mainPath, 'add', '--', '.planning'); sh(mainPath, 'commit', '-qm', 'stable');
+  const stable = sh(mainPath, 'rev-parse', 'HEAD').trim();
+  const cfgPath = path.join(tmp, 'sources.json');
+  const track = (options) => {
+    w(cfgPath, JSON.stringify({ repos: [{ name: 'Other', path: other, ...options }], laneStateDir: laneDir }));
+    return generate({ root: repo, cfgPath });
+  };
+  w(path.join(mainPath, '.planning/phases/05-other/05-03-SUMMARY.md'), 'dirty main');
+  const mounted = track({ mainRef: 'stable' });
+  const mountedMd = render(mounted);
+  assert.ok(mountedMd.includes('Main line: stable @ ' + norm(mainPath) + ';'));
+  const builtRows = mountedMd.split('\n').filter((s) => s.startsWith('| 05-other |'));
+  assert.equal(builtRows.length, 2, builtRows.join('\n'));
+  assert.match(builtRows[0], /\| 05-02 \|.*BUILT, NOT MERGED \| topic @ .* \| merge topic into stable \|/);
+  assert.match(builtRows[1], /\| 05-03 \|.*BUILT, NOT MERGED \| stable @ .* \| review uncommitted SUMMARY on stable \|/);
+  const child = path.join(own, '.planning');
+  const stat = fs.statSync;
+  let touched = false;
+  try {
+    fs.statSync = (file, ...args) => {
+      if (path.resolve(file) === child) touched = true;
+      return stat(file, ...args);
+    };
+    assert.throws(() => track({ mainRef: 'dev', path: child }), /mainRef/);
+  } finally { fs.statSync = stat; }
+  assert.deepEqual({
+    excludedChildAccess: touched || listWorktrees(child) !== null,
+    staleDraft: mounted.results[1].rows.some((r) => r.id === '01-01'),
+    dirtyNext: mounted.results[1].rows.find((r) => r.id === '05-03').next,
+  }, { excludedChildAccess: false, staleDraft: false, dirtyNext: 'review uncommitted SUMMARY on stable' });
+  assert.ok(!mounted.doneKeys.has('05-other|05-03'));
+  sh(mainPath, 'switch', '-q', '--orphan', 'unrelated');
+  const pinned = track({ mainRef: 'stable' });
+  assert.ok(pinned.doneKeys.has('05-other|05-01'));
+  assert.ok(pinned.doneKeys.has('01-alpha|01-04'));
+  assert.ok(!pinned.results[0].rows.some((r) => r.id === '01-04'));
+  assert.equal(pinned.results[1].rows.find((r) => r.id === '05-02').next, 'merge topic into stable');
+  assert.ok(render(pinned).includes('Other stable @ ' + stable.slice(0, 10)));
+  assert.match(render(pinned), /Main line: stable @ [0-9a-f]+ \(not checked out\);/);
+  const unpinned = track({});
+  assert.equal(unpinned.results[1].mainRef, 'topic');
+  assert.ok(unpinned.doneKeys.has('05-other|05-02') && !unpinned.doneKeys.has('05-other|05-01'));
+  assert.ok(track({ mainRef: stable }).doneKeys.has('05-other|05-01'));
+  assert.ok(track({ mainRef: 'refs/heads/stable' }).doneKeys.has('05-other|05-01'));
+  sh(other, 'tag', 'stable');
+  assert.throws(() => track({ mainRef: 'missing' }), /mainRef/);
+  assert.throws(() => track({ mainRef: 'stable', path: own }), /mainRef/);
+  for (const mainRef of ['stable', '', null, false, '--help', 'topic^{tree}', sh(other, 'rev-parse', 'HEAD^{tree}').trim()]) {
+    assert.throws(() => configuredMain({ path: other, mainRef }, []), /mainRef/);
+  }
   // read-only: the lane worktree and repo are untouched by the run (status shows only our own test files)
-  console.log('plan-tracker self-test: PASS (6 plan statuses, stale card, second PC lanes and tag, master list filter, not reachable, render, newest-first drafts, scrub, no index touch, 501 skipped)');
+  console.log('plan-tracker self-test: PASS (6 plan statuses, stale card, second PC lanes and tag, master list filter, not reachable, render, newest-first drafts, scrub, no index touch, 501 skipped, configured mainRef and refusal)');
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* cleanup is best effort */ }
 }
 

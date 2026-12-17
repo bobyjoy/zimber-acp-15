@@ -5,6 +5,95 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.14 (2026-12-17)
+
+The rules Claude's GSD-ACP takes from the Codex side's ACP (its acp.14) after Codex handed development back, plus the Claude
+Code half of acp.14 that an earlier split of the work kept for Claude. Scope and reasons: the coordinator's port decisions in
+the source project (not included in this package; the short ids below, such as N7 or R1, are that decision table's rows). The
+middle number moves to 1.11.2 to match the edition shared with Codex; the base is still GSD 1.11.1. acp.13 stays reachable as
+the local tag `gsd-acp-1.11.1-acp.13`. Learned numbers live in the new project file `.planning/ACP-SETUP.md` (this package
+ships an example, `ACP-SETUP.example.md` beside `FRAMEWORK.md`); the general rules link to it. Every bullet ends with its
+action for another session.
+
+Adopted, by theme: correct tests (red then green on real code, then the whole group; a contract change updates every
+consumer in the same commit; guard lists derived from their sources; timeouts measured under load; dev kept green; plans list
+the tests they change; an exit 0 is not a pass), per-package tests, real-app checks (judge what the user sees; walks on the
+production build; builds and walks under a detached supervisor, and a missing process proves nothing), live one-shot checks,
+memory and machines (admission by measured peak plus a reserve; light work never waits), the landing flow (catch-up by impact,
+a landing target from all-green, checks tagged before landing or before release, the nearest lane first, finish started plans
+first), reviews (one check, one narrow re-check, then the coordinator rules), lane cards and signals, owner questions, and pace
+(ready-to-landed minutes and the weekly percent per landing; at 95% only the nearest merge continues). Adapted: a lane that
+fails the same check twice yields its turn, researches the cause and returns with a changed approach (no fixed numbers); a
+release-step deploy only with the owner's approval; a control run on dev only when a red appears; lane cards, the plan tracker
+and the digest instead of a generated round report; the coordinator reads verdicts and paths, never raw evidence; the phase
+verifier maps requirements to evidence, with one more independent review only for core-output, money, data or security
+changes; visible paid clicks only in an approved run, one quoted action per run; the agent hand-off (a trial, below). Not now:
+pausing helper processes for memory. Rejected: whole-tree suite keys, 30-minute activity alarms and interval records, daily
+card trims and a commit per rule edit, the Codex-only harness (its chat panel, compaction and wake watcher), and the
+acceptance and rule-saving ceremony tools.
+
+TRIAL, judged after one week against tokens per plan (`.planning/TOKEN-LEDGER.md`): an agent hands off at 200k context, checked
+at a plan boundary (adapting the Codex side's hand-off rule; the coordinator, 2026-12-17). Why: the source project's token audit
+found half of all agent spend in calls over 200k context, and the cost per call more than doubled between about 76k and 315k.
+Keep-warm continues below the threshold. If tokens per plan do not drop, the number in ACP-SETUP.md goes back to 300k.
+action: none; briefs read the number from ACP-SETUP.md
+
+### Added
+
+- `references/coordinator.md` (new, 7337 B): the coordinating session's rules: the day (a fresh start at each compaction or
+  once a day; verdicts, not raw evidence; started plans first, at most the open-phase cap; plan only when a lane is free; use
+  every machine; light work never waits), landing a lane, catching up by impact, reviews and evidence, lane cards and signals,
+  owner questions. action: re-pull only; the coordinating session reads it once per session
+- `.planning/ACP-SETUP.md` (new project file, 5507 B; not SHARED, comes by a merge of dev; the package ships
+  `ACP-SETUP.example.md`): memory reserves and the gate path,
+  disk floor, machines, packages with their own tests, the hand-off threshold, landing target and pace, the paid-check limits,
+  the adopted tools (heavy-detached, sweep-catchup and sweep-readers, sweep-plan, landing-time), each with its off switch.
+  action: merge dev before the next executor
+- `references/quality-rules.md` Q8 "Tests are right the first time" and Q9 "Real-app checks show what the user sees" (14597 to
+  18410 B): plans created from 2026-12-17 carry `Test changes:` and `Live needs:` in `<verification>` and end each costly or
+  live check `(before landing)` or `(before release)`; the checker judges them, no lint rule. action: re-pull only
+
+### Modified
+
+- `scripts/framework/lint-plan.mjs` (92338 to 98140 B), item 4's measure: from 2026-12-17 a plan over the C1 cap FAILs unless
+  its `size_waiver` says in one line why it cannot split (the word split), and any plan past 400 lines or 60000 bytes FAILs,
+  waiver or not; the fix is a split at a task boundary. N8: a set that is not compare-ready must name a real command (a
+  backticked span holding a space, or the set's command from `.planning/EVALS.md`), not a bare word. Older plans keep the old
+  rules (grandfathered). Self-test 106 to 116 fixture checks. action: re-pull only
+- `scripts/framework/gate-slot.sh` (12036 to 12307 B) and `gate-slot.test.sh` (new case g22), N7: a waiter touches its ticket
+  again just before it sleeps, and a ticket counts as stale after 3 polls plus 30 s (was plus 2 s), so slow tasklist calls no
+  longer let a peer drop a live waiter. NOT deployed: dev's v12 needs its `heavy-*.cjs` helpers and the repo layout beside it
+  (a lone copy exits 1 or 3 on the missing modules), so the deployed copy under `<HOME>/.claude/gate-slots/` stays the
+  acp.13 launcher and the rules call the main checkout's copy. action: re-pull only; never copy it to the deployed folder alone
+- `references/standard-brief.md` (3873 to 5414 B): rule 1 admission by measured peak plus reserve (M1, M2, L9), light work
+  never waits; rule 2 only an exit file or receipt is a result, a guard stop is never rerun unchanged; rule 4 save by path
+  once the affected tests pass (R6); rule 5 the card is never deleted; rule 11 gate reports with command, exit, counts, log
+  path, first failure, exit 0 is not a pass; rule 12 the hand-off threshold from ACP-SETUP; new rules 13-15 (Q8, stand-in
+  mutants, W13). `.planning/BRIEF-RULES.md` (4113 to 4446 B): the old free-memory floors and the first-come queue lines are
+  replaced by the measured gate (M1, M2, L9). action: merge dev for BRIEF-RULES; re-pull for the rest
+- The Claude Code half: `agents/gsd-executor.md` (22813 to 23809 B) final_commit keeps the card (N11), Q8 and Q9 duties,
+  stand-in mutants (item 1), gates through the project's gate; `workflows/execute-plan.md` and `templates/progress.md` the card
+  stays; `agents/gsd-plan-checker.md` (21226 to 22316 B) the narrow re-check, Dimension 10 judges Q1-Q9, Dimension 8 blocks a
+  waiver that does not say why the plan cannot split; `commands/gsd/plan-phase.md` (25564 to 26988 B) step 12: one full check,
+  one narrow re-check of the previous issues and changed lines, then the orchestrator rules (block only wrong user-visible
+  behaviour, a money, data or security risk, or a failed required test) (item 3, R1); `agents/gsd-planner.md` (37534 to 39245
+  B) Q8, Q9, the split rule, experiment first (item 8); `commands/gsd/pause-work.md` and `resume-work.md` the daily fresh
+  start (item 9); `agents/gsd-verifier.md` (17039 to 17504 B) Q9 and R7 adapted; `references/read-contract.md`,
+  `workflows/execute-phase.md`, `templates/phase-prompt.md` the gate wording, the hand-off threshold, the re-check row.
+  action: re-pull only
+- `references/feature-phase-shape.md` (7950 to 8221 B), N10: the money row follows the owner's billing rule; a pricing or
+  billing gap never blocks a merge and goes to the billing step (a to-do of its own). action: re-pull only
+- `.planning/FRAMEWORK.md` (38424 to 41887 B): the version, the Layout rows (the gate's helpers, ACP-SETUP.md), the role table,
+  the "For acp.14" line, the deployed-copy note, the 200k trial, the off switches. action: re-pull only
+- N9 (a per-repo `mainRef` in `tracker-sources.json`): added to `scripts/framework/plan-tracker.mjs` the same day as an optional
+  key that pins a repository's main line (a local branch, full ref or full commit ID; anything ambiguous is refused); without
+  it the tracker behaves as before, and the value per repo stays the owner's choice. action: re-pull only
+
+### Left open
+
+- The gate-slot deploy (above) waits for a launcher that finds its helpers in the main checkout; the coordinator decides.
+  action: none
+
 ## 1.11.1-acp.13 (2026-12-11)
 
 The gaps found in evals, guards and harnesses on 2026-12-10 and 11 (`.planning/todos/pending/2026-12-11-acp13-evals-guards-harness.md`).
@@ -620,7 +709,7 @@ templates are unchanged.
 
 ## How to bump
 
-- Only dev bumps. In one pause: set `VERSION` to the next `1.11.1-acp.N`; add a `## 1.11.1-acp.N (date)` section above
+- Only dev bumps. In one pause: set `VERSION` to the next `1.11.x-acp.N` (from acp.14 1.11.2, the edition shared with Codex); add a `## 1.11.x-acp.N (date)` section above
   the previous one with Added, Modified, Removed per file; commit each file alone by pathspec.
 - Other sessions re-pull at their next pause: compare `cat .claude/get-shit-done/VERSION` with
   `git show dev:.claude/get-shit-done/VERSION`; when they differ, run the re-pull of `.planning/FRAMEWORK.md` section 7

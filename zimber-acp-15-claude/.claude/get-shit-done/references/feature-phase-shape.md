@@ -17,13 +17,15 @@ small phases keep the standard shape (2-3 tasks; a code plan at most 10 files an
 
   | Plan | Holds |
   |------|-------|
-  | CORE | the engine; the money (quote, gate, charge, the property test); the AI texts (Admin-editable); all behind the lever |
+  | CORE | the engine; a price from the existing quote functions as they are; the AI texts (Admin-editable); all behind the lever |
   | SURFACES | the Create and Overview UI and the re-run; the KB words (cards, manual, MCP and catalog texts) |
   | SHIP | the flip, the migrations, the paid test round |
 
   MCP, chat and the planning agent reach a new setting through the generic config paths (a settings tool, a settings-update tool,
   the regenerate ops such as a regenerate tool; `src/lib/<feature>/agent-package.ts`, `src/lib/<feature>/config-catalog.ts`), so
   they get no plan of their own unless the code shows a gap, named by file:line in a SURFACES task.
+  Money (acp.14 N10): pricing and billing gaps never block a merge; a plan writes each one down for the billing step (a
+  to-do of its own) and neither analyses nor fixes it.
   A fifth plan or more: each extra plan carries `extra_plan: <one line why>` in its frontmatter (the checker blocks without it).
 - **Marking.** Every plan of the phase carries `phase_kind: feature` in its frontmatter; the lint reads it.
 - **Plan size.** Up to about 6 tasks (the lint's cap is 6) and at most 14 files (15+ never; pin re-takes below are not counted); the 10-files and 3-tasks caps do not
@@ -34,8 +36,8 @@ small phases keep the standard shape (2-3 tasks; a code plan at most 10 files an
   own progress card, END gate, SUMMARY, digest block and metadata commit; a fresh executor every 2-3 plans, started from the card
   and the SUMMARYs before it (`workflows/execute-phase.md`, Lane runs). Never across a parallel wave.
 - **Gates.** A plan's END gate covers what it touched: `npx tsc --noEmit`; every vitest config whose include map covers a file
-  it edited, whole, with `--config`, one config at a time; `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with
-  open = 0; `npm run build` when client imports change. The full config sweep (every `vitest.*.config.ts`, one at a time) runs
+  it edited, whole, with `--config`, each through the project's gate; `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with
+  open = 0; `npm run build` when client imports change. The full config sweep (every `vitest.*.config.ts` through the gate) runs
   ONCE, at the phase merge or the release merge, never per plan (read-contract section 8).
 - **Kits.** Repeated plumbing becomes reusable scripts, not plans (section 3). Until a kit exists its work is a task inside
   CORE or SURFACES, never a plan.

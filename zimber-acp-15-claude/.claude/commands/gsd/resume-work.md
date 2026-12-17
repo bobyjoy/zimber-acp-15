@@ -19,6 +19,10 @@ Routes to the resume-project workflow which handles:
 - Incomplete work detection (PLAN without SUMMARY)
 - Status presentation
 - Context-aware next action routing
+
+It is also the second half of the coordinator's daily fresh start (acp.14): `/gsd:pause-work`, `/clear`, then this, at each
+compaction or once a day. A coordinating session then reads `.claude/get-shit-done/references/coordinator.md` and
+`.planning/ACP-SETUP.md` once.
   </objective>
 
 <execution_context>

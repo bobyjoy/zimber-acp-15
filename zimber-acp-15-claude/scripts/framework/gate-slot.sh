@@ -18,8 +18,9 @@
 #    never by kill -0 on a Git Bash pid. An owner file WITHOUT winpid= (the older format) counts as alive until it is
 #    4 hours old; an owner file WITH winpid= is never judged by age.
 #  - Fairness: FIFO except bounded step-aside for closer lanes. Each waiter takes a ticket in $DIR/queue/ named <sortable timestamp>-<winpid> and
-#    touches it every poll; only the first eligible LIVE ticket may take a free slot (or reclaim a dead holder's slot); tickets whose
-#    winpid is gone or that were not touched for 3 polls (marked v=3 in the file) are removed; a waiter whose own ticket
+#    touches it at the start of every poll and again just before it sleeps; only the first eligible LIVE ticket may take a free
+#    slot (or reclaim a dead holder's slot); tickets whose winpid is gone or that were not touched for 3 polls plus 30 s (marked
+#    v=3 in the file; the margin covers slow tasklist calls, acp.14 N7) are removed; a waiter whose own ticket
 #    vanished re-creates it. A queue folder that cannot be written ends with exit 3 and a message naming the folder.
 #    It polls every 5 s (GATE_SLOTS_POLL overrides it, for tests).
 #  - The slot is removed at exit only when its owner file still holds our winpid.
@@ -172,7 +173,7 @@ main() {
     echo "gate-slot: $label attempt $attempt" >&2
   fi
   write_ticket
-  stale=$(( POLL * 3 + 2 ))
+  stale=$(( POLL * 3 + 30 ))
 
   local priority
   priority="${frozen:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/heavy-priority.cjs"
@@ -230,6 +231,8 @@ main() {
       done
     fi
     [ $((waited % 600)) -eq 0 ] && echo "gate-slot: $label waiting for a free slot ($(ls -d "$DIR"/slot-* 2>/dev/null | wc -l)/$MAX busy)" >&2
+    # N7: touch again after the slow tasklist calls of this poll, so peers never see our ticket as stale
+    [ -f "$ticket" ] && touch "$ticket" 2>/dev/null
     sleep "$POLL"; waited=$((waited + POLL))
   done
   # the slot is mine: leave the queue so the next ticket can move up

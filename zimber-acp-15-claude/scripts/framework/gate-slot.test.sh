@@ -161,6 +161,15 @@ sleep 5
 check "g16 an old-format ticket (no v=3) of a live bash is kept: the newer waiter has not run" "$([ ! -e "$T/g16.ran" ] && echo yes)"
 kill $w 2>/dev/null; wait $w 2>/dev/null
 
+# g22 (acp.14 N7): a v=3 ticket of a live bash touched 20 s ago is NOT stale (3 polls plus a 30 s margin): it keeps the head
+fresh
+live_bash "$T/g22.win"
+echo "slowpoll winpid=$(cat "$T/g22.win") v=3" > "$T/d/queue/1000000000000000000-$(cat "$T/g22.win")"; touch -d "20 seconds ago" "$T/d/queue/1000000000000000000-$(cat "$T/g22.win")"
+timeout 20 bash "$SCRIPT" g22 bash -c "touch '$T/g22.ran'" 2>/dev/null & w=$!; bgpids="$bgpids $w"
+sleep 5
+check "g22 a ticket touched 20 s ago (a slow poll) keeps the head: the newer waiter has not run" "$([ ! -e "$T/g22.ran" ] && [ -e "$T/d/queue/1000000000000000000-$(cat "$T/g22.win")" ] && echo yes)"
+kill $w 2>/dev/null; wait $w 2>/dev/null
+
 # g17 (N10): a folder with spaces counts the busy slots right
 fresh; export GATE_SLOTS_DIR="$T/d with space"; rm -rf "$GATE_SLOTS_DIR"; mkdir -p "$GATE_SLOTS_DIR"; export GATE_SLOTS_MAX=2
 # second review S7: no fixed short timeout (a busy machine takes seconds per tasklist call). The waiter runs in the background, writes

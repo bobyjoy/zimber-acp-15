@@ -3,7 +3,8 @@
 <!-- GSD-ACP acp.4 (read-contract section 10). The executor writes {phase}-{plan}-PROGRESS.md beside its plan at the
 first task and updates it after every task commit and every gate; a hash lands at the next update. A continuation
 reads this card and the plan's remaining tasks, never the finished ones. At most 40 lines; pointers, not output.
-At close it folds into the SUMMARY (Commits, Gates, Deviations) and final_commit deletes it. A helper handing back
+At close it folds into the SUMMARY (Commits, Gates, Deviations) and stays, committed with it (acp.14: never deleted, it is
+the resume record; a SUMMARY beside it marks the plan done). A helper handing back
 FRESH-NEEDED (acp.12) commits this card first; the fresh helper starts from it. -->
 
 Plan: .planning/phases/XX-name/{phase}-{plan}-PLAN.md

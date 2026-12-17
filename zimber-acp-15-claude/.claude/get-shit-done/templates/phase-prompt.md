@@ -130,10 +130,12 @@ the phase's own entry in .planning/workstreams/WS_ID/ROADMAP.md (PHASE_ENTRY)
 
 <verification>
 Pre-registered gates (read-contract.md section 8):
-- [ ] The END gate on what the plan touched: tsc; each touched vitest config whole ([config], expected [N] files / [M] tests, --config, one at a time); test:kb; kb:impact open = 0; output to .deploy-temp/ (the full config sweep runs once at the phase merge, not here)
+- [ ] The END gate on what the plan touched: tsc; each touched vitest config whole ([config], expected [N] files / [M] tests, --config, each through the project's gate); test:kb; kb:impact open = 0; output to .deploy-temp/ (the full config sweep runs once at the phase merge, not here)
 - [ ] The mutants (at most 3): [file], [mutation], [the test that must go red]
 - [ ] The build once at the end when client imports change (tsc and eslint once at the end unless a task's verify names them)
 - [ ] Other gates per task: [the targeted runs a task names]
+- Test changes: [behaviour tests whose expectations change, guard lists and counts, shared fakes or fixtures; or none] (Q8)
+- Live needs: [tester data, permissions, remote grants, spend, screen automation, each verified now; or none] (Q9)
 </verification>
 
 <success_criteria>
@@ -143,6 +145,7 @@ Pre-registered gates (read-contract.md section 8):
 - No errors or warnings introduced
 - [Plan-specific criteria]
 - User sees: [what, where, when]; first checked by [the cheapest check] (references/quality-rules.md Q6)
+- [Each costly or live check ends (before landing) or (before release)] (Q9)
   </success_criteria>
 
 <output>
@@ -514,7 +517,7 @@ files_modified: [...]
 - Only reference prior SUMMARYs when genuinely needed
 - Group checkpoints with related auto tasks in same plan
 - 2-3 tasks per plan, ~50% context max (a feature phase: references/feature-phase-shape.md)
-- Every new plan: the Assumptions section and a User sees: line (references/quality-rules.md, read by the planner); an AI-facing change also evals: and ## Evals (Q7)
+- Every new plan: the Assumptions section and a User sees: line (references/quality-rules.md, read by the planner); an AI-facing change also evals: and ## Evals (Q7); from acp.14 Test changes: and Live needs: (Q8, Q9)
 - Context blocks name the stream digest and PHASE_ENTRY, never the whole STATE.md or ROADMAP.md
 - A verify that runs a suite writes to .deploy-temp/ and greps the counts
 - A behaviour-changing plan carries the delta, each line with its file and its test (read-contract.md section 7), and on a MODIFIED or REMOVED line its pins and old (section 9)

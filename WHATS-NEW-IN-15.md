@@ -1,5 +1,89 @@
 # What is new in Zimber ACP 15
 
+## Version 15.5 (17 December 2026)
+
+Claude side: the GSD-ACP texts under `zimber-acp-15-claude/.claude/` move from `1.11.1-acp.13`, unchanged since 15.0, to
+`1.11.2-acp.14`, taken from the source project as of 17 December 2026 (its commit d9f24ff3a9) and merged three-way so the
+15.0 package edits stay. In the source project the Codex side had coordinated development for several days while Claude
+Code's weekly limit was used up. When Codex handed development back, the Claude coordinator went through Codex's rules one by
+one and took over those that had stopped wasted test runs or a broken main branch; rules that were only ceremony were left
+out. The goals were fewer tokens, a shorter time from "ready" to "landed", and no harm to what already worked. The middle
+version number moves to 1.11.2 to match the edition shared with the Codex side; the base is still GSD 1.11.1.
+- **Coordinator rules** (new `.claude/get-shit-done/references/coordinator.md`). The session that lands work and talks to the
+  owner reads it once per session. It starts fresh at each compaction or once a day (`/gsd:pause-work`, `/clear`,
+  `/gsd:resume-work`), because a long context re-reads its whole history on every turn. It reads verdicts and file paths,
+  never raw evidence, and finishes started plans before new ones. For landing: cheap checks that can still change code come
+  first, then the inputs are frozen for the expensive ones; each check is tagged "before landing" (proof that unfinished
+  features are OFF, risks to the main branch) or "before release" (live quality runs, checks that need new test tools); from
+  all-green a lane lands within a target time or the coordinator names one blocker with an owner and a time; the next queue
+  turn goes to the lane closest to landing; a lane that fails the same check twice steps back, finds the cause and returns
+  with a changed approach. After merging the main branch into a lane, only the test groups the merge reached run again, and
+  commits that touch only framework or record files never expire test results. Owner questions go into one log, each with a
+  recommendation; a local, reversible question unanswered past a timeout takes its recommendation, but silence never
+  approves anything external or hard to undo.
+- **Two new quality rules** (`references/quality-rules.md`). Q8, "tests are right the first time": a new or changed test goes
+  red for the intended reason, then green on real code, then its whole group passes; a change to a contract updates every
+  consumer, mock, fixture and guard list in the same commit; each plan lists the tests it expects to change (`Test changes:`).
+  Q9, "real-app checks show what the user sees": a check of the running app judges what a person would see, never an HTTP
+  200, a delay or an exit code alone; each plan lists its live-test needs (`Live needs:`) and tags each costly check. Why: in
+  the source project a red main branch caused about a third of all lane stops, and one browser walk passed on an HTTP 200
+  that carried an error page.
+- **Shorter plan checks** (`commands/gsd/plan-phase.md`, `agents/gsd-plan-checker.md`). The AI checker runs one full check
+  and one narrow re-check that judges only the earlier issues and the changed lines; then the orchestrator rules. An open
+  issue blocks only when it means wrong user-visible behaviour, a money, data or security risk, or a failed required test;
+  anything else goes to the executor as a note. Why: full re-checks cost several times a narrow one and mostly repeated what
+  had already passed.
+- **Big plans split** (`scripts/framework/lint-plan.mjs`). For plans created from 17 December 2026, a plan over its size cap
+  must split at a task boundary, unless its `size_waiver` says in one line why it cannot split; no plan may pass 400 lines or
+  60,000 bytes. An eval set that is not compare-ready must name a real command, not a bare word. Older plans keep the old
+  rules. The lint's self-test grows from 106 to 116 fixture checks.
+- **Smaller changes in the agents and briefs.** The executor keeps its progress card after the plan (it is the resume record)
+  and commits it with the summary. A mutant that proves a test catches a bug never edits product source, only a test-only
+  stand-in. The planner settles factual questions with a cheap probe before writing the plan ("experiment first"). Every gate
+  report carries the command, exit code, counts, log path and first failure, and an exit code 0 is not a pass. The verifier
+  maps each requirement to its evidence and asks for one more independent review only for core-output, money, data or
+  security changes. Heavy runs go through the project's gate, which admits a run by its measured memory peak plus a reserve;
+  the old fixed free-memory floors were heap limits misread as needs, and light work never waits for memory.
+- **Agent hand-off at 200k context, as a trial.** A helper agent past the threshold, checked at a plan boundary, hands over to
+  a fresh one that starts from its progress card. The number comes from the model's measured cost per call: in the source
+  project half of the agents' spend was in calls over 200k context, and the cost per call more than doubled between about
+  76k and 315k. It is judged after one week against tokens per plan; if they do not drop, the threshold goes back to 300k.
+- **A project setup file** (new `zimber-acp-15-claude/ACP-SETUP.example.md`). The general rules now hold no project numbers or
+  paths: they link to `.planning/ACP-SETUP.md`, which holds the memory reserves, the disk floor, the gate command, packages with
+  their own tests, the hand-off threshold, the landing target, the weekly stop, the question timeout, the paid-check caps and
+  the off switch of each tool. The example carries the source project's measured values, each marked as an example: copy it to
+  `.planning/ACP-SETUP.md` and set your own.
+- **Shared scripts.** `gate-slot.sh`: a waiter touches its queue ticket again just before it sleeps, and a ticket counts as
+  stale only after three polls plus 30 seconds (was 2), so slow process-list calls no longer let a peer drop a live waiter
+  (new self-test case g22). `plan-tracker.mjs`: an optional `mainRef` per repository in `tracker-sources.json` pins the main
+  line the tracker counts as merged (a local branch, a full ref or a full commit ID; anything ambiguous is refused); without
+  it the tracker behaves as before.
+- **`OPERATING-RULES.md`** now agrees with acp.14: at 95% of the weekly limit only the merge nearest to landing continues
+  (the 85% and 92% stops are gone); the agent hand-off point comes from the model's measured cost per call and is kept in the
+  setup file; a two-hour landing target from all-green, catch-up by impact, and checks tagged before landing or before
+  release; a local, reversible question unanswered for 30 minutes takes its recommendation.
+- **Left out:** the source project's port decision table and the rule inventory behind it, its token-audit write-up, its own
+  setup file (machine names, service paths, prices, owner quotes) and its brief-rules file `.planning/BRIEF-RULES.md` (a
+  project file; its acp.14 lines, the measured gate instead of fixed memory floors, are described in `standard-brief.md`
+  rule 1).
+- **Package-only changes:** the acp.14 changelog entry and `FRAMEWORK.md` cite no private files, owner times or prices, and
+  describe the adopted and rejected rules by theme instead of listing the source project's row ids (a few short ids such as
+  N7 remain as labels in the bullets); product words in the new rules
+  became general ones (core output instead of the source's renderer, the slowest browser-test configs instead of one named
+  test config, the live app's admin settings); the money rule no longer links the source project's billing to-do. The lint's
+  self-test keeps the package's example eval set name.
+- **Tests.** In `scripts/framework`, 67 of 73 pass and 1 is skipped, exactly as in the source project's committed
+  code at the same commit, run on the same machine: 2 failures need the `typescript` and `next` packages, as before, and 3
+  detached-job tests need 4 GiB of free RAM above their measured peak, which the test machine did not have (2 to 3 GiB free).
+  `gate-slot.test.sh` passes 19 of 24 checks in both trees, the new g22 among them; the 5 failures are memory-admission waits
+  on that machine (15.4 passed all its 23 checks with more free RAM). Self-tests: `lint-plan.mjs` 116 fixture, 6 probe and
+  4 usage checks; `plan-tracker.mjs` and `check-sizes.mjs` pass; `acp.mjs` passes 20 of 21 cases, and case c15 fails in
+  both trees because it reads `dev:.planning/FRAMEWORK.md` from the script's own repository, which neither a package nor an
+  extracted copy has. `scripts/codex-acp` did not change: 259 of 271 pass, with the same 12 failures as in 15.4 (5 fail the
+  same way in the source project, 7 need `typescript`).
+- **Version strings.** `.claude/get-shit-done/VERSION` is now `1.11.2-acp.14` (the installer `acp.mjs` reads only the
+  `-acp.N` part). `zimber-acp-15-codex/VERSION` says 15.5; the Codex-side files did not change in this version.
+
 ## Version 15.4 (17 December 2026)
 
 Codex side and the shared heavy-job scripts: brought up to date with the source project as of 17 December 2026 (its commit

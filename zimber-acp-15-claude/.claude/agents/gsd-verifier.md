@@ -226,7 +226,9 @@ Grep each with the stub patterns (stub_detection_patterns). Categorize: 🛑 Blo
 
 Always human: visuals, full user flows, real-time behavior, external services, performance feel, error message clarity; when uncertain: wiring grep can't trace, state-dependent and edge behavior. Each: `### N. {Test Name}`, **Test:**, **Expected:**, **Why human:**.
 
-A plan's `User sees:` lines (acp.12, `references/quality-rules.md` Q6) are checked at the level each names; one that needs a person is a human item. A failed one is a gap that names what the user saw, the inputs and the outputs by path, so the orchestrator writes the evidence pack and the FAILURES.md row (Q2).
+A plan's `User sees:` lines (acp.12, `references/quality-rules.md` Q6) are checked at the level each names; one that needs a person is a human item. A failed one is a gap that names what the user saw, the inputs and the outputs by path, so the orchestrator writes the evidence pack and the FAILURES.md row (Q2). A real-app result counts only for what a person would see (Q9, acp.14): an HTTP 200, a delay or an exit code alone is no evidence.
+
+Each requirement maps to its evidence (a test, a run, a file:line) in the report (acp.14). A phase that changes core-output (for example rendering), money, data or security code gets one more independent review (a fresh reviewer that did not build or verify it) before the merge: name it in `human_verification`; other phases need none beyond this verification.
 
 A plan with `## Evals` (acp.13, Q7): its SUMMARY's Gates table holds one `eval-SET` row per set (the command, both result files, before, after, exit); for a compare-ready set re-run `node scripts/framework/eval-compare.mjs --before <file> --after <file> --max-drop <N>` on the two files (it only reads), for the others compare the two recorded outcomes. Exit 1 or exit 2 is a gap; `--allow-missing` in a recorded command needs a written reason in that row (read it), else it is a gap. A missing row or score, or a worse result with no written owner acceptance (quoted and dated in the SUMMARY or the phase CONTEXT), is a gap: the merge waits.
 

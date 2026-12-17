@@ -296,9 +296,10 @@ Execute each wave in sequence. Autonomous plans within a wave run in parallel.
    share no lane still get one executor each. Ledger: one row per plan; the run's executor tok and wall go on its first plan's
    row, the later rows say "in {first plan id} lane run".
 
-   **Fresh helper at about 300k (acp.12):** a helper's size is `node scripts/framework/usage.mjs --context <its transcript,
+   **Fresh helper at the hand-off threshold (acp.14 trial; the number: `.planning/ACP-SETUP.md`):** at each plan boundary (a
+   lane run's next plan included) a helper's size is `node scripts/framework/usage.mjs --context <its transcript,
    agent-ID.jsonl, or a background helper's task-output file, <id>.output (acp.13)>` (the turn and cache-read totals are
-   cumulative, never the size). Past about 300,000 tokens, message it
+   cumulative, never the size). Past the threshold, message it
    FRESH-NEEDED: it finishes its current task, commits the card and hands back; a fresh helper starts from the card and the
    remaining tasks. A helper idle over 5 minutes with more than about 150,000 tokens is never continued by message: a fresh
    one starts from the card. A plan checker is continued by message at any size, never split.
@@ -464,7 +465,7 @@ Plans with `autonomous: false` require user interaction.
      included) goes back to the same executor, SendMessage to the agent_id the checkpoint return carries
      (phase-prompt.md, Checkpoint behavior), only while it is warm (its last turn under 5 minutes ago) or as a small
      follow-up under about 150k inherited context, and only in a single-plan wave or a sequential run; never past about
-     300k (FRESH-NEEDED, execute_waves). It continues from the checkpoint with its context intact.
+     the hand-off threshold (FRESH-NEEDED, execute_waves). It continues from the checkpoint with its context intact.
    - **Otherwise** (a parallel wave, a cold or larger agent, or a broken session) spawn a
      fresh continuation whose prompt is the filled continuation-prompt.md template plus the path of the plan's
      progress card, `{phase}-{plan}-PROGRESS.md` (NN-PROGRESS.md):
@@ -536,10 +537,11 @@ After all waves complete, aggregate results:
 ```
 
 **The phase sweep (acp.8):** plans run only their END gate (what they touched). The full config sweep, every
-`vitest.*.config.ts` one at a time with `--config`, output to `.deploy-temp/`, runs ONCE per phase: at the phase merge (a
+`vitest.*.config.ts` through the project's gate with `--config`, output to `.deploy-temp/`, runs ONCE per phase: at the phase merge (a
 lane merging into dev runs it on the merge result before the merge commit; a phase run on dev runs it here, after the last
 plan and before the verifier) or at the release merge. Its file and test counts go in the merge commit or VERIFICATION.md;
-a red file is fixed (a gap plan or an orchestrator correction) before the phase is called complete.
+a red file is fixed (a gap plan or an orchestrator correction) before the phase is called complete. Landing a lane, catching
+it up with dev and the owner questions on the way: `references/coordinator.md` (acp.14).
 </step>
 
 <step name="verify_phase_goal">
@@ -711,6 +713,8 @@ No polling (Task blocks). No context bleed.
   write the digest's `## Now` and `## Session continuity`, then run /gsd:pause-work, which saves the state, and tell
   the owner that /clear then /gsd:resume-work after the idle saves the tokens (a wake-up after a longer idle
   re-writes the whole context at the 1-hour cache rate).
+- A coordinating session starts fresh at each compaction or once a day (acp.14, `references/coordinator.md`, The day):
+  /gsd:pause-work, then /clear and /gsd:resume-work, at a plan boundary.
 - At a plan boundary (ledger row and digest written) with the context above about 300k tokens: tell the owner in one
   line that /clear then /gsd:resume-work is safe now.
 </context_efficiency>

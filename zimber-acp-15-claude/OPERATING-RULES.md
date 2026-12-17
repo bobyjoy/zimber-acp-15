@@ -2,28 +2,31 @@
 
 Every session reads this file once. It is short on purpose: a rule joins it only after the same failure has happened twice, and rule edits are batched into one commit a day. (Evidence: short instruction files work better than long ones, and each compaction of a long chat loses detail. See `docs/research-codex-frameworks.md`.)
 
+The numbers below are one project's measured settings, not rules. Keep yours in `.planning/ACP-SETUP.md` (start from `ACP-SETUP.example.md`) and change them when your measurements do. The detailed coordinator rules are in `.claude/get-shit-done/references/coordinator.md`.
+
 ## 1. Standing text is a map
 - CLAUDE.md stays at about 100 lines: where things are, not their history. Dated decisions go to an archive that agents do not read.
 - The memory index holds one line per topic file, grouped by topic. The details live in the topic file.
 
 ## 2. Fresh context
 - One fresh executor per plan (or per 2-3 small plans). It reads the plan, the stream digest and the files it changes. It hands back once, at the end or at a real blocker. It sends no progress messages.
-- Set the hand-off point from the model's real context window, leaving room for the reply (for example, about 150k on a 200k window). Never copy the number from another tool.
-- The coordinator restarts instead of compacting. After each merge round, or once a day at a quiet moment, it writes the stream digest (what is running, what lands next, open questions, the last commit), and a fresh coordinator session starts from that digest.
+- Set the agent hand-off point from the model's measured cost per call, and keep it in the setup file (for example 200k of context, past which the cost per call more than doubled). Check it at a plan boundary: past it, the next plan goes to a fresh agent started from the progress card. Never copy the number from another tool.
+- The coordinator restarts instead of compacting (`/gsd:pause-work`, `/clear`, `/gsd:resume-work`). At each compaction, after each merge round, or once a day at a quiet moment, it writes the stream digest (what is running, what lands next, open questions, the last commit), and a fresh coordinator session starts from that digest.
 
 ## 3. Finish before starting
 - Finish plans already in progress before starting new ones; work closest-to-done first.
 - At most 5 open phases. At the cap, land a phase before opening another.
-- Merge the base branch into each lane at least once a day.
+- Merge the base branch into each lane at least once a day. After that merge, rerun only the test groups it reached; the build and the type check always run again.
+- Landing: from all-green (review and lane tests passed on one commit) a lane lands within the target time in the setup file (for example 2 hours), or the coordinator names one blocker with its owner and a time. Tag each costly check "before landing" (proof that unfinished features are OFF, risks to the base branch) or "before release" (live quality runs, checks that need new test tools). Before-release checks go on the release checklist and never hold a landing.
 
 ## 4. Tests
 - Use the project's own test scripts, in test mode with test keys. Per run, record only the command, the exit code, the pass and fail counts and the log path.
 - Run a whole test set once, then re-run only the failures. Before calling a failure new, run the same test on the base branch.
-- Decide how many test jobs run together from each job's measured memory peak and the live free memory, keeping a memory guard on. Builds and signed-in app walks run alone. The guard's numbers (for example, stop at 2 GiB free for a walk, 4 GiB for builds and suites) are this machine's current settings, not rules: change them when measurements say so. Paused work resumes by itself.
+- Decide how many test jobs run together from each job's measured memory peak and the live free memory, keeping a memory guard on. Builds and signed-in app walks run alone. The reserves (for example, 4 GiB free above a job's measured peak, 2 GiB for a walk) are this machine's current settings in the setup file, not rules: change them when measurements say so. Light work (reading, editing, one test file) never waits for memory. Paused work resumes by itself.
 - Test the running app the way a user does: the real app with normal networking, the approved test account in test mode, every changed screen on desktop and phone. Never fake or seal the environment. Every HTTP error, failed request and console error fails the walk, except answers the app gives by design, which are recorded separately.
 - Walk the production build, not the development server (a development server compiles pages in memory; one walk needed 13.75 GB). If production mode serves scheduled jobs that development mode leaves out, keep those schedules off whenever the local app shares real data.
 - Pay for a test only when a free check cannot answer the question. Read the provider balances first and keep each check under its cap.
-- Keep at least one real (not faked) check per change.
+- Keep at least one real (not faked) check per change. An exit code 0 is not a pass: read the counts. A check of the running app judges what a person would see, never an HTTP 200 alone.
 - A commit that touches only planning or documentation files never invalidates finished test results.
 
 ## 5. Output
@@ -31,10 +34,10 @@ Every session reads this file once. It is short on purpose: a rule joins it only
 
 ## 6. Budget
 - Every status report carries one weekly-usage line: percent used, pace per hour and the time of the reset.
-- At 85%, start no new plans. At 92%, save everything (progress cards and the digest) and tell the owner.
+- At 95% (the threshold in the setup file), only the merge nearest to landing continues. Every other lane saves its work by path, updates its progress card and stops, and the owner is told.
 
 ## 7. The owner's time
-- Decide reversible local questions yourself, with a stated default that applies when nobody answers within an hour. Ask the owner only about money, production, data, pushes and direction.
+- Decide reversible local questions yourself. Log each open question with a recommendation; a local, reversible question unanswered for 30 minutes (the timeout in the setup file) takes its recommendation, and the report says so. Silence never approves an external or irreversible action. Ask the owner only about money, production, data, pushes and direction.
 - Before the owner sleeps or leaves, clear every open question, so the night never waits on one.
 
 ## 8. Rules that hold

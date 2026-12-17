@@ -12,6 +12,9 @@ Create `.continue-here.md` handoff file to preserve complete work state across s
 refresh the workstream digest's `## Session continuity`.
 
 Enables seamless resumption in fresh session with full context restoration.
+
+A coordinating session runs it at each compaction or once a day, at a plan boundary, then `/clear` and `/gsd:resume-work`
+(acp.14, `.claude/get-shit-done/references/coordinator.md`): a long context re-reads its own history on every turn.
 </objective>
 
 <context>

@@ -202,11 +202,10 @@ this plan, update the count ("2/3 plans complete"), status "In progress". The la
 <step name="git_commit_metadata">
 Task code is already committed, one commit per task, and PLAN.md at plan-phase; this commit captures execution
 results only. If `COMMIT_PLANNING_DOCS=false`: skip, log "Skipping planning docs commit (commit_docs: false)".
-Otherwise, by pathspec (conventions: git-integration.md), the progress card's deletion with it (PROG below is
-`.planning/phases/XX-name/{phase}-{plan}-PROGRESS.md`; a card never committed: drop PROG from both lines):
+Otherwise, by pathspec (conventions: git-integration.md), the progress card's last state with it (acp.14: the card is never
+deleted; PROG below is `.planning/phases/XX-name/{phase}-{plan}-PROGRESS.md`; no card: drop PROG from both lines):
 
 ```bash
-rm -f PROG
 git add -- .planning/phases/XX-name/{phase}-{plan}-SUMMARY.md "$WS_DIR/STATE.md" "$WS_DIR/ROADMAP.md" PROG
 git commit -m "docs({phase}-{plan}): complete [plan-name] plan
 
