@@ -70,3 +70,32 @@ the previous `evidence` folder, a new `retry` folder and a TAP sample `log` with
 `badSamples` counts. The script checks all of it against the failed job's records and Git, and the next walk must use
 exactly that checker, SHA and retry folder. Paid, production or hard-to-undo steps keep their independent review.
 Approvals, queue priority and spending limits still apply. When unsure, ask for the review.
+
+<a id="lane-cards"></a>
+
+## Lane cards, landing turns and times
+
+Added in 15.6. In the source project an unverifiable card silently cost a lane its turn, hand-written times reversed the
+order of events, a fresh worker was handed "not started, held" beside "executing", and a reopened lane read as green from
+its earlier landing. There these rules live in the Codex guide (`ACP-FOR-CODEX.md`, not included) and in the Claude side's
+`references/coordinator.md`; the cards link here instead.
+
+1. A lane card (`.planning/workstreams/dev/lanes/<id>.json`) is the one identity every tool reads. It carries the tree id the gate tools expect, and for a lane in another repository also the repository, the branch and the home branch. A tool that cannot verify a card says so in its output and never falls back quietly to arrival order or an old tip, because an unverifiable card silently voids the nearest-lane turn.
+2. When review and suites pass, the card records each time with the SHA it passed on, because the landing target starts there. Speed comparisons count like with like (test rounds per landing, retried groups and their minutes), never batches or jobs.
+3. Advice follows the newest review verdict and explicit holds. A held, failed or paused plan shows its hold. Branches of one phase where neither holds the other's tip show as ambiguous, never as a merge or execute step.
+4. Every time on a lane card or progress record is read from the event (its commit, receipt or log), never written from memory; a forecast says it is one.
+5. When the next step changes, the same card edit rewrites every field it supersedes (state, decision, question, holds); a superseded decision stays only as dated history. A lane reopened after a landing moves the earlier candidate's pass, review and landing records into its history, so no reader or tool takes them for the new tip.
+6. Only the lane holding the landing turn runs the heavy gates (full sweep, the slowest browser-test configs, walk build, whole types). Ready lanes behind it keep their cheap checks green and wait, because every landing ahead of them would expire heavy evidence anyway. Lanes ready when a turn starts ride on it as one landing train (at most the train size in the project setup file, for example three): their owners resolve any conflict first, then the turn holder merges them, runs the gates once and lands them as one merge. A red goes to the lane whose paths the failing group reads (the reader check of the [catch-up](#catch-up)); that lane leaves the train and the others keep their green groups.
+7. A red file that passes alone on the same SHA (load red), or fails the same way on dev (base red), reruns alone and goes on the card; it does not restart the round, because neither red comes from the lane.
+8. A lane that yields its landing turn withdraws its waiting tickets through the gate (a signal to the waiting gate, which records them as withdrawn), never by killing processes. Its workers submit nothing, recovery included, until the turn passes: a worker that recovers a vanished job undoes the hold. `gate-slot.sh` traps TERM and INT and records the attempt as withdrawn; a forced kill leaves no withdrawn record.
+
+<a id="base-runs-mutants-and-ai-path"></a>
+
+## Base-version runs, mutant labels and the AI path
+
+Added in 15.6. In the source project these live in the Codex guide (not included) and in the Claude side's
+`references/standard-brief.md` (rules 5 and 14) and `references/quality-rules.md` (Q9).
+
+1. To run a test on the unchanged version, use a throwaway worktree of the base revision (`git worktree add --detach`), never a stash or a file checkout: the stash is one list shared by every worktree of the repository.
+2. A mutant's run label names the mutant and the red it expects, so a reader of the gate records tells a planned red from a fault.
+3. A live check of the app's own AI names its AI path. Checks before the final one run on the developing agent's own CLI model (Codex: the Codex CLI's model; until a bridge into the local app exists, scripted mode or the CLI outside the app). The final test, and any check that judges the output of the app's own AI agent at any stage, runs on the app's production AI model, because that agent's behaviour depends on its model. Every report says which path each run used.

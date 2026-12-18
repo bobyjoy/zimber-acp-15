@@ -17,7 +17,7 @@ The supervised watcher wakes on returns, readiness, decisions, messages and a 30
 ## Resource checks
 
 <!-- acp-covers:2026-12-14-1956 -->
-Every round, QUIET included, uses every machine or says why not. Show busy or idle-since per machine, slot and pool, with last job and heartbeat. Resolve overdue jobs.
+Every round, QUIET included, uses every machine or says why not. Show busy or idle-since per machine, slot and pool, with last job and heartbeat. Resolve overdue jobs. Keep the antivirus off the project and lane folders (excluded by pattern; temp and downloads still scanned); measure its CPU before and after; the owner approves.
 
 Report a job LOST that round when it has no live process and no result (`heavy-jobs.mjs`). Verify before any retry.
 
@@ -42,10 +42,10 @@ Plans name their [test changes](TEST-RULES.md#correct-tests). Before a dev commi
 ## Order 19 landing sequence
 
 <!-- acp-covers:2026-12-13-1500 2026-12-13-1633 2026-12-13-2110 2026-12-13-2132 2026-12-14-1457 -->
-Show projected vs actual throughput. Follow the [merge order](../workstreams/dev/DISPATCH-BOARD.md), nearest eligible lane first. Log deadline risks. Cap five open phases; with room, one new phase of 3-4 plans per landing. After 60 min without fixes or merges, clear a blocker first.
+Show projected vs actual throughput. Follow the [merge order](../workstreams/dev/DISPATCH-BOARD.md), nearest eligible lane first. Log deadline risks. Cap five open phases; a phase landed in parts still counts, its leftover plans first. With room, one new phase of 3-4 plans per landing. After 60 min without fixes or merges, clear a blocker first.
 
 <!-- acp-covers:2026-12-17-1424 2026-12-15-1420 -->
-When review and suites pass the lead records `landingDecision` (solo/combined) and `candidateSha` that round. The later pass starts a 2 h target: land, or name one blocker, owner and time ([details](TEST-RULES.md#landing-and-release)). Combine compatible lanes for one sweep, one build and one walk. Solo when no peer is within 1 h or isolation is safer (rendering, migrations, billing). Isolate failures. Never wait for unfinished work.
+When review and suites pass the lead records `landingDecision` (solo/combined) and `candidateSha` that round. The later pass starts a 2 h target: land, or name one blocker, owner and time ([details](TEST-RULES.md#landing-and-release)). Combine compatible lanes (at most three per landing train) for one sweep, one build and one walk. Solo when no peer is within 1 h or isolation is safer (rendering, migrations, billing). Isolate failures. A load or base red reruns alone ([lane cards](TEST-RULES.md#lane-cards)). Never wait for unfinished work.
 
 <!-- acp-covers:2026-12-14-1838 -->
 The coordinator owns stale [NOW](../workstreams/dev/DISPATCH-BOARD-NOW.md) rows. After rule changes and landings reconcile all repos, missing and invalid rows too. After a shared fix lands check every affected lane that round: resume, or name owner, step, reason and deadline. Number open phases. Set `blockerCheckedAt` only for real rechecks. Mark `acp-order:YYYY-MM-DD-HHmm` (local time) in OWNER-QUESTIONS.
@@ -54,16 +54,16 @@ The coordinator owns stale [NOW](../workstreams/dev/DISPATCH-BOARD-NOW.md) rows.
 Start ACCEPT at first prep. Trace the real app code path and dry-run walks early. Time heavy stages. Announce window start and end. Pause other heavy work through build and merge.
 
 <!-- acp-covers:2026-12-14-1049 -->
-The [gate](WORKER-CARD.md#heavy-jobs-and-memory) gives the next turn to the lane nearest landing, exclusive walks included. Finish live jobs. Parallel suites by guarded peak; builds alone. Verify resumes. Light work gets the next free worker regardless of heavy priority.
+The [gate](WORKER-CARD.md#heavy-jobs-and-memory) gives the next turn to the lane nearest landing, exclusive walks included. Only the turn holder runs heavy gates; a lane that yields withdraws its waiting tickets ([lane cards](TEST-RULES.md#lane-cards)). Finish live jobs. Parallel suites by guarded peak; builds alone. Verify resumes. Light work gets the next free worker regardless of heavy priority.
 
 <a id="five-merge-checks--one-deep-review-at-landing"></a>
 
 ## Five merge checks
 
-Check 0 from main: `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync; mixed commits do. Merge code daily, before gates, on shared edits or >150 behind. Resolve conflicts.
+Check 0 from main: `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync; mixed commits do. Merge code daily (cheap checks only), on shared edits or >150 behind, and once more at the landing turn before the gates. Resolve conflicts.
 
 <!-- acp-covers:2026-12-17-1510 -->
-After a [dev merge](TEST-RULES.md#catch-up) only passes whose reads are unchanged keep their original age. Rerun affected and conflict groups, build and types. Stale or unbounded means the full sweep.
+After a [dev merge](TEST-RULES.md#catch-up) only passes whose reads are unchanged keep their original age. Rerun affected and conflict groups, build and types. A card commit on top of the merge keeps the carry. Stale or unbounded means the full sweep.
 
 1. Verify owner, exact local refs, dependencies, conflicts and overlaps. Check protected scope, notice, G1 and identical G2. Keep OFF features off.
 2. Test plan behaviors that have no test yet. An independent review covers only work no test covers. Prove fixes and freeze inputs before costly checks.
@@ -83,6 +83,6 @@ A backward-compatible service change may deploy first with its own owner approva
 <!-- acp-covers:2026-12-15-1412 2026-12-15-2242 2026-12-16-0016 2026-12-16-0020 2026-12-16-1235 -->
 Retire closed lane worktrees fully merged into local dev without asking per tree. Ask before touching other sessions' folders or the owner's own checkout.
 
-Decide order, setup and free reversible work locally; log why. Ask only for production writes, deploys, pushes, migrations, excess spend, credential changes, others' data or deleting others' files. Flag owner questions that round in OWNER-QUESTIONS and in chat under **QUESTION FOR OWNER**, with proposal and deadline. Before the owner sleeps, batch the next 8 h of decisions. Keep working.
+Decide order, setup and free reversible work locally; log why. Ask only for production writes, deploys, pushes, migrations, excess spend, credential changes, others' data or deleting others' files. Flag owner questions that round in the one question log (OWNER-QUESTIONS, under its Open heading; a question moves only when answered) and in chat under **QUESTION FOR OWNER**, with proposal and deadline. Before the owner sleeps, batch the next 8 h of decisions. Keep working.
 
 Free proof first. A merge blocker may run even over <CAP_USD> per check; no balance floor. One [paid test](WORKER-CARD.md#testing-a-running-app) at a time across lanes; an approval covers one quoted action once. The morning summary lists every attempt, failures included. <CAP_USD_RUN> per regression run quote. Stored keys via the app only; never ask for key setup, expose or change keys. Pricing at step 8.

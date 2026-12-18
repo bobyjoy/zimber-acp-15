@@ -1,5 +1,20 @@
 # ACP for Codex
 
+## 2026-12-18 — Zimber ACP 15.6 (source 1.11.2-acp.15-codex)
+
+Rule text only; the matching tool fixes come in a later version. Only the lane holding the landing turn runs the heavy
+gates; lanes ready when a turn starts ride one landing train of at most three; a red file that passes alone, or fails the
+same way on dev, reruns alone; a phase landed in parts still counts against the open-phase cap, its leftover plans first;
+a daily dev merge runs cheap checks only, and a card commit on top of a merge keeps the carry. New
+[lane-card rules](TEST-RULES.md#lane-cards): the card is the one identity every tool reads; advice follows review verdicts
+and holds; review and suite times are kept with their SHA, and speed counts like with like; a yielding lane withdraws its
+tickets by a signal to the waiting gate, and its workers resubmit nothing until the turn passes; every time comes from the
+event; a changed next step rewrites every field it supersedes, and a reopened lane moves the earlier candidate's records
+into history. Workers test the unchanged version in a throwaway worktree, never through the stash, and label each mutant
+with the red it expects. A live check of the app's own AI names its path: the developing agent's own CLI model before the
+final test, the app's production AI model for the final test and for any check that judges the app's AI agent. The
+antivirus stays off the project folders, and owner questions go into one log with an Open heading.
+
 ## 2026-12-17 — Zimber ACP 15.4
 
 Landing runs on a two-hour clock from the later of the review and suite passes on a full SHA; after it a lane lands or

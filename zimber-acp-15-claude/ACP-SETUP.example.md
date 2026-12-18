@@ -17,6 +17,10 @@ the decision that moves it, named on its line.
   `.planning/workstreams/dev/HEAVY-PAUSES.json` (written by the gate; never by hand). Off: `GATE_SLOTS_OFF=1`.
   The gate needs its `heavy-*.cjs` helpers and the repository layout beside it, so never copy `gate-slot.sh` alone to another
   folder. An older single-file launcher kept for other repositories can share the same queue folder (`GATE_SLOTS_DIR`).
+- Withdrawing a waiting ticket (example, Git Bash on Windows; coordinator landing rule 9): `ps` lists PID, PPID, PGID and
+  WINPID; match the ticket's `winpid=` in column 4, then `kill -TERM <PID>`. `gate-slot.sh` traps TERM and INT, exits 143
+  and closes the attempt as withdrawn through `heavy-ticket.cjs`. Never force-kill it (`taskkill /F`): that leaves the
+  attempt with no withdrawn record.
 - Reserve (example): 4 GiB free above a job's measured peak (the peak plus 10% when its last run was stopped); 2 GiB for
   signed-in walks and solo full type checks; the browser stays open. These are the defaults in `heavy-memory.cjs`; change them
   there. Source: three days of measured runs on that PC, where a lane landed with a 2 GiB reserve and the browser open.
@@ -30,6 +34,14 @@ the decision that moves it, named on its line.
 
 - Example: one main PC runs everything. A second PC, when you have one, runs light suites at an exact SHA only; builds, whole
   type checks, the slowest browser-test configs and signed-in walks stay on the main PC.
+- Antivirus (example, Windows; coordinator day rule 4): the live scan excludes the main checkout and the lane worktrees by
+  folder pattern (for example `<REPO>` and `<LANE_PARENT>/acp-lane-*`), so a new lane needs no new admin step; temp and
+  download folders stay scanned. A one-minute scanner recording then showed the package-manager cache, the browser-test
+  binaries, the compile cache and the agents' session folders as the busiest paths, and they were excluded too. Measure the
+  scanner's CPU before and after: in that project the exclusions saved CPU and disk reads, not memory, and what remained
+  was its watch on process launches (tests start git, node and bash thousands of times), which folder exclusions do not
+  cover; process exclusions are a wider security trade and were not adopted. The owner approves each change (an admin
+  setting).
 
 ## Packages with their own test command (quality-rules Q8)
 
@@ -47,15 +59,24 @@ the decision that moves it, named on its line.
 ## Landing and pace (coordinator.md)
 
 - Landing target (example): 2 hours from all-green (review and lane suites passed on one SHA) to landed on the home branch.
-- Open phases (example): at most 5.
+- Open phases (example): at most 5. A phase landed in parts counts until its leftover plans land.
+- Landing train (example; coordinator landing rule 10): at most 3 lanes per train, so a red is easy to place. A lane from
+  another repository's session rides only with that session's yes (it freezes its tree meanwhile).
 - Process alarm (example): records outgrow code at 3 record commits to 1 code commit over a day (measured once on the Codex
   side: 13 correction plans, 16 code commits and 0 merges in 23 hours).
-- Owner questions (example): a local, reversible question unanswered for 30 minutes takes its recommendation.
+- Owner questions (example): the one log is `.planning/workstreams/dev/OWNER-QUESTIONS.md`, open questions under the
+  heading `## Open` (coordinator owner-questions rule 2); a local, reversible question unanswered for 30 minutes takes its
+  recommendation.
 - Weekly pace (example): at 95% of the weekly usage limit only the nearest merge continues; read the percentage from your
   plan's usage screen.
 - Paid checks (example): a cap per check that needs no question (`<CAP_USD>`), a cap per full regression run
   (`<CAP_USD_RUN>`), and whether a merge blocker that only a paid test can clear may spend it. Set your own caps and whether
   a provider balance floor applies.
+- AI path of a live check (example; quality-rules Q9): before the final test, the app's AI runs on the developing agent's
+  own CLI model: the Claude side through a bridge from the Claude Code CLI into the local app, the Codex side through the
+  Codex CLI's own model (scripted mode or the CLI outside the app until it has such a bridge). The final test runs on the
+  app's production AI model through its provider, and so does any check that judges the output of the app's own AI agent,
+  at any stage, because that agent's behaviour depends on its model.
 
 ## Tools adopted in acp.14 (each with its off switch; one measured trial: `FRAMEWORK.md`, Switching a feature off)
 
@@ -73,5 +94,7 @@ The last three tools ship in `zimber-acp-15-codex/scripts/codex-acp/`; in a proj
 - landing-time: `node -e "import('./scripts/codex-acp/landing-time.mjs').then(m=>console.log(JSON.stringify(m.devArrival(process.cwd(),
   process.argv[1]))))" <full lane tip SHA>` prints when that tip landed on the home branch (from the reflog of `refs/heads/dev`,
   the script's home branch name). Off: take the merge commit's time.
-- When Codex owns `scripts/codex-acp/`, the Claude side runs these tools and never edits them; a needed change goes to Codex as
-  a review-exchange packet (`exchange/PROTOCOL.md`).
+- Tool ownership (example): `scripts/codex-acp/` belongs to whichever side coordinates. While the Claude side coordinates it
+  changes these tools directly, with their tests and one independent check, and sends the Codex side a notice packet
+  (`exchange/PROTOCOL.md`), so the state is known at the next handover; while Codex coordinates, the same holds the other
+  way round. Routing a change through the side that is not working only adds an owner relay and the other side's tokens.

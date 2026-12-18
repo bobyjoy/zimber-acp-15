@@ -6,7 +6,9 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
 - `COORDINATOR-START.md`: the one card for the coordinator (dispatch, wakes, landing order, five merge checks).
 - `WORKER-CARD.md`: the one card for a worker (own one plan, save early, test with the heavy-job lock, one hand-back).
 - `TEST-RULES.md`: the eight rules that make a test right the first time; both cards link to it (new in 15.3). Since 15.4
-  also the catch-up after a dev merge, the checks before landing and before release, and the free evidence retry.
+  also the catch-up after a dev merge, the checks before landing and before release, and the free evidence retry. Since
+  15.6 also the lane-card rules (one identity every tool reads, times from the event, landing turns and trains) and the
+  base-version runs, mutant labels and AI path of live checks.
 - `TOPIC-INDEX.md`, `LESSONS.md`, `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
 - `leads/EXAMPLE-lane-charter.md`: one example lane charter.
 - `scripts/codex-acp/`: tools for status, lane admission (is the lane current with the main branch), round reports, capacity

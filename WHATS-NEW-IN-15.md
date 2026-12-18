@@ -1,5 +1,69 @@
 # What is new in Zimber ACP 15
 
+## Version 15.6 (18 December 2026)
+
+Rule text only, on both sides. The GSD-ACP texts under `zimber-acp-15-claude/.claude/` move from `1.11.2-acp.14` to
+`1.11.2-acp.15`, and the Codex cards take the matching rules of the source project's `1.11.2-acp.15-codex`, both as of
+18 December 2026 (its commit 4b9ff3eaef), merged three-way so the package's own edits stay. No script changed: the tool
+fixes of the same day (memory waits, retests after a lane's own fix, the gate's priority) ship in a later version, after
+review.
+
+Why: a re-analysis of the source project's process that day found that lanes waiting to land ran heavy test rounds which
+the next landing ahead of them made worthless anyway; lanes ran full gates one after another where one round would have
+done; tools fell back to arrival order without a word when they could not verify a lane card; hand-written times on cards
+reversed the order of events; a reopened lane read as green from its earlier landing; and the antivirus scanned every file
+each test touched.
+
+- **Landing turns and trains** (`references/coordinator.md` landing rules 9 to 11). Only the lane holding the landing turn
+  runs the heavy gates (the full sweep, the slowest browser-test configs, the walk build, the whole type check); ready lanes
+  behind it keep their cheap checks green and wait. Lanes ready when a turn starts ride on it as one landing train (at most
+  the train size in the setup file, three in the example) and land as one merge after one round of gates; a red goes to the
+  lane whose files the failing test group reads, and only that lane leaves the train. A test file that passes alone on the
+  same commit, or fails the same way on the home branch, reruns alone and does not restart the round. A lane that gives up
+  its turn withdraws its waiting gate tickets with a signal the gate records, never by killing processes, and its workers
+  resubmit nothing until the turn passes.
+- **Cheaper catch-up** (catch-up rules 1 to 3). The daily merge of the home branch into a lane runs only cheap checks; the
+  heavy gates run once, at the landing turn. A record-only commit on top of a merge (the lane card) keeps the carried test
+  passes. A lane's own fix after a red reruns only the failed group and the groups that read the fixed files, the build only
+  when an app file changed, and the full type check only when a typed file changed. A change to the gate tools themselves
+  resets saved passes once, so it lands between gate runs.
+- **Lane cards** (lane-card rules 1 and 6 to 8). The card is the one identity every tool reads, and a tool that cannot
+  verify one says so. Advice follows the newest review verdict and explicit holds, and branches that hold neither each
+  other's tip show as ambiguous. Pass times are kept with the commit they passed on, and every time is read from its event
+  (a commit, a receipt, a log), never written from memory. When the next step changes, the same edit rewrites every field
+  it supersedes, and a reopened lane moves its earlier pass, review and landing records into history.
+- **The day and the owner** (day rules 3 and 4, owner-questions rule 2). A phase landed in parts still counts against the
+  open-phase cap, and its leftover plans go before any new phase. The antivirus stays off the project and lane folders
+  (excluded by pattern; temp and download folders stay scanned), measured before and after, with the owner's approval.
+  Every open owner question goes into the one log the setup file names, under its open heading, because the timeout and
+  every report read only that heading.
+- **Briefs and plans** (`references/standard-brief.md` rules 5, 10 and 14; `references/quality-rules.md` Q9). A test on
+  the unchanged version runs in a throwaway worktree of the base revision, never through the stash, which is one list
+  shared by every worktree. A mutant's run label names it and the red it expects. Progress-card times come from the event,
+  and a vanished heavy job is resubmitted only when no coordinator hold stands. A plan's `Live needs:` names the AI path of
+  each live check of the app's own AI: a cheaper development path before the final test, and the app's production AI model
+  for the final test and for any check that judges the app's AI agent, because that agent's behaviour depends on its model.
+- **Codex side.** The source keeps these rules in its Codex guide, which this package does not ship, so they went into the
+  cards: two new sections in `TEST-RULES.md` (lane cards, landing turns and times; base-version runs, mutant labels and the
+  AI path), the landing turn, train, cheap daily merge and kept carry in `COORDINATOR-START.md`, and one-line pointers in
+  `WORKER-CARD.md`.
+- **Setup file and operating rules.** `ACP-SETUP.example.md` gains example lines for the landing train, the owner-question
+  log, the AI test path, the antivirus exclusions and how to withdraw a waiting gate ticket; its tool-ownership line now
+  says the side that coordinates changes `scripts/codex-acp/` directly and tells the other side. `OPERATING-RULES.md`
+  agrees with acp.15; its daily-merge line no longer asks for the build and type check after every merge.
+- **Package-only changes:** the acp.15 changelog entry names no owner dates, product names or the Codex side's check
+  numbers; the source's own test-config name became "the slowest browser-test configs"; dated one-off lines of the
+  source's Codex cards (a finished handback, lane numbers with an owner date) were left out.
+- **Tests.** No script changed, so the groups ran as in 15.5, on the same machine. In
+  `scripts/framework`, 70 of 73 pass and 1 is skipped; the 2 failures need the `typescript` and `next` packages, as before,
+  and the 3 detached-job tests that 15.5 could not pass for lack of free memory pass this time. `gate-slot.test.sh` passes
+  all 24 checks. Self-tests: `lint-plan.mjs` 116 fixture, 6 probe and 4 usage checks; `plan-tracker.mjs` and
+  `check-sizes.mjs` pass; `acp.mjs` passes 20 of 21 cases, and case c15 fails as before because it reads
+  `dev:.planning/FRAMEWORK.md` from the script's own repository. `scripts/codex-acp`: 259 of 271 pass, with the same 12
+  failures as in 15.5. The exchange inbox test still needs a project planning file, as in 15.2.
+- **Version strings.** `.claude/get-shit-done/VERSION` is now `1.11.2-acp.15`, and the Codex changelog entry names
+  `1.11.2-acp.15-codex`. `zimber-acp-15-codex/VERSION` says 15.6.
+
 ## Version 15.5 (17 December 2026)
 
 Claude side: the GSD-ACP texts under `zimber-acp-15-claude/.claude/` move from `1.11.1-acp.13`, unchanged since 15.0, to

@@ -27,6 +27,7 @@ Run whole test groups before each commit; on dev every reader of a changed path,
 - Original sets in test mode with test keys. Retry only a valid run's failed files. Redo sealed or offline sets.
 - Use the shared gate: nearest lane next, exclusive walks included. Parallel suites by guarded peak. Builds and walks alone.
 - Log command, exit, counts and times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
+- Base-version tests in a throwaway worktree, never a stash. A mutant's run label names its expected red ([details](TEST-RULES.md#base-runs-mutants-and-ai-path)).
 
 Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and in the lane's `question` with ID, advice, deadline, impact and parallel work. Only the coordinator routes packets.
 
@@ -40,6 +41,7 @@ Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and
 5. Trace the code path before assertions. Dry-run early. Own ports and processes only. No private harness. Full coverage, slowest group last; quick `walk-build`, signed-in `walk`, profiled full `types`.
 6. [Self-check](TEST-RULES.md#free-evidence-retry) free evidence-only retries on test copies; paid, production or hard-to-undo steps need independent review. Safeguards cost less than the loss they prevent; none in app code.
 7. A merge blocker may run even over <CAP_USD> per check. <CAP_USD_RUN> per regression run quote. No balance floor. One minimal paid test at a time across lanes; one approval, one use. Never repeat a failure unchanged. Log quote, cost and both balances for the morning.
+8. A live check of the app's own AI names its [AI path](TEST-RULES.md#base-runs-mutants-and-ai-path): the developing agent's own CLI model before the final test; the app's production AI for the final test and for any check that judges the app's AI agent.
 
 Keep your local-app setup guide next to this card. If the local app shares real data, keep production-only scheduled jobs off locally. Compare against one dev control with `compare-walk-control.mjs`. Fix lane and setup failures now. A dev match goes to its author now, or the coordinator next. Retry a free flake once; research before a third try. Each new failure kind gets a rule and a check.
 
@@ -47,19 +49,19 @@ STEP ASIDE at 3 h, 3 walks or 70M tokens without a new green. Finish running job
 
 ## Heavy jobs and memory
 
-Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only. Walks count from admission.
+Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only. Walks count from admission. No resubmit, recovery included, while a coordinator hold stands ([lane cards](TEST-RULES.md#lane-cards)).
 
 <!-- acp-covers:2026-12-16-2326 2026-12-17-1202 -->
 Admit at measured peak (+10% if stopped) plus reserve; stop below the reserve, 4 GiB by default. Signed-in walks and full type checks of `ACP_SOLO_LANES` lanes run alone with 2 GiB; their whole slowest suite and walk build run alone, with 2 GiB only if 4 won't fit. Pause only own jobs. Verify [pauses](../workstreams/dev/HEAVY-PAUSES.json) resume.
 
 ## Order 19 lane catch-up
 
-From main run `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync. Merge code daily, before gates, on shared edits or >150 behind. Resolve conflicts. Honor protected notice and G1/G2.
+From main run `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync. Merge code daily (cheap checks only), on shared edits or >150 behind, and once more at the landing turn before the gates. Resolve conflicts. Honor protected notice and G1/G2.
 
 <!-- acp-covers:2026-12-17-1510 -->
 After a [dev merge](TEST-RULES.md#catch-up) keep passes only for unchanged reads. Rerun affected and conflict groups, build and types. Stale or unbounded means full.
 
 <!-- acp-covers:2026-12-17-1424 -->
-Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO), `landingDecision` and `candidateSha` that round; keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands.
+Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO, read from the event), `landingDecision` and `candidateSha` that round; keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands. Card rules: [lane cards](TEST-RULES.md#lane-cards).
 
 Land finished features ON per the [release policy](COORDINATOR-START.md#release-policy). Log failures and OFF reasons. Walk after the service is proven.

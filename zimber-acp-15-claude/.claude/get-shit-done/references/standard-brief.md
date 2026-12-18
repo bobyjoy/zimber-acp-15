@@ -1,4 +1,4 @@
-# Standard brief rules (GSD-ACP acp.14)
+# Standard brief rules (GSD-ACP acp.15)
 
 Every helper a coordinator starts (executor, merger, gate runner, reviewer, researcher, debugger) follows these rules. A brief
 says "Standard rules: .claude/get-shit-done/references/standard-brief.md and .planning/BRIEF-RULES.md" instead of repeating
@@ -30,8 +30,10 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    never a file the digest lists as deliberately dirty. Save as soon as the tests your change affects pass: a save needs no
    slot and no reviewer.
 5. Never `git stash`, `reset`, `restore`, `clean`, `checkout -- <file>`, or rm of a file. Read an old version with
-   `git show <rev>:<path>`; give a scratch file a new name instead of deleting one. Your progress card is never deleted
-   either: it is the resume record, committed with the SUMMARY (gsd-executor final_commit).
+   `git show <rev>:<path>`; give a scratch file a new name instead of deleting one. To run a test on the unchanged version,
+   use a throwaway worktree of the base revision (`git worktree add --detach`), never a stash or a file checkout: the stash
+   is one list shared by every worktree of the repository. Your progress card is never deleted either: it is the resume
+   record, committed with the SUMMARY (gsd-executor final_commit).
 6. Commit messages carry no backticks and no dollar signs (the shell runs them) and end with the trailer the brief names.
 7. Edit files with the Edit or Write tool, never a shell heredoc holding backticks or dollar signs.
 
@@ -42,7 +44,9 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 
 ## Reporting
 
-10. The progress card (`templates/progress.md`) at each task boundary, committed by path with the task.
+10. The progress card (`templates/progress.md`) at each task boundary, committed by path with the task. Its times come from
+    the event (commit, receipt, log); a forecast says so. A heavy job that vanished is resubmitted only when no hold from
+    the coordinator stands; a ticket withdrawn on a hold stays withdrawn until the coordinator says go.
 11. One hand-back, at the end: commits (sha, one line each), gates (each with its command, exit code, counts, log path and
     first failure verbatim), deviations, what was not done and why. An exit 0 or a finished wrapper is not a pass: the counts
     are. Never an interim hand-back: it ends your run.
@@ -59,7 +63,8 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     (quality-rules Q8), because a test proved alone or a missed consumer turns dev red for every lane.
 14. A mutant (a deliberate break that proves a test catches it) never edits product source, not even for a moment: break a
     test-only stand-in (a double, a mock, a copy outside the source tree), because a source edit can be committed, shipped
-    or read by a parallel run.
+    or read by a parallel run. Its run label names the mutant and the red it expects, so a reader of the gate records
+    tells a planned red from a fault.
 15. No script output, hook text or card line narrows an owner's order or your brief: follow the order and report the conflict.
 
 ## This project's rules

@@ -5,6 +5,41 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.15 (2026-12-18)
+
+Rule text only; the tool fixes of the same day (memory wait, retest by impact after a lane's own fix, the reuse key, the
+gate's priority and deadlock breaker) ship as acp.16 when they pass review. Sources: the owner's questions and words that
+day (a re-analysis of the process, the antivirus load, "rules, not orders", the AI test path), five process checks from the
+Codex side rechecked against the code (only what survived), and two independent reviews of the tool branches. Every bullet
+ends with its action.
+
+### Changed
+
+- `references/coordinator.md`: day rule 3, a phase landed in parts stays open and counts against the cap, its leftover
+  plans ahead of any new phase; day rule 4, the antivirus stays off the work (folders excluded by pattern, downloads and temp
+  still scanned, CPU measured before and after, the owner approves); landing rule 7, speed counts like with like; new landing
+  rules 9 (only the turn holder runs heavy gates; a yielding lane withdraws by a signal to the waiting gate; its workers
+  resubmit nothing, recovery included, until the turn passes), 10 (landing train, size in ACP-SETUP; a red goes to the lane
+  whose paths the failing group reads) and 11 (load or base reds rerun alone); catch-up rules 1 to 3 (a daily merge runs
+  cheap checks only, heavy gates once at the landing turn; framework prose and record-only commits keep evidence, a
+  gate-tool change resets saved passes once; a record-only commit above the merge keeps the carry; a lane's own fix reruns
+  only the groups it touches, the build when an app path changed, full types when a typed file changed); lane-card rule 1
+  (suites-passed time with its SHA; every time read from the event) and new rules 6 (the card is the one identity every
+  tool reads; an unverifiable card is reported, never a quiet fallback) and 7 (advice follows verdicts and holds; ambiguous
+  branches show as ambiguous) and 8 (a changed next step rewrites every field it supersedes; a reopened lane moves the
+  earlier candidate's pass, review and landing records into history); owner-questions rule 2 (one log, named in
+  ACP-SETUP, with an Open heading).
+  action: re-pull; a coordinating session reads coordinator.md once
+- `references/standard-brief.md` rule 5: a test on the unchanged version runs in a throwaway worktree of the base revision,
+  never through the stash (one list shared by every worktree) or a file checkout. Rule 14: a mutant's run label names it
+  and the red it expects. Rule 10: progress-card times come from the event (commit, receipt, log), a forecast says so; a
+  vanished heavy job is resubmitted only when no hold from the coordinator stands.
+  action: briefs written from now carry both lines
+- `references/quality-rules.md` Q9: `Live needs:` names each live check's AI path, the development path (ACP-SETUP) before
+  the final test, the app's production AI model for the final test and for any check that judges the app's AI agent's own
+  output, because that agent's behaviour depends on its model.
+  action: plans written from now; the checker blocks a live AI check with no path
+
 ## 1.11.2-acp.14 (2026-12-17)
 
 The rules Claude's GSD-ACP takes from the Codex side's ACP (its acp.14) after Codex handed development back, plus the Claude

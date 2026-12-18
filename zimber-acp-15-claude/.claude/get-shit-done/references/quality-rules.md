@@ -1,4 +1,4 @@
-# Quality rules Q1-Q9 (GSD-ACP acp.14)
+# Quality rules Q1-Q9 (GSD-ACP acp.15)
 
 General engineering rules for any app (CHANGELOG-ACP.md acp.12 to acp.14). The
 planner and the plan checker read this file once; the executor and the verifier carry their lines in their own files. The
@@ -164,7 +164,10 @@ The costly check stays the final proof.
 - Planner: walks run on the production build, rebuilt only when app inputs change; a screen assertion follows the real code
   path and is dry-run early at the cheapest level; a one-time live check's result checker runs first on a passing and a
   failing sample, one of them a real earlier result; `<verification>` carries `Live needs:` (tester data, permissions, remote
-  grants, spend, screen automation, each verified now; or `Live needs: none`); each costly or live check in
+  grants, spend, screen automation, each verified now; or `Live needs: none`), and for each live check of the app's own
+  AI its path: the cheaper development path (`.planning/ACP-SETUP.md`) for checks before the final one, the app's
+  production AI model for the final test and for any check that judges the app's AI agent's own output, because that
+  agent's behaviour depends on its model; each costly or live check in
   `<success_criteria>` ends `(before landing)` (the OFF proof, a risk to dev) or `(before release)` (live quality runs,
   checks that need new test tools).
 - Checker blocks: a criterion that a 200, a delay or an exit code alone can pass; a one-time live check whose checker was not
