@@ -5,6 +5,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
 import {createHash} from 'node:crypto'
+import {execFileSync} from 'node:child_process'
+import {arrivalFor} from './round-report.mjs'
+import {landingSummary,homeArrival} from './landing-time.mjs'
 import {dayStart,lastGreen,stepAside} from './step-aside.mjs'
 import {assess,assertCanWalk,agentStats,acceptanceReport,currentPolicy,evidence} from './acceptance.mjs'
 import {localClaims} from './lane-activity.mjs'
@@ -293,4 +296,47 @@ test('bounded lane attribution excludes other lanes and clips active spans',()=>
   db.exec("CREATE TABLE threads(agent_path,created_at,updated_at,tokens_used); INSERT INTO threads VALUES ('/root/review617',1,21,30),('/root/compare617',4,7,10),('/root/test6170',1,2,500),('/root/old617',0,1,700)")
   assert.deepEqual(agentStats(db,'617',1000,10000),{agent:12000,compare:3000,count:2,tokens:40})
   db.close()
+})
+
+test('v1 a plan lane whose home is a track closes at the track arrival, not at dev',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-v1-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid',...args],{cwd:root,encoding:'utf8',windowsHide:true}).trim()
+  git('init','-q','-b','dev')
+  git('commit','--allow-empty','-qm','base')
+  git('branch','9902-track-a');git('branch','717-topic');git('symbolic-ref','HEAD','refs/heads/717-topic')
+  git('commit','--allow-empty','-qm','feat(717-01): work')
+  const sha=git('rev-parse','HEAD')
+  const lanes=join(root,'.planning/workstreams/dev/lanes')
+  mkdirSync(lanes,{recursive:true})
+  writeFileSync(join(lanes,'717.json'),JSON.stringify({lane:'717',home:'9902-track-a'}))
+  git('update-ref','refs/heads/9902-track-a',sha)
+  const at=Number(git('reflog','show','-1','--date=unix','--format=%gD','9902-track-a').match(/@\{(\d+)\}/)[1])*1000
+  const first=at-3600000,now=at+3600000
+  const {state}=landingSummary({phases:{rows:[],landed:['717'],landedHeads:{717:sha}},statuses:{}},{717:{first}},now,arrivalFor(root))
+  assert.equal(state['717'].closed,true)
+  assert.deepEqual(state['717'].arrival,{at,commit:sha})
+  const none=landingSummary({phases:{rows:[],landed:['717'],landedHeads:{717:sha}},statuses:{}},{717:{first}},now,(tip)=>homeArrival(root,tip,'dev'))
+  assert.equal(none.state['717'].arrival,undefined)
+})
+
+// The off switch for the walk pause: dev's committed acp_off.
+test('walk-pause in dev acp_off lets a paused lane walk; without it the pause holds',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-pause-off-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const g=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,
+    GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@t',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@t'}})
+  g('init','-q','-b','dev'); g('commit','-q','--allow-empty','-m','base')
+  mkdirSync(join(root,'.deploy-temp'),{recursive:true})
+  const aside={n:2,since:first+5*m,waiting:true,reason:'3 walks',ahead:['626'],green:first,spent:0}
+  writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({landing:{631:{first,aside},626:{first}}}))
+  const now=first+30*m
+  assert.throws(()=>assertCanWalk(root,631,now),/Acceptance pause/)
+  mkdirSync(join(root,'.planning'))
+  writeFileSync(join(root,'.planning/config.json'),JSON.stringify({acp_off:['walk-pause']}))
+  // an uncommitted copy never counts
+  assert.throws(()=>assertCanWalk(root,631,now),/Acceptance pause/)
+  g('add','--','.planning/config.json'); g('commit','-q','-m','off','--','.planning/config.json')
+  assertCanWalk(root,631,now)
 })

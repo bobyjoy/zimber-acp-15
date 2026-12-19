@@ -62,6 +62,12 @@ the decision that moves it, named on its line.
 - Open phases (example): at most 5. A phase landed in parts counts until its leftover plans land.
 - Landing train (example; coordinator landing rule 10): at most 3 lanes per train, so a red is easy to place. A lane from
   another repository's session rides only with that session's yes (it freezes its tree meanwhile).
+- Tracks (example; coordinator Tracks and the daily landing): one track per area of the app, each a branch with its own
+  lane card (`track`, `paths`, `tree`) and a landing card for the daily landing with `joinPlans` (a track joins with 3
+  finished plans), `joinHours` (or when its oldest finished plan waited 24 hours), `trainSize` (at most 4 tracks per
+  landing), `cleanupHours` (a merged tree goes after 12 idle hours), `sweepTreeHours` and `bars` (tokens and heavy hours
+  per landed plan, gate floor stops, measured on the old way for a week before the switch). Off: remove `home` from the
+  lane cards and the lanes land into dev as before.
 - Process alarm (example): records outgrow code at 3 record commits to 1 code commit over a day (measured once on the Codex
   side: 13 correction plans, 16 code commits and 0 merges in 23 hours).
 - Owner questions (example): the one log is `.planning/workstreams/dev/OWNER-QUESTIONS.md`, open questions under the
@@ -94,6 +100,11 @@ The last three tools ship in `zimber-acp-15-codex/scripts/codex-acp/`; in a proj
 - landing-time: `node -e "import('./scripts/codex-acp/landing-time.mjs').then(m=>console.log(JSON.stringify(m.devArrival(process.cwd(),
   process.argv[1]))))" <full lane tip SHA>` prints when that tip landed on the home branch (from the reflog of `refs/heads/dev`,
   the script's home branch name). Off: take the merge commit's time.
+- Solo reserve (example; `ACP_SOLO_LANES`, `heavy-run.cjs`): `{"fullTypes":["701"],"suite":["701"],"walkBuild":true}`
+  lets lane 701's exact full type check and whole slowest suite run alone with the smaller reserve, and every lane with a
+  tree on its card run its walk build alone. The default `{}` grants nothing.
+- An engine repository with its own lanes (example; `ACP_ENGINE_REPO`, `delivery-alarm.mjs`): the folder of a second
+  repository whose lane cards name it in `repo`; its branches are watched with the app lanes.
 - Tool ownership (example): `scripts/codex-acp/` belongs to whichever side coordinates. While the Claude side coordinates it
   changes these tools directly, with their tests and one independent check, and sends the Codex side a notice packet
   (`exchange/PROTOCOL.md`), so the state is known at the next handover; while Codex coordinates, the same holds the other

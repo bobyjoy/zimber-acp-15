@@ -136,7 +136,9 @@ function proof(job, evidence, id) {
   return digest(JSON.stringify(hashes))
 }
 
-const pointer = job=>path.join(job.cwd,'.deploy-temp','acp-'+job.lane+'-'+job.mode+'.jsonl')
+// Each part keeps its own pointer. No part can replace or stand for the whole check.
+const pointer = job=>path.join(job.cwd,'.deploy-temp','acp-'+job.lane+'-'+job.mode+
+  (job.part ? '-part'+job.part.replace('/','of') : '')+'.jsonl')
 function reuseCheck(job) {
   if (!job.checkKey) return null
   try {

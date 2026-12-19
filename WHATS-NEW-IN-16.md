@@ -1,0 +1,67 @@
+# What is new in Zimber ACP 16
+
+## Architecture eras
+
+| Era | Claude half (GSD-ACP) | Codex half | Public package | How a plan reaches dev |
+|-----|-----------------------|------------|----------------|------------------------|
+| Old way | up to 1.11.2-acp.15 | up to 1.11.2-acp.15-codex | up to 15.6 | each lane lands straight into dev |
+| Tracks | from 1.11.2-acp.16 | from 1.11.2-acp.16-codex | from 16.0 | plans land into a track branch; each track reaches dev in one daily landing |
+
+Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
+15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
+
+## Version 16.0 (19 December 2026)
+
+Both halves, rules and scripts. The GSD-ACP texts and scripts under `zimber-acp-15-claude/` move from `1.11.2-acp.15` to
+`1.11.2-acp.24`, and the Codex cards and scripts take the matching rules of the source project's `1.11.2-acp.24-codex`,
+both as of 19 December 2026, merged three-way so the package's own edits stay. The scripts also carry the tool fixes held
+back from 15.6 (memory waits, retests after a lane's own fix, the gate's priority from the lane cards).
+
+Why: in the old way every lane landed into dev on its own, and each landing ran the full test sweep, the build and the whole
+type check again, because every landing ahead of it made the earlier heavy evidence stale. The source project wanted
+merging to cost fewer gate hours, less memory and fewer tokens. With tracks, a plan lands into its track after
+only the tests its changed files reach, and the heavy gates run once a day for all tracks together.
+
+- **Tracks and the daily landing** (`references/coordinator.md`, new section; Codex: [TEST-RULES.md](zimber-acp-15-codex/TEST-RULES.md#tracks)).
+  A lane card may name a `home`, a long-lived track branch for one area. The lane takes in its track; its plans land into
+  the track after the bounded check (the tests the changed paths reach and the changed types; a change set that only
+  touches `.planning/` is a record and runs no tests). Once a day the ready tracks ride one landing: a landing branch cut
+  from dev, the tracks merged oldest first, one gate chain, one merge into dev. A red there drops one track, never the
+  whole landing. Then each track takes in dev. A 30-minute tick prints JOIN, NEXT LANDING, SYNC, HOLD and ALARM lines,
+  and the coordinator only acts on them. A lane card without a home lands into dev as before.
+- **Lane cards are the one source of lanes, trees and homes.** The gate tools (`heavy-priority.cjs`, `heavy-run.cjs`,
+  `lane-admission.mjs`, `phase-progress.mjs`, `watch-receipt.mjs`, `delivery-alarm.mjs`) read them from the cards instead
+  of fixed tables. Which lanes may run the full type check, the slowest suite or a walk build alone stays a setting
+  (`ACP_SOLO_LANES`, new fields in 16.0); the default grants nothing.
+- **Cheaper checks.** The catch-up keeps passes across record commits and follows the card's home; framework prose, review
+  packets, `AGENTS.md` and the gate's shell scripts no longer count as inputs that rerun every test group. A package's own
+  test command and a suite's worker count get their own memory peaks. The early changed-types step also checks changed
+  typed tests.
+- **The day** (coordinator rules 2, 4, 6, 7). Repairs go to helpers under a brief too, because the coordinator's own
+  reruns skipped the run limits a brief carries. An idle machine with eligible work gets it the same round, and the second
+  machine takes checked light-gate plans as a free lane. A failed, refused or stopped heavy run is classified when its exit
+  arrives, and a second refusal of the same class ends those inputs. A rule found broken is fixed where the behaviour
+  comes from (a line the tick prints, the brief's opening line, a tool's guard), because rules the routine never printed
+  changed nothing.
+- **Briefs and plans** (standard-brief rules 1, 5, 13, 16, 17; read-contract). A brief names the plan's track. Edit as you
+  go: a revision with several findings checks, edits and records one at a time. A fix of a walk script or checker gets a
+  cheap red-then-green test before an expensive retry. Mutants only for money, data, core-output or safety code; no new
+  tests that pin a hash or line count of a source file. The walk pause has an off switch (`acp_off: ["walk-pause"]`).
+
+**Not included: the source project's four track tools** (`track-land.mjs`, `track-train.mjs`, `track-sort.mjs`,
+`worktree-cleanup.mjs`, about 2,100 lines, with about 2,100 lines of tests). They were checked for the neutral form the
+earlier scripts got (env variables, the `layout.mjs` folder lookup, neutral fixtures) and left out, because they are built
+on that project itself: a hard-coded table of its service folders and their test scripts, its landing lane's number in
+branch names and in the parsing of its token ledger, its personal checkout's number as a protected tree, and test fixtures
+modelled on its real lanes, tracks and trees. Making them neutral meant rewriting them, not cleaning them. Their rules are
+written out in [TEST-RULES.md, Tracks](zimber-acp-15-codex/TEST-RULES.md#tracks) and in `references/coordinator.md`, so a
+project can follow them by hand or build its own tools. The rule texts still name the source's commands, marked as not
+included. Also left out: the second-PC share sender (`oldpc-share.mjs`), bound to that project's real test files and job
+ids.
+
+Package-only: the source's nine changelog entries (acp.16 to acp.24) are condensed into one in
+`zimber-acp-15-claude/.claude/get-shit-done/CHANGELOG-ACP.md`, with no dates of owner words, costs, lane, phase or check
+numbers; the Codex changelog gets one 16.0 entry; `ACP-SETUP.example.md` gains the tracks, the solo-reserve and the engine
+repository examples; `OPERATING-RULES.md` agrees with acp.24. New settings: `ACP_ENGINE_REPO` (a second repository with its
+own lanes), new `ACP_SOLO_LANES` fields; `gate-slot.sh` reads the main checkout from `ACP_MAIN_REPO` and `heavy-priority.cjs`
+the lane folder parent from `ACP_LANE_PARENT`.

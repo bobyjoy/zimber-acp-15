@@ -16,15 +16,64 @@ const NEXT_START_WALK = 'signed-in-walk:next-start'
 // A completed dev walk measured in the source project's pause ledger (HEAVY-PAUSES.json).
 // Budget the entire measured tree until next start has a measurement of its own.
 const WALK_BASELINE = Object.freeze({
-  bytes: 13330804736, stopped: false, label: '627-dev-ui-ed61c97f9c', time: '2026-12-14T23:00:34.492Z',
+  bytes: 13330804736, stopped: false, label: 'example-dev-ui-0123456789', time: '2026-12-14T00:00:00.000Z',
 })
 const stamp = () => new Date().toISOString()
 const list = root => join(root, '.planning', 'workstreams', 'dev', 'HEAVY-PAUSES.json')
 const registry = root => join(root, '.deploy-temp', 'managed-work')
-const live = pid => {
+// A PID alone is not a job: Windows reuses PIDs. A process that started after
+// the job (or helper) recorded its start is another program, as births() in
+// scripts/codex-acp/heavy-jobs.mjs judges. An unreadable start time cannot
+// prove loss, and a row without a start keeps the PID-only check.
+const OWN_START = Date.now() - Math.ceil(process.uptime() * 1000)
+// Start times come from other clocks (Get-Process, /proc boot time in whole seconds) and the recorded
+// stamp is taken just after the start: a process that began up to START_SLACK_MS after it is still that job.
+const START_SLACK_MS = 2000
+const START_TTL_MS = 30000 // supervise() checks every 250 ms; probe a PID at most this often
+const starts = new Map()
+function processStarts(pids) {
+  const found = new Map()
+  try {
+    if (process.platform === 'win32') {
+      const text = execFileSync(join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command',
+          'Get-Process -Id ' + pids.join(',') + ' -ErrorAction SilentlyContinue | ForEach-Object {' +
+          'if ($_.StartTime) {Write-Output ("$($_.Id) "+([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds())}}'],
+        { windowsHide: true, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })
+      for (const [, id, at] of text.matchAll(/^(\d+) (\d+)\r?$/gm)) found.set(+id, +at)
+    } else {
+      const boot = Number(/^btime (\d+)$/m.exec(fs.readFileSync('/proc/stat', 'utf8'))[1]) * 1000
+      const hz = Number(execFileSync('getconf', ['CLK_TCK'], { timeout: 1000 }))
+      for (const id of pids) {
+        const stat = fs.readFileSync('/proc/' + id + '/stat', 'utf8')
+        const start = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19])
+        if (start > 0 && hz > 0) found.set(id, boot + Math.floor(start * 1000 / hz))
+      }
+    }
+  } catch { /* unknown start: the PID check alone decides */ }
+  return found
+}
+const exists = pid => {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false
   try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
 }
+// One probe for every recorded PID that still exists and has no fresh start time.
+function probe(rows) {
+  const now = Date.now()
+  const pids = [...new Set(rows.filter(row => Date.parse(row?.startedAt) > 0 && row.pid !== process.pid &&
+    exists(row.pid)).map(row => row.pid))].filter(pid => !(now - (starts.get(pid)?.at ?? -Infinity) < START_TTL_MS))
+  if (!pids.length) return
+  const found = processStarts(pids)
+  for (const pid of pids) starts.set(pid, { at: now, start: found.get(pid) })
+}
+function live(row) {
+  if (!exists(row?.pid)) return false
+  const recorded = Date.parse(row.startedAt)
+  if (!(recorded > 0)) return true
+  const start = row.pid === process.pid ? OWN_START : starts.get(row.pid)?.start
+  return !(start > recorded + START_SLACK_MS)
+}
+const alive = rows => { probe(rows); return rows.filter(live) }
 function read(path, fallback) {
   try { return JSON.parse(fs.readFileSync(path, 'utf8')) }
   catch (e) { if (e.code === 'ENOENT') return fallback; throw e }
@@ -60,19 +109,61 @@ async function locked(root, action) {
 
 // Keep active as the first live job for older readers and legacy solo runs.
 function running(data) {
-  return [data.active, ...(data.peers || [])].filter(job => live(job?.pid))
+  return alive([data.active, ...(data.peers || [])].filter(Boolean))
+}
+// The gate's first live holder, or '' when nothing holds it. A job counts as admission counts it (running: its
+// PID and start time, START_SLACK_MS). A slot folder counts by gate-slot.sh's reclaim rules: an owner with winpid=
+// (read as its sed reads it) while that process lives, judged as a job's PID is against the owner's start=; an
+// owner without winpid= until it is 4 hours old; a folder whose owner is not written yet for 60 s. An unreadable
+// ledger or owner throws: the caller cannot tell, so it counts the gate as held.
+const OWNER_NO_WINPID_MS = 4 * 3600000
+const FOLDER_NO_OWNER_MS = 60000
+function holder(root, slots) {
+  const job = running(state(root))[0]
+  if (job) return 'job ' + job.label + ' (' + job.id + ')'
+  let names
+  try { names = fs.readdirSync(slots).filter(name => /^slot-\d+$/.test(name)).sort() }
+  catch (e) { if (e.code === 'ENOENT') return ''; throw e }
+  const owners = []
+  for (const name of names) {
+    const path = join(slots, name), file = join(path, 'owner')
+    let text
+    try { text = fs.readFileSync(file, 'utf8') }
+    catch (e) {
+      if (e.code !== 'ENOENT') throw e
+      let made
+      try { made = fs.statSync(path).mtimeMs } catch (f) { if (f.code === 'ENOENT') continue; throw f }
+      if (Date.now() - made <= FOLDER_NO_OWNER_MS) return name + ' (owner not written yet)'
+      continue
+    }
+    const label = text.split(' ')[0]
+    const owner = /^.* winpid=(\d*) (?:start=(\S+))?/.exec(text)
+    if (owner?.[1]) owners.push({ name, label, pid: Number(owner[1]), startedAt: owner[2] })
+    else if (Date.now() - fs.statSync(file).mtimeMs <= OWNER_NO_WINPID_MS) return name + ' ' + label + ' (no winpid)'
+  }
+  const held = alive(owners)[0]
+  return held ? held.name + ' ' + held.label : ''
 }
 function save(root, data, jobs) {
   data.active = jobs[0] || null
   data.peers = jobs.slice(1)
   write(list(root), data)
 }
-function helpers(root) {
+function helperRows(root) {
   const dir = registry(root)
   if (!fs.existsSync(dir)) return []
   return fs.readdirSync(dir).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).map(name => {
     try { return read(join(dir, name), null) } catch { return null }
-  }).filter(item => item && live(item.pid))
+  }).filter(Boolean)
+}
+const helpers = root => alive(helperRows(root))
+// The start-time probe runs PowerShell on Windows (about 0.3 s). Probe every recorded job and helper
+// before taking the admission lock: live() under the lock then reads the cache (START_TTL_MS).
+function prewarm(root) {
+  try {
+    const data = state(root)
+    probe([data.active, ...(data.peers || []), ...helperRows(root)].filter(Boolean))
+  } catch { /* the locked path probes what it needs */ }
 }
 function pauseAlert(root) {
   try {
@@ -92,14 +183,58 @@ function sweepOutput(args) {
   if (args.length === sweepFlags.length + 1 && sweepFlags.every((flag,i) => args[i] === flag) &&
       args.at(-1).startsWith('--outputFile.json=')) return args.at(-1).slice('--outputFile.json='.length)
 }
-function jobType(walk, args) {
+// Flags that change only reports, caching or timeouts, never which tests run or how many run at once.
+const reportOnly = arg => /^--(?:reporter|outputFile(?:\.\w+)?)=\S+$/.test(arg) ||
+  /^--(?:test|hook)Timeout=\d+$/.test(arg) || ['--no-cache', '--allowOnly=false'].includes(arg)
+// The worker count moves the peak: it is a part of the peak key (peakKey workers), never a report flag.
+// Any other worker or pool flag (--minWorkers, --pool, --no-file-parallelism, a percentage) leaves the run generic.
+const workerFlag = /^--maxWorkers=([1-9]\d{0,2})$/
+// A tail of report flags and at most one worker count: that count (0 for none). Anything else: undefined.
+function tailWorkers(args) {
+  let workers = 0
+  for (const arg of args) {
+    const count = workerFlag.exec(arg)?.[1]
+    if (count && !workers) workers = Number(count)
+    else if (!reportOnly(arg)) return
+  }
+  return workers
+}
+// The worker count of a command jobType gave a suite key (test:*, npm-test:*), for its peak key.
+const workerCount = args => Number(args.map(arg => workerFlag.exec(arg)?.[1]).find(Boolean)) || undefined
+// One vitest config run directly is the npm script whose text is exactly that
+// run: npx vitest run --config vitest.<n>.config.ts, or node node_modules/vitest/vitest.mjs run
+// --config ... (report flags and a worker count allowed). Anything else (a file filter, --watch, a
+// changed script) stays generic.
+function scriptFor(args, scripts) {
+  const npx = /^(?:.*[\\/])?npx(?:\.cmd)?$/i.test(args[0])
+  const at = npx ? (args[1] === '--no-install' ? 2 : 1) : 0
+  if (npx ? args[at] !== 'vitest' : !(args[0] === 'node' && args[1] === 'node_modules/vitest/vitest.mjs')) return
+  const [run, flag, config, ...rest] = args.slice(npx ? at + 1 : 2)
+  if (run !== 'run' || flag !== '--config' || !/^vitest\.[\w.-]+\.config\.ts$/.test(config ?? '') ||
+      tailWorkers(rest) === undefined) return
+  try { scripts ??= JSON.parse(fs.readFileSync(join(process.cwd(), 'package.json'), 'utf8')).scripts } catch { return }
+  const names = Object.keys(scripts || {}).filter(name =>
+    /^test:[\w:-]+$/.test(name) && scripts[name] === 'vitest run --config ' + config)
+  if (names.length === 1) return names[0]
+}
+function jobType(walk, args, scripts) {
   if (walk) return 'signed-in-walk'
   // Only a named suite launched directly can share. Shell wrappers, browser
   // walks and mixed commands cannot borrow a suite peak from their arguments.
+  // After -- only report flags and a worker count keep the key: a file filter or another flag is generic.
+  const tail = from => args.length === from || (args[from] === '--' && tailWorkers(args.slice(from + 1)) !== undefined)
   if (/^(?:.*[\\/])?npm(?:\.cmd)?$/i.test(args[0]) && /^(run|run-script)$/.test(args[1]) &&
-      /^test:[\w:-]+$/.test(args[2])) return args[2]
+      /^test:[\w:-]+$/.test(args[2]) && tail(3)) return args[2]
+  // A package's own suite (npm --prefix <package folder> test) keeps its own
+  // exclusive key, so its peak never becomes the generic suite's need.
+  if (/^(?:.*[\\/])?npm(?:\.cmd)?$/i.test(args[0]) && args[1] === '--prefix' && args[3] === 'test' && tail(4)) {
+    const pkg = String(args[2]).replace(/^\.\//, '').replace(/\/+$/, '')
+    if (/^[\w-]+(?:\/[\w-]+)*$/.test(pkg)) return 'npm-test:' + pkg
+  }
+  const script = scriptFor(args, scripts)
+  if (script) return script
   // These two configs have no npm script (the source project's names; list your own here and in sweep-run.mjs).
-  // Keep them exclusive and separate from generic commands in both directions.
+  // Keep them exclusive and separate from generic commands (a package's own suite included) in both directions.
   if (args[0] === 'node' && args[1] === 'node_modules/vitest/vitest.mjs' &&
       args[2] === 'run' && args[3] === '--config') {
     const name = /^vitest\.(owner-fixes|user-media)\.config\.ts$/.exec(args[4])?.[1]
@@ -116,10 +251,42 @@ function jobType(walk, args) {
   return 'suite'
 }
 function needFor(peak) {
-  // An incomplete run measured a lower bound. Reserve a margin for the next step.
+  // An incomplete run measured a lower bound: a guard stop, or a heap-limit exit (oom; one solo type check
+  // reached 10.05 GB at a 9216 MiB heap, still growing). Reserve a margin for the next step. It never plans
+  // below the last completed peak of its key, kept on its record (completed; see the completion in withMemory).
   if (!Number.isSafeInteger(peak?.bytes) || peak.bytes <= 0) return 0
-  return peak.stopped ? Math.ceil(peak.bytes * 1.1) : peak.bytes
+  if (!(peak.stopped || peak.oom)) return peak.bytes
+  const floor = Number.isSafeInteger(peak.completed?.bytes) && peak.completed.bytes > 0 ? peak.completed.bytes : 0
+  return Math.max(Math.ceil(peak.bytes * 1.1), floor)
 }
+
+// V8 grows its heap lazily up to the ceiling it is given, so 12288 MiB inflates
+// the measured peak. A lower --max-old-space-size on the Next type check is a
+// declared cap: more collection, or a loud out-of-memory exit, never a pass.
+const HEAP_CEILING_MIB = 12288, HEAP_MIN_MIB = 2048
+// Non-heap memory of a capped check: young generation, code, native buffers and
+// the Bash and PowerShell launcher tree. A start value, to be replaced by a
+// measurement: the first capped run's own peak minus its cap.
+const HEAP_OVERHEAD_MIB = 1024
+// Node exits 134 on its heap limit (_exit on Windows, SIGABRT 128+6 on POSIX).
+const OOM_EXIT = 134
+const heapExhausted = text => /^FATAL ERROR: .*JavaScript heap out of memory\r?$/m.test(text)
+// Only the one-process checker: node --max-old-space-size=<MiB> <next-16-typecheck.cjs> [--part k/n].
+function typesRun(args) {
+  const [node, heap, file, ...rest] = args
+  const mib = Number(/^--max-old-space-size=(\d{4,5})$/.exec(heap)?.[1])
+  const split = rest.length === 2 && rest[0] === '--part' && /^([1-9])\/([2-9])$/.exec(rest[1])
+  if (node !== 'node' || !(mib >= HEAP_MIN_MIB && mib <= HEAP_CEILING_MIB) || !/next-16-typecheck\.cjs$/.test(file) ||
+      (rest.length && !(split && +split[1] <= +split[2]))) return null
+  return { capMiB: mib < HEAP_CEILING_MIB ? mib : 0, ...(split && { part: rest[1] }) }
+}
+// Each cap and part keeps its own measurement. The uncapped whole check keeps its key.
+// A whole tsc (every typescript stage but the changed-files preflight, heavy-tsc-changes.cjs) keeps typescript@whole,
+// so its ~10 GB never becomes the light preflight's need.
+// A suite run with a worker count (--maxWorkers=N) keeps its own key, test:x@workersN, beside the default run's test:x.
+const peakKey = (type, { capMiB, part, whole, workers } = {}) =>
+  type + (whole ? '@whole' : '') + (part ? '@part' + part.replace('/', 'of') : '') + (capMiB ? '@cap' + capMiB : '') +
+  (workers ? '@workers' + workers : '')
 
 // Example baselines: the largest comparable completed whole configs the source project measured (bytes).
 // Replace them with your own measurements or empty the table. A larger measured peak in peaks[type] wins.
@@ -127,6 +294,10 @@ const sweepBaselines = {
   'vitest:owner-fixes': {bytes:1653366784, stopped:false, label:'example-owner-fixes-0123456789-r1', time:'2026-12-16T00:00:00.000Z'},
   'vitest:user-media': {bytes:1357430784, stopped:false, label:'example-user-media-0123456789-r2', time:'2026-12-17T00:00:00.000Z'},
   'test:blueprints': {bytes:7588843520, stopped:false, label:'example-blueprints-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
+  // That run was a sweep (--maxWorkers=1): its own key since the worker count joined the key.
+  'test:blueprints@workers1': {bytes:7588843520, stopped:false, label:'example-blueprints-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
+  // The last complete whole tsc of a large checkout, the measurement the typescript key held before it was split.
+  'typescript@whole': {bytes:10472169472, stopped:false, label:'example-tsc-0123456789-r4', time:'2026-12-15T00:00:00.000Z'},
 }
 function peakFor(data,type) {
   const measured = data.peaks[type]
@@ -134,7 +305,7 @@ function peakFor(data,type) {
   return needFor(baseline) > needFor(measured) ? baseline : measured
 }
 
-// Measured in the source project on 16 Dec, allocated outputs in three lanes. Largest suite report + log
+// Measured in the source project, allocated outputs in three lanes. Largest suite report + log
 // 6.65 MiB, tsbuildinfo 12.05, production .next 488.35. Allow scratch
 // copies too. Browser profiles reached 66.25 MiB plus captures and logs.
 // One dev walk alone wrote >5,300 MiB in .next/dev from 06:55–06:59 UTC.
@@ -204,80 +375,228 @@ async function acknowledged(root, item, paused) {
   return false
 }
 
-async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate, disk = {}) {
+// --wait-until=<ISO time with a zone>, parsed by both entry points. A wait is bounded: a time more
+// than WAIT_UNTIL_MAX_MS ahead is refused (gate-slot.sh WAIT_UNTIL_MAX_S holds the same 12 hours).
+const WAIT_UNTIL_MAX_MS = 12 * 3600000
+function waitUntil(text, now = Date.now()) {
+  const at = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(text) ? Date.parse(text) : NaN
+  if (!Number.isFinite(at)) throw Error('--wait-until needs an ISO time with a zone, such as 2026-12-18T21:00:00Z')
+  if (at - now > WAIT_UNTIL_MAX_MS) throw Error('--wait-until ' + text + ' is more than ' + WAIT_UNTIL_MAX_MS / 3600000 +
+    ' hours ahead; the latest is ' + new Date(now + WAIT_UNTIL_MAX_MS).toISOString())
+  return at
+}
+// A queued ticket that waits for memory leaves a marker named after its queue
+// ticket (gate-slot.sh checks the head's marker before a pass attempt). A waiter
+// re-checks every poll; one silent for a minute, or past its time, is not passed.
+const waiting = root => join(registry(root), 'waiting')
+const WAITER_FRESH_MS = 60000
+function waiter(root, ticket, own = false) {
+  let row
+  try { row = read(join(waiting(root), ticket + '.json'), undefined) } catch { return }
+  const now = Date.now()
+  if (row?.ticket === ticket && Number.isSafeInteger(row.need) && row.need > 0 && row.until > now &&
+      (own || now - row.at < WAITER_FRESH_MS)) return row
+}
+function mark(root, ticket, row) {
+  fs.mkdirSync(waiting(root), { recursive: true })
+  write(join(waiting(root), ticket + '.json'), row)
+}
+function unmark(root, ticket) {
+  fs.rmSync(join(waiting(root), ticket + '.json'), { force: true })
+}
+// A pass check that fails (queue order, a ticket read, the nearest-lane probe) is no pass: the ticket keeps
+// waiting. Its error is logged once per ticket: the text last logged stays beside its marker.
+function passFailed(root, ticket, what, error) {
+  const text = 'gate-slot: ' + what + ' failed, no pass this time: ' + (error?.message || String(error))
+  const file = typeof ticket === 'string' && ticket ? join(waiting(root), ticket + '.error') : undefined
+  try { if (file && fs.readFileSync(file, 'utf8') === text) return } catch { /* not logged yet */ }
+  console.error(text)
+  if (file) try { fs.mkdirSync(waiting(root), { recursive: true }); fs.writeFileSync(file, text) } catch { /* logged anyway */ }
+}
+// What pausing the helpers freed last time (helperGain, measured at gainAt) decides whether a
+// waiter pauses them again. Helpers resumed a moment ago have not taken their memory back, so a
+// new measurement never lowers a kept one; a kept gain is measured afresh after GAIN_TTL_MS.
+const GAIN_TTL_MS = 10 * 60000
+// Resumed helpers take their memory back over this long after resumedAt: a passer must fit beside it.
+const RESUME_SETTLE_MS = 5 * 60000
+function keptGain(row, now = Date.now()) {
+  if (Number.isSafeInteger(row?.helperGain) && row.helperGain >= 0 && now - row.gainAt < GAIN_TTL_MS)
+    return { bytes: row.helperGain, at: row.gainAt }
+}
+
+// wait.until (ms, from --wait-until): a RAM shortfall keeps the queued ticket and
+// re-checks at every poll (WAIT) until free RAM fits or the time passes, then
+// refuses (75) with the reason. A disk shortfall stays terminal at once.
+async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate, disk = {}, heap = {},
+  wait = {}) {
   const full = gate?.fullTypes === true && (type === 'build-types' || type === 'typescript')
   const solo = (gate?.capacity === 'blueprints' && type === 'test:blueprints') ||
     (gate?.capacity === 'walk-build' && ['typescript','build-compile','build-generate'].includes(type))
   let stopGiB = full || type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   const job = { id: randomUUID(), pid: process.pid, label, type, startedAt: stamp(), stopGiB }
+  const key = peakKey(type, heap)
+  if (key !== type) Object.assign(job, { peakKey: key }, heap.capMiB && { capMiB: heap.capMiB }, heap.part && { part: heap.part },
+    heap.workers && { workers: heap.workers })
+  const until = Number.isFinite(wait?.until) ? wait.until : undefined
+  const name = until !== undefined && typeof gate?.name === 'string' ? gate.name : undefined
   let code = 1, peak = 0, registered = false
   try {
+    prewarm(root)
     const status = await locked(root, async data => {
       const peers = running(data)
-      if (gate && !gate.ready(peers)) return WAIT
-      const peak = peakFor(data,type)
-      if (peak !== data.peaks[type]) job.baseline = peak
+      const late = until !== undefined && Date.now() >= until
+      const head = !gate || gate.ready(peers)
+      // Not the head: the tickets before it, when every slot is accounted for. An error there is no pass.
+      let ahead
+      if (!head) try { ahead = gate.pass?.(peers) } catch (error) { passFailed(root, gate.name, 'pass check', error) }
+      if (!head && !ahead && until === undefined) return WAIT
+      function refuse(resource, shortfall, reason) {
+        job.refusal = { resource, shortfall, reason, refusedAt: stamp() }
+        gate?.decision?.(job.refusal)
+        if (name) unmark(root, name)
+        return 75
+      }
+      // A capped run, a part or a worker count plans from its own measurement once it has one,
+      // before that from the whole check or the default run (a cap, if lower).
+      const own = key !== type && needFor(peakFor(data,key)) ? peakFor(data,key) : undefined
+      const peak = own ?? peakFor(data,type)
+      // A plan from a baseline, not a measurement under the planning key, prints and records it (the whole tsc's seed too).
+      if (own ? own !== data.peaks[key] : peak !== data.peaks[type]) job.baseline = peak
       job.need = needFor(peak)
       if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
+      if (heap.workers && !own) console.error('gate-slot: ' + key + ' plans from ' + type + ' until it has its own peak')
+      if (heap.capMiB && !own) {
+        job.need = Math.min(job.need || Infinity, (heap.capMiB + HEAP_OVERHEAD_MIB) * MiB)
+        console.error('gate-slot: ' + key + ' plans from its heap cap ' + heap.capMiB + ' MiB + ' + HEAP_OVERHEAD_MIB +
+          ' MiB non-heap estimate, or the measured whole check if lower, until it has its own peak')
+      }
       if (solo && !job.need) throw Error('Missing measured peak for exclusive job: ' + type)
       if (type === NEXT_START_WALK && !job.need) {
         job.need = needFor(WALK_BASELINE)
         job.baseline = WALK_BASELINE
       }
       job.shared = !solo && /^test:[\w:-]+$/.test(type) && !/\b(e2e|playwright|walk|build|watch)\b/i.test(type) && job.need > 0
+      const held = peers.reduce((sum, p) => sum + (p.need || 0), 0)
+      const short = (extra = 0) => job.need + held + stopGiB * GiB + extra - free()
+      const more = bytes => 'needs ' + (Math.ceil(bytes / GiB * 100) / 100).toFixed(2) + ' GiB more'
+      const deadline = until !== undefined && new Date(until).toISOString()
+      // This waiter's own marker from its last attempt: the helper gain it keeps and when its helpers resumed.
+      const prior = name ? waiter(root, name, true) : undefined
+      let gain = keptGain(prior)
+      // Without --wait-until every hold is today's WAIT. With it a hold is a WAIT
+      // until the deadline (marked as a memory wait when RAM is what it lacks,
+      // so a smaller job may pass it), then a refusal with the reason. A turn
+      // held by others counts as at least one byte short. A refusal for queue position is resource 'queue'.
+      function hold(why, shortfall, memory, resource = 'ram') {
+        if (until === undefined) return WAIT
+        if (!late) {
+          if (name && memory) {
+            if (!prior) console.error('gate-slot: ' + label + ' ' + why + ', waiting until ' + deadline)
+            mark(root, name, { ticket: name, label, type, need: job.need, until, at: Date.now(),
+              ...(gain && { helperGain: gain.bytes, gainAt: gain.at }),
+              ...(Number.isFinite(prior?.resumedAt) && { resumedAt: prior.resumedAt }) })
+          } else if (name) unmark(root, name)
+          return WAIT
+        }
+        const reason = label + ' ' + why + '; --wait-until ' + deadline + ' passed'
+        console.error('gate-slot: ' + reason)
+        const result = refuse(resource, Math.max(1, Math.ceil(shortfall)), reason)
+        if (!registered) {
+          data.last = { ...job, endedAt: stamp(), code: result }
+          save(root, data, peers)
+        }
+        return result
+      }
+      // A smaller job that fits may pass tickets that wait for memory, never
+      // the nearest lane (by queueOrder) and never a ticket that is not a waiter.
+      let passing = false, takeBack = 0
+      if (!head) {
+        const rows = (ahead || []).map(ticket => waiter(root, ticket))
+        const extra = rows.reduce((sum, w) => sum + (w?.need || 0), 0)
+        const behind = ahead ? 'is queued behind ' + ahead.length + ' earlier ticket' + (ahead.length > 1 ? 's' : '') :
+          'is not at the head of the queue'
+        if (!ahead || !rows.every(Boolean) || !(job.need > 0) || rows.some(w => !(job.need < w.need)))
+          return hold(behind, short(extra), short() > 0, 'queue')
+        let nearest
+        try { nearest = gate.nearest?.() } catch (error) {
+          passFailed(root, gate.name, 'nearest lane check', error)
+          return hold(behind, short(extra), short() > 0, 'queue')
+        }
+        const near = rows.find(w => w.ticket === nearest)
+        if (near) return hold('is queued behind the nearest lane ' + near.label, short(extra), short() > 0, 'queue')
+        passing = true
+        // Helpers a waiter resumed a moment ago take that memory back: fit beside it (the largest, as they share helpers).
+        const now = Date.now()
+        takeBack = Math.max(0, ...rows.map(w => now - w.resumedAt < RESUME_SETTLE_MS && Number.isSafeInteger(w.helperGain) &&
+          w.helperGain > 0 ? w.helperGain : 0))
+        if (takeBack) job.helperTakeBack = takeBack
+      }
       // The monitor records a peak, not current usage. Reserve the full
       // remaining worst case even for peers which have only just spawned.
-      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need))) return WAIT
+      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need)))
+        return hold('waits for ' + peers.length + ' running job' + (peers.length > 1 ? 's' : '') + ' it cannot share with',
+          short(), false)
       job.reserved = peers.reduce((sum, p) => sum + p.need, 0)
-      let required = job.need + job.reserved + stopGiB * GiB
-      if (peers.length && free() < required) return WAIT
+      let required = job.need + job.reserved + stopGiB * GiB + takeBack
+      const besideHelpers = takeBack ? ' beside ' + Math.ceil(takeBack / MiB) + ' MiB resumed helpers take back' : ''
+      if (peers.length && free() < required)
+        return hold(more(required - free()) + ' beside running jobs' + besideHelpers, short(takeBack), true)
 
       // Pauses remain exclusive. A helper resuming when its owner finishes
-      // must not take memory reserved by another suite.
+      // must not take memory reserved by another suite. A passer never pauses;
+      // a waiter pauses again only when its kept gain would now be enough (or
+      // at its deadline), so helpers are not stopped and restarted every poll.
       const jobs = [...peers, job]
-      for (const helper of helpers(root).sort((a,b) => b.distance - a.distance)) {
+      const before = free()
+      const pause = !passing && (late || !(gain && before + gain.bytes < required))
+      let paused = 0
+      for (const helper of pause ? helpers(root).sort((a,b) => b.distance - a.distance) : []) {
         if (free() >= required || peers.length) break
         job.shared = false
         const item = { what: helper.label, by: label, job: job.id, helper: helper.id, pausedAt: stamp() }
         data.pauses.push(item)
         save(root, data, jobs)
         registered = true
+        paused++
         if (!await acknowledged(root, item, true)) throw Error('Pause unconfirmed: ' + helper.label)
       }
       job.freeStart = free()
-      if (peers.length && job.freeStart < required) return WAIT
+      if (paused) {
+        const measured = Math.max(0, job.freeStart - before)
+        if (!(gain?.bytes > measured)) gain = { bytes: measured, at: Date.now() }
+      }
+      if (peers.length && job.freeStart < required)
+        return hold(more(required - job.freeStart) + ' beside running jobs' + besideHelpers, short(takeBack), true)
       // Rule: keep 4 GiB whenever it fits after helper pauses. The same
       // chosen floor goes to the live child monitor.
-      if (solo && job.freeStart < required) {
+      if (solo && !passing && job.freeStart < required) {
         stopGiB = job.stopGiB = 2
         required = job.need + stopGiB * GiB
       }
       if (gate) job.slot = gate.slot
       // Re-read after the FIFO wait and any helper acknowledgements, under
-      // the same admission lock as RAM. Refusal is terminal, never WAIT.
+      // the same admission lock as RAM. A disk refusal is terminal, never WAIT.
       job.disk = diskPlan(root, type, {...disk, data, peers})
+      // A RAM wait (and a passer that does not fit) holds before the ledger records it.
+      if (!job.disk.shortfall && job.freeStart < required && (passing || (until !== undefined && !late)))
+        return hold(more(required - job.freeStart) + besideHelpers, required - job.freeStart, true)
       if (peers.length && !job.disk.shortfall) {
         job.disk.concurrent = true
         for (const peer of peers) if (peer.disk) peer.disk.concurrent = true
       }
       save(root, data, jobs)
       registered = true
-      function refuse(resource, shortfall, reason) {
-        job.refusal = { resource, shortfall, reason, refusedAt: stamp() }
-        gate?.decision?.(job.refusal)
-        return 75
-      }
       if (job.disk.shortfall) {
         console.error('gate-slot: ' + job.disk.reason)
         return refuse('disk', job.disk.shortfall, job.disk.reason)
       }
       if (job.freeStart < required) {
-        const missing = (required - job.freeStart) / GiB
-        const reason = label + ' needs ' + (Math.ceil(missing*100)/100).toFixed(2) + ' GiB more'
+        const reason = label + ' ' + more(required - job.freeStart) + (late ? '; --wait-until ' + deadline + ' passed' : '')
         console.error('gate-slot: ' + reason + '. Open programs: ' + programs())
         return refuse('ram', required - job.freeStart, reason)
       }
       if (gate) gate.enter(job)
+      if (name) unmark(root, name)
       job.admittedAt = stamp()
       gate?.decision?.({ admittedAt: job.admittedAt })
       if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed ' +
@@ -312,6 +631,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
     }
     return code
   } finally {
+    if (registered) prewarm(root)
     if (registered) await locked(root, async data => {
       const current = running(data)
       // Never teach both peers the same host-wide growth. A peer can have
@@ -321,8 +641,24 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         data.diskPeaks ??= {}
         data.diskPeaks[type] = {bytes:job.disk.observed, label, time:stamp()}
       }
+      // A heap-limit exit is a failed check. Its peak is still the real size of that capped run.
+      if (code === OOM_EXIT && (type === 'build-types' || type === 'typescript')) {
+        job.oom = true
+        console.error('gate-slot: ' + key + ' ran out of heap (exit ' + code + '): failed, never a pass. ' +
+          'Raise the cap or split the check.')
+      }
       if (peak) {
-        data.peaks[type] = { bytes: peak, stopped: code === 125, label, time: stamp() }
+        const last = data.peaks[key]
+        const record = { bytes: peak, stopped: code === 125, label, time: stamp(),
+          ...(heap.capMiB && { capMiB: heap.capMiB }), ...(job.oom && { oom: true }) }
+        // A stopped run (or a heap-limit exit) can raise its key's need, never lower it below the last completed
+        // peak (one suite completed at 1,330 MiB, then a stop at 961 MiB kept 1,330). A completed run may lower it.
+        if (record.stopped || record.oom) {
+          const completed = last && !(last.stopped || last.oom) ? last : last?.completed
+          if (Number.isSafeInteger(completed?.bytes) && completed.bytes > 0)
+            record.completed = { bytes: completed.bytes, label: completed.label, time: completed.time }
+        }
+        data.peaks[key] = record
         if (job.baseline && type === NEXT_START_WALK) {
           data.walkProfileChanges ??= []
           data.walkProfileChanges.push({
@@ -331,7 +667,8 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           })
         }
       }
-      data.last = { ...job, endedAt: stamp(), code }
+      // A ticket that paused helpers and still waits for memory is no job yet.
+      if (job.admittedAt || code !== WAIT) data.last = { ...job, endedAt: stamp(), code }
       const peers = current.filter(p => p.id !== job.id)
       save(root, data, peers) // release only our own helpers, including after errors
       const mine = data.pauses.filter(p => p.job === job.id)
@@ -340,6 +677,11 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         else console.error('gate-slot: RESUME REQUIRED ' + item.what)
       }
       if (mine.length) save(root, data, peers)
+      // A waiter that paused helpers records when they resumed: for a few minutes a passer fits beside their memory.
+      if (name && code === WAIT && !job.admittedAt && mine.some(p => p.resumedAt)) {
+        const row = waiter(root, name, true)
+        if (row) mark(root, name, { ...row, resumedAt: Date.now() })
+      }
     })
   }
 }
@@ -348,7 +690,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
 // disappears, PID liveness releases the pause even before a coordinator round.
 async function supervise(root, label, distance, start) {
   if (!Number.isSafeInteger(distance) || distance < 0) throw Error('Invalid merge distance')
-  const item = { id: randomUUID(), label, distance, pid: process.pid }
+  const item = { id: randomUUID(), label, distance, pid: process.pid, startedAt: stamp() }
   const path = join(registry(root), item.id + '.json')
   fs.mkdirSync(registry(root), {recursive:true})
   let worker
@@ -375,4 +717,6 @@ async function supervise(root, label, distance, start) {
   }
 }
 
-module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan }
+module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
+  typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
+  WAIT_UNTIL_MAX_MS, holder, START_TTL_MS }

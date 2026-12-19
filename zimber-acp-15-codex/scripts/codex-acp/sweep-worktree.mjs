@@ -8,7 +8,7 @@ import {appendFileSync,closeSync,existsSync,lstatSync,mkdirSync,openSync,readFil
   readdirSync,realpathSync,renameSync,writeFileSync} from 'node:fs'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {chain,checkSweepDisk,localGroups,testEnv} from './sweep-run.mjs'
+import {chain,checkSweepDisk,ledgerRun,localGroups,testEnv} from './sweep-run.mjs'
 import {certify,firstFailure,inputKey,reuse} from './sweep-green.mjs'
 import {admission} from './lane-admission.mjs'
 import {appLanes} from './delivery-alarm.mjs'
@@ -120,8 +120,7 @@ function main([mode,lane,sha,plan,...extra]) {
     finally {closeSync(fd)}
     if (result.status!==0) console.error(firstFailure(readFileSync(join(assigned,log),'utf8'),env),join(assigned,log))
     const ledger=json(join(board,'HEAVY-PAUSES.json'))
-    const peak=ledger.peaks[type]?.label===label?ledger.peaks[type]:null
-    const job=ledger.last?.label===label?ledger.last:null
+    const {job,peak}=ledgerRun(ledger,type,label,command)
     const resumeOwed=ledger.pauses.some(p=>p.by===label&&!p.resumedAt)
     const report=join(assigned,base+'.json'),data=existsSync(report)?json(report):{}
     const receipt={sha,name,cwd,command,log,exit:result.status,peak,job,resumeOwed,queued,

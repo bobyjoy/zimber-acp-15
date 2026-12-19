@@ -23,12 +23,15 @@ function fixture(t) {
   for (const name of tools) fs.copyFileSync(join(__dirname,name),join(folder,name))
   const gate=join(folder,'gate-slot.sh')
   const body=fs.readFileSync(join(__dirname,'gate-slot.sh'),'utf8')
-  fs.writeFileSync(gate,body.replaceAll('${HOME}/.claude/gate-slots','./test-slots').replaceAll('~/.claude/gate-slots','./test-slots'))
+  // The fixture root stands in for the main checkout, so the gate never hands over to the real one
+  // (ACP_MAIN_REPO is removed from the environment below, so the relocated default applies).
+  fs.writeFileSync(gate,body.replaceAll('${HOME}/.claude/gate-slots','./test-slots').replaceAll('~/.claude/gate-slots','./test-slots')
+    .replaceAll('<REPO>',root.replaceAll('\\','/')))
   const env={...process.env,GATE_SLOTS_DIR:'./test-slots',GATE_SLOTS_POLL:'1',TEST_MODE:'true'}
-  // These isolated shell probes wrote at most 8 KiB under the guard on
-  // 16 Dec. Budget 16 MiB for scratch. Keep the real 50 GiB floor.
+  // These isolated shell probes wrote at most 8 KiB under the guard.
+  // Budget 16 MiB for scratch. Keep the real 50 GiB floor.
   env.ACP_DISK_GROWTH_MIB='16'
-  for (const key of ['ACP_HEAVY_ID','BASH_ENV','GATE_SLOTS_OFF']) delete env[key]
+  for (const key of ['ACP_HEAVY_ID','BASH_ENV','GATE_SLOTS_OFF','ACP_MAIN_REPO']) delete env[key]
   return {root,queue,dir,gate,folder,options:{cwd:root,env,windowsHide:true,timeout:30000}}
 }
 const json=file=>JSON.parse(fs.readFileSync(file,'utf8'))
@@ -42,6 +45,9 @@ test('missing or contradictory admission evidence cannot hide a child failure or
       {reason:undefined},{queuedAt:undefined}]) assert.equal(nonstart({...row,...change}),false)
   }
   assert.equal(nonstart({...refused,shortfall:0}),false)
+  // A --wait-until deadline refusal for queue position is no start as well; an unknown resource is not.
+  assert.equal(nonstart({...refused,resource:'queue',reason:'W is not at the head of the queue'}),true)
+  assert.equal(nonstart({...refused,resource:'cpu'}),false)
 })
 
 test('queued Bash survives atomic tool publication, runs once under shared guard and retains exit 76',async t=>{

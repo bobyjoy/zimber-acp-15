@@ -4,7 +4,12 @@ import {mkdtempSync, mkdirSync, writeFileSync, utimesSync, linkSync, existsSync,
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {target, waitReceipt, notify, guardedSignal, ownerLane, pendingJobs, markHandled} from './watch-receipt.mjs';
+import {target, waitReceipt, notify, guardedSignal, ownerLane, pendingJobs, markHandled, setTreeLanes} from './watch-receipt.mjs';
+
+// Rule 5 re-take, WAS: the owners came from a fixed map in the module. They now come from the lane cards, so the
+// legs below keep their inputs and assertions by setting today's map through the test door.
+const TODAY = {494:'617',496:'632',497:'625',498:'628',499:'624',502:'627',505:'629',506:'631',507:'626',509:'633',511:'633'};
+setTreeLanes(TODAY);
 
 const opts = {stable:30, timeout:1600, fallback:70};
 const thread = '00000000-0000-0000-0000-000000000000';
@@ -199,4 +204,30 @@ test('capacity windows reject invalid UTC dates, hours, minutes, suffixes and fo
   assert.throws(()=>guardedSignal(slot,thread,root,'overnight',fake),/EEXIST/);
   writeFileSync(join(root,'.planning/HANDBACK-TO-CLAUDE.md'),'done');
   assert.throws(()=>guardedSignal({...slot,key:'CAPS-20280229-0040'},thread,root,'overnight',fake),/Handback/);
+});
+
+test('e1 cards answer their own tree; a lane with no card falls back to the old map',()=>{
+  try {
+    setTreeLanes({499:'624'});          // a 624 card on tree 499; no 626 card on disk
+    assert.equal(ownerLane('499-624-TEST'),'624');
+    assert.equal(ownerLane('507-626-TEST'),'626');    // the retired 626 falls back to 507
+    assert.throws(()=>ownerLane('499-626-TEST'),/owner/);
+  } finally { setTreeLanes(TODAY); }
+});
+test('e2 two cards on one tree: the key own lane answers, any other lane refuses',()=>{
+  try {
+    setTreeLanes({496:['631','632']});
+    assert.equal(ownerLane('496-631-TEST'),'631');
+    assert.equal(ownerLane('496-632-TEST'),'632');
+    assert.throws(()=>ownerLane('496-626-TEST'),/owner/);
+    assert.throws(()=>ownerLane('496-CASE'),/owner/);
+  } finally { setTreeLanes(TODAY); }
+});
+test('e3 the 512 shared mirror rule is unchanged after the test door resets',()=>{
+  try {
+    setTreeLanes(null);
+    assert.equal(ownerLane('512-ITEMX-ARC-BASE-0117'),'9326');
+    assert.equal(ownerLane('512-626-02-SIZE-0203'),'626');
+    for (const key of ['512-CASE','512-631-OFF']) assert.throws(()=>ownerLane(key),/owner/);
+  } finally { setTreeLanes(TODAY); }
 });

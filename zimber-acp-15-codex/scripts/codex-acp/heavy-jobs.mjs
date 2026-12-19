@@ -105,10 +105,12 @@ export function births(ids) {
   return found
 }
 
+// A start read from Get-Process or /proc may trail the recorded stamp: up to START_SLACK_MS later is still that process.
+const START_SLACK_MS=2000
 function ownerState(owners,observed) {
   const states=owners.map(([id,at])=>{
     const start=observed.get(id)
-    return start===null ? false : start>0 ? start<=at : undefined
+    return start===null ? false : start>0 ? start<=at+START_SLACK_MS : undefined
   })
   if (states[0]) return 'live'
   if (states.includes(true)) return 'orphan'
@@ -198,7 +200,7 @@ export function legacyGuards(root,claims,issues,now=Date.now(),probe=births) {
       !issues.some(row=>row.owners?.some(([id])=>id===job.pid)))
     if (!candidates.length) return []
     const starts=probe(candidates.map(job=>job.pid))
-    return candidates.filter(job=>starts.get(job.pid)>0 && starts.get(job.pid)<=Date.parse(job.startedAt))
+    return candidates.filter(job=>starts.get(job.pid)>0 && starts.get(job.pid)<=Date.parse(job.startedAt)+START_SLACK_MS)
       .map(job=>({id:job.id,label:job.label,owners:[[job.pid]],status:'orphan'}))
   } catch { return [] }
 }

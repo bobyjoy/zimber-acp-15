@@ -7,6 +7,7 @@ import {join,dirname,resolve} from 'node:path';
 import {orderGaps,orderSnapshot,orderStatus} from './order-status.mjs';
 import {currentBoard,render,boardRows} from './round-report.mjs';
 import {decode} from './round-publish.mjs';
+import {appLanes} from './delivery-alarm.mjs';
 
 const now=Date.parse('2026-12-13T16:30:00Z'),hour=3600000;
 const docs='.planning/codex/',dev='.planning/workstreams/dev/';
@@ -91,11 +92,16 @@ test('multiple IDs, newer unmarked owner decisions and ordinary recommendations 
   assert.deepEqual(orderGaps(text,['# Rules\n<!-- acp-covers:2026-12-13-1352 2026-12-13-1725, '+id+' -->\nFollow this instruction.']),
     ['2026-12-13-1822*','2026-12-13-1824*']);
 });
-test('fresh runtime has 11 closed lanes and mandatory ACP line survives repeat, overflow and publisher decode',t=>{
+// One board row per app lane id (a lane id may carry several branches) plus the engine row.
+const engineRow='9326';
+const expectedRows=()=>[...new Set(appLanes.map(branch=>branch.split('-')[0])),engineRow].sort();
+const assertLaneRows=board=>assert.deepEqual(Object.keys(boardRows(board)).sort(),expectedRows());
+test('fresh runtime has one closed row per app lane plus the engine and mandatory ACP line survives repeat, overflow and publisher decode',t=>{
   const {root,write}=fixture(t);
   write(dev+'lanes.bootstrap.json','{}');
   const board=currentBoard(join(root,dev),now);
-  assert.equal(Object.keys(boardRows(board)).length,11);
+  assert.ok(expectedRows().length>1 && !appLanes.some(branch=>branch.split('-')[0]===engineRow));
+  assertLaneRows(board);
   assert.doesNotMatch(board,/\| Yes \|/);
   const acp=orderStatus(root,now);
   const sample={now,board,data:{acp},notes:[],questions:'## Open\nNone.\n',checkpoint:'DELIVERY 60m',resources:'RAM ?'};
@@ -107,4 +113,16 @@ test('fresh runtime has 11 closed lanes and mandatory ACP line survives repeat, 
   assert.equal(next.report.split('\n').filter(line=>line===acp).length,1);
   assert.ok(next.report.trim().split('\n').length<=40);
   assert.match(next.report,/819 \| status/);
+});
+test('the lane-row check fails on a missing, a duplicate or an extra lane row',t=>{
+  const {root,write}=fixture(t);
+  write(dev+'lanes.bootstrap.json','{}');
+  const board=currentBoard(join(root,dev),now);
+  assertLaneRows(board);
+  const lines=board.split('\n'),first=expectedRows()[0],row=lines.find(line=>line.startsWith('| ['+first+']('));
+  assert.ok(row);
+  assert.throws(()=>assertLaneRows(lines.filter(line=>line!==row).join('\n')),assert.AssertionError);
+  assert.throws(()=>assertLaneRows(board+row+'\n'),/Duplicate lane/);
+  const extra=row.replace('['+first+']','[999]').replace('/'+first+'.md','/999.md');
+  assert.throws(()=>assertLaneRows(board+extra+'\n'),assert.AssertionError);
 });

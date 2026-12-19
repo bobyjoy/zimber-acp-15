@@ -62,3 +62,15 @@ test('alarm requires fresh passed work waiting and no delivery',()=>{
   for (const counts of [{fixes:1,merges:0},{fixes:0,merges:1}])
     assert.doesNotMatch(deliveryReport(counts,{at:now,passedWaiting:true},now),/ALARM|CHECK/);
 });
+
+// ---- tracks: delivery lines (the source's track-train.mjs supplies them; it is not in this package) ----
+test('d2 deliveryReport appends extra lines',()=>{
+  assert.equal(deliveryReport({fixes:1,merges:0},undefined,now,['X: 1']),'DELIVERY 60m: saved fixes=1, dev merges=0\nX: 1');
+});
+test('d3 with no extra lines the report is today text byte for byte',()=>{
+  for (const [counts,state] of [[zero,undefined],[zero,{at:now,passedWaiting:true}],[{fixes:2,merges:1},undefined]]) {
+    assert.equal(deliveryReport(counts,state,now),deliveryReport(counts,state,now,[]));
+  }
+  assert.equal(deliveryReport({fixes:2,merges:1},undefined,now),'DELIVERY 60m: saved fixes=2, dev merges=1');
+  assert.equal(deliveryReport(zero,undefined,now),'DELIVERY 60m: saved fixes=0, dev merges=0 | CHECK passed work now; if waiting: stop bookkeeping; clear the single blocker to a save or merge first.');
+});

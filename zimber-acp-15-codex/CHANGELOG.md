@@ -1,5 +1,23 @@
 # ACP for Codex
 
+## 2026-12-19 — Zimber ACP 16.0 (source 1.11.2-acp.24-codex)
+
+Architecture eras: up to 1.11.2-acp.15-codex (public 15.6) each plan lands straight into dev; from 1.11.2-acp.16-codex
+(public 16.0) plans land into track branches and each track reaches dev in one daily landing. Going back: tag v15.6.
+
+The [tracks](TEST-RULES.md#tracks): a lane card names its home (a track branch, absent = dev); the lane takes in its track,
+and after each daily landing the track takes in dev. A plan lands into its track after only the test files its changed
+paths reach plus the changed types; a change set that touches only `.planning/` is a record and runs no tests unless a test
+reads that file by name. The whole configs, whole types and the build run once per daily landing. Each 30-minute check reads
+the flow measures in the verdict form (good; wrong, with its cause; do). Merged worktrees go by script, one per tick, their
+evidence kept. The source project's track tools are not in this package (see WHATS-NEW-IN-16.md); the rules they enforce are
+in TEST-RULES.md. Also: repairs go to helpers too, and a broken rule is fixed where the behaviour comes from; an idle machine
+with eligible work gets it the same round, and the second PC takes checked light-gate plans; a failed, refused or stopped
+heavy run is classified when its exit arrives, and a second refusal of the same class ends those inputs; several findings
+are edited and recorded one at a time; a walk-script or checker fix gets a cheap red-then-green test before an expensive
+retry; the walk pause has an off switch (`acp_off`); mutants only for money, data, core-output or safety code; no new file
+fingerprints, an existing pin is re-taken.
+
 ## 2026-12-18 — Zimber ACP 15.6 (source 1.11.2-acp.15-codex)
 
 Rule text only; the matching tool fixes come in a later version. Only the lane holding the landing turn runs the heavy

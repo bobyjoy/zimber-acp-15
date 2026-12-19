@@ -128,6 +128,9 @@ Bug-fix and small phases keep the shape above and carry no `phase_kind`.
 - Every plan carries `phase_kind: feature`: up to about 6 tasks (lint cap 6) and 14 files; each auto task names its
   progress-card step (lint t-card). Split only past about 50% of one executor's context or across waves. The text caps stay.
 - The END gate covers what the plan touched (read-contract section 8); the full config sweep is the phase merge's, not a plan's.
+- On a track lane (the card names a home) the END is the coordinator's track landing check (`track-land.mjs --run`; the source project's track tools are not in this package: WHATS-NEW-IN-16.md) plus the checks the
+  project runs at every END (ACP-SETUP); list no
+  whole config, whole tsc or build in the plan (they run at the daily landing; read-contract section 8, acp.23).
 - Repeated plumbing (the config-key footprint, the money bound and property test, the Admin text registration) is a task in
   CORE or SURFACES, never a plan (`.planning/todos/pending/2026-11-29-plumbing-kits.md`).
 - Model-facing text : every new or changed text a model reads is written in the plan with its exact words, by you on Opus, or by a Fable 5.2 pass for a complicated or problematic text (failed tests or two or more revision rounds; Opus when Fable is unavailable). A Sonnet executor only copies them; a plan whose words must be drafted during execution runs whole on Opus.

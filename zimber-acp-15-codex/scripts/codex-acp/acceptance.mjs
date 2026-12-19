@@ -10,6 +10,7 @@ import {appInput} from './lane-admission.mjs'
 import {localClaims} from './lane-activity.mjs'
 import {frameworkFile} from './layout.mjs'
 const {linkedGate,nonstart}=createRequire(import.meta.url)(frameworkFile('heavy-ticket.cjs'))
+const {acpOff}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'))
 import {dayStart,lastGreen,stepAside,contenders,dispatch,asideLine,independentReviewer} from './step-aside.mjs'
 
 const file=fileURLToPath(import.meta.url)
@@ -377,7 +378,8 @@ export function evidence(root,id,first,until,markers,worktrees=trees(root),resul
         !(r.end>=r.start&&r.start>0&&r.end<=until&&r.peak?.bytes)||r.peak.stopped||r.resumeOwed) continue
       const passed=r.exit===0&&r.success===true&&r.failed===0&&r.passed>0
       if(!passed&&!(r.exit===1&&r.success===false)) continue
-      rows.push({kind:'suite',end:r.end,check:r.name+'-'+r.sha,outcome:passed?'passed':'failed'})
+      const row={kind:'suite',end:r.end,check:r.name+'-'+r.sha,outcome:passed?'passed':'failed'}
+      rows.push(row)
     }
     if(/(?:^|[-_])(?:full|sweep|suites)(?:[-_]|$)/i.test(basename(dir))) sweep(dir,files,rows)
     if(files.includes('phone-launch.json')) {
@@ -621,6 +623,7 @@ function selfCheck(root,id,job,file,end,aside,rows) {
 }
 
 export function assertCanWalk(root,lane,now=Date.now(),job) {
+  if(acpOff(root).includes('walk-pause')) { console.log('walk pause switched off (acp_off)'); return }
   const {aside,rows}=currentPolicy(root,String(lane),now)
   if(aside?.waiting) throw Error('Acceptance pause: '+lane+' '+(aside.causeAt?
     'independent yes or land '+aside.ahead.join(','):'record the cause and changed next step'))

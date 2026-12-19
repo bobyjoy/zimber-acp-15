@@ -1,11 +1,14 @@
 // Order 19. Read local commit trees only. Full-run and landing check zero.
 import {spawnSync} from 'node:child_process';
+import {frameworkFile} from './layout.mjs';
 import {createHash} from 'node:crypto';
 import {mkdtempSync,rmSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {appLanes,engine} from './delivery-alarm.mjs';
+const {cards,homeOf}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'));
 
 const script=fileURLToPath(import.meta.url), root=resolve(dirname(script),'../..');
 const sources=new Map(appLanes.map(branch=>[branch.split('-')[0],[root,branch]]));
@@ -19,8 +22,15 @@ function run(cwd,args,env=process.env) {
   return result;
 }
 function git(cwd,...args) { return run(cwd,args).stdout.trim(); }
-function tips(cwd,branch) {
-  const [dev,head]=git(cwd,'rev-parse','refs/heads/dev','refs/heads/'+branch).split(/\r?\n/);
+// The branch a lane lands into: the home of the card in cwd's lane cards whose branch
+// is this branch, else the card of the branch's leading lane id that names no branch, else dev. The callers pass the main checkout, where the cards live.
+export function laneHome(cwd,branch) {
+  const all=cards(cwd);
+  return homeOf(all.find(card=>card.branch===branch)??all.find(card=>card.branch===undefined&&card.lane===String(branch).split('-')[0]));
+}
+// dev here is the home's tip: dev unless the lane's card names a home.
+function tips(cwd,branch,home='dev') {
+  const [dev,head]=git(cwd,'rev-parse','refs/heads/'+home,'refs/heads/'+branch).split(/\r?\n/);
   if (!hash.test(head)||!hash.test(dev)) throw Error('Missing local ref');
   return {head,dev};
 }
@@ -31,14 +41,28 @@ const dirs=['.planning','Claude in','Claude out','Codex in','Codex out',
 const files=['AGENTS.md','scripts/check-collaboration-inbox.js','scripts/codex-collaboration-monitor.js',
   // A standalone verification script and its unit test (the source project's names were project-specific; list your own).
   // Full sweeps still key both files via the entire Git tree.
-  'scripts/standalone-check.mts','scripts/__tests__/standalone-check.test.mts'];
+  'scripts/standalone-check.mts','scripts/__tests__/standalone-check.test.mts',
+  '.claude/get-shit-done/VERSION'];
+// Framework prose (catch-up rule 2): no app code or product test reads it by path
+// (one tracked-text census greps it as it greps .planning). Exact case, any depth,
+// as the glob pathspec matches. Settings, hooks and scripts under .claude/ and
+// every other file there stay app inputs.
+const prose=['.claude/get-shit-done','.claude/agents','.claude/commands'];
 const records=[...dirs.map(dir=>':(top,exclude,glob)'+dir+'/**'),
+  ...prose.map(dir=>':(top,exclude,glob)'+dir+'/**/*.md'),
   ...files.map(file=>':(top,exclude,literal)'+file)];
+
+// The Check 0 record set itself, the same lists as the pathspecs above. Tests are
+// not records: appInput exempts them from the app version only.
+export function isRecord(file) {
+  return files.includes(file)||dirs.some(dir=>file.startsWith(dir+'/'))||
+    prose.some(dir=>file.startsWith(dir+'/')&&file.endsWith('.md'));
+}
 
 // Use paths, modes and blob IDs, independent of commit ancestry or timestamps.
 // Runtime scripts and configuration remain inputs unless explicitly excluded.
 export function appInput(file) {
-  return !files.includes(file)&&!dirs.some(dir=>file.startsWith(dir+'/'))&&
+  return !isRecord(file)&&
     !/^(?:scripts\/(?:e2e-autotest|__tests__)|\.review-artifacts)\//.test(file)&&
     !/(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file);
 }
@@ -62,16 +86,16 @@ function count(cwd,head,dev) {
   if (!/^\d+$/.test(value)) throw Error('Missing count');
   return Number(value);
 }
-function stable(cwd,branch,head,dev) {
-  const current=tips(cwd,branch);
+function stable(cwd,branch,head,dev,home) {
+  const current=tips(cwd,branch,home);
   if (head!==current.head||dev!==current.dev) throw Error('Refs moved during check');
 }
-export function admission(cwd,branch,sha) {
+export function admission(cwd,branch,sha,home=laneHome(cwd,branch)) {
   if (!/^[a-f0-9]{7,40}$/.test(sha)) throw Error('Supply tested commit SHA');
-  const {head,dev}=tips(cwd,branch);
+  const {head,dev}=tips(cwd,branch,home);
   const tested=git(cwd,'rev-parse','--verify',sha+'^{commit}');
   const behind=count(cwd,tested,dev);
-  stable(cwd,branch,head,dev);
+  stable(cwd,branch,head,dev,home);
   return {head,dev,tested,behind,ok:tested===head&&behind===0};
 }
 function changed(cwd,base,tip) {
@@ -91,15 +115,15 @@ function conflicts(cwd,head,dev) {
     if (dirname(scratch)===resolve(tmpdir())) rmSync(scratch,{recursive:true,force:true});
   }
 }
-export function inspectLane(cwd,branch) {
-  const {head,dev}=tips(cwd,branch), behind=count(cwd,head,dev);
+export function inspectLane(cwd,branch,home=laneHome(cwd,branch)) {
+  const {head,dev}=tips(cwd,branch,home), behind=count(cwd,head,dev);
   const base=git(cwd,'merge-base','--all',head,dev);
   if (!hash.test(base)) throw Error('Ambiguous merge base');
   const shared=new Set(changed(cwd,base,dev));
   const overlap=changed(cwd,base,head).filter(path=>shared.has(path));
   // A planning conflict can require resolution even when tests remain valid.
   const paths=behind||overlap.length?conflicts(cwd,head,dev):[];
-  stable(cwd,branch,head,dev);
+  stable(cwd,branch,head,dev,home);
   return {head,dev,behind,overlap,conflicts:paths};
 }
 
@@ -107,11 +131,12 @@ export function laneReport(mapping=sources,inspect=inspectLane) {
   const summaries=[],files={},details=['## Order 19 · committed paths since merge base',''];
   for (const [lane,[cwd,branch]] of mapping) {
     try {
-      const {head,dev,behind,overlap,conflicts}=inspect(cwd,branch);
+      const home=laneHome(cwd,branch);
+      const {head,dev,behind,overlap,conflicts}=inspect(cwd,branch,home);
       files[lane]=conflicts;
       summaries.push(lane+'='+behind+(behind>150?'!':'')+'/'+overlap.length+'/'+conflicts.length);
-      details.push('### '+lane+' · '+head.slice(0,10)+' vs dev '+dev.slice(0,10)+' · behind '+behind+
-        (behind>150?' (>150)':'')+' · '+(behind?'catch up before full tests':'current on dev code'),'');
+      details.push('### '+lane+' · '+head.slice(0,10)+' vs '+home+' '+dev.slice(0,10)+' · behind '+behind+
+        (behind>150?' (>150)':'')+' · '+(behind?'catch up before full tests':'current on '+home+' code'),'');
       for (const [kind,list] of [['Overlapping paths',overlap],['Merge conflicts',conflicts]]) {
         details.push(kind+' ('+list.length+')');
         for (const path of list) details.push('- '+JSON.stringify(path).replaceAll('<','&lt;').replaceAll('|','&#124;'));
@@ -130,9 +155,10 @@ if (process.argv[1]&&resolve(process.argv[1])===script) {
   try {
     const [lane,sha]=process.argv.slice(2);
     if (process.argv.length!==4||!sources.has(lane)) throw Error('Usage');
-    const {ok,head,dev,tested,behind}=admission(...sources.get(lane),sha);
+    const [cwd,branch]=sources.get(lane),home=laneHome(cwd,branch);
+    const {ok,head,dev,tested,behind}=admission(cwd,branch,sha,home);
     console.log((ok?'PASS':'HOLD')+' check 0 lane '+lane+' tested='+tested.slice(0,10)+' tip='+head.slice(0,10)+
-      ' dev='+dev.slice(0,10)+' behind='+behind+(behind>150?' (>150)':'')+' · full gates and landing only');
+      ' '+home+'='+dev.slice(0,10)+' behind='+behind+(behind>150?' (>150)':'')+' · full gates and landing only');
     if (!ok) process.exitCode=1;
   } catch {
     console.error('HOLD check 0. Use node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA> with verified local refs.');

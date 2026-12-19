@@ -10,7 +10,7 @@ report and owner messages. Route detail to the assigned role.
 | Topic | Reader and source |
 |---|---|
 | Current task | Lane or helper opens only the assigned plan, its progress, touched files and corresponding tests in its authorized tree. Use the current status and exact claim before resuming. |
-| Lane status and returns | Lead uses its own main-dev `.planning/workstreams/dev/lanes/<id>.json` and `.deploy-temp/lane-inbox/<id>/`. Follow [lead pickup](WORKER-CARD.md) and the [lane-card rules](TEST-RULES.md#lane-cards). The publisher generates NOW. |
+| Lane status and returns | Lead uses its own main-dev `.planning/workstreams/dev/lanes/<id>.json` and `.deploy-temp/lane-inbox/<id>/`. Follow [lead pickup](WORKER-CARD.md) and the [lane-card rules](TEST-RULES.md#lane-cards); tracks and the daily landing: [tracks](TEST-RULES.md#tracks). The publisher generates NOW. |
 | Groups | Group sessions follow [short round rules](COORDINATOR-START.md#order-18-overrides-older-startup-and-polling-routines) with their own report. Preserve live claims at restart. |
 | Claims and slots | Leads use [ownership](SESSION-COORDINATION.md#plan-ownership-and-loop-check), [heavy job rules](SESSION-COORDINATION.md#heavy-run-admission) and [second PC](SESSION-COORDINATION.md#old-pc). Measured test concurrency at a time. Parallel second-PC suites on exact commits. |
 | Rule changes | Follow [the coordinator card](COORDINATOR-START.md#weekly-usage) for weekly usage, immediate verification and automatic commits by path. Trim the cards daily. Use the [worker card](WORKER-CARD.md#save-and-test) for local tests. |

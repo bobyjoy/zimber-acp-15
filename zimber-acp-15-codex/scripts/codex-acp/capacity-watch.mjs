@@ -5,7 +5,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {assertActiveHandover, guardedSignal} from './watch-receipt.mjs';
 import {countDelivery, deliveryReport, repositories} from './delivery-alarm.mjs';
+import {createRequire} from 'node:module';
 import {appProgress,limits} from './phase-progress.mjs';
+
+// track-train is loaded inside a try (a synchronous require of an ES module): a load failure prints TRACKS: UNKNOWN and the report goes on.
+function trackLines(root, now) {
+  try { return createRequire(import.meta.url)('./track-train.mjs').trackLines(root, now); }
+  catch { return ['TRACKS: UNKNOWN']; }
+}
 
 const minute = 60_000, interval = 20 * minute, limit = 180 * minute;
 // Supplied by the coordinator after checking actual lanes/claims. A receipt is not a lane.
@@ -36,7 +43,7 @@ export function planningReport(state, now = Date.now()) {
   }).join('\n');
 }
 
-export function checkpointReport(root, now=Date.now(), repos=repositories(root), phases=appProgress(root)) {
+export function checkpointReport(root, now=Date.now(), repos=repositories(root), phases=appProgress(root), tracks=undefined) {
   let state;
   try {
     const file = join(root,'.deploy-temp','planning-gate.json');
@@ -46,7 +53,11 @@ export function checkpointReport(root, now=Date.now(), repos=repositories(root),
       state = JSON.parse(readFileSync(file,'utf8'));
   } catch { /* Missing or partial inventory never admits new work. */ }
   let outcome;
-  try { outcome=deliveryReport(countDelivery(repos,now),state,now); }
+  try {
+    let extra=tracks;
+    if (extra===undefined) { try { extra=trackLines(root,now); } catch { extra=[]; } }
+    outcome=deliveryReport(countDelivery(repos,now),state,now,extra);
+  }
   catch { outcome='DELIVERY 60m: UNKNOWN (check local refs before claiming progress)'; }
   if (state) state={...state,app:{...state.app,open:phases.open},
     deliveryWaiting:phases.built?true:state.deliveryWaiting};

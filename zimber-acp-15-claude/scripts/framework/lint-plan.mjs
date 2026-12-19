@@ -1105,6 +1105,7 @@ export function main(argv, { root = process.cwd(), out = console.log, err = cons
   const devTxt = (devConfig ?? gitDevConfig)(root);
   const devList = devTxt ? offList(devTxt, "dev's .planning/config.json") : [];
   for (const n of devList) {
+    if (n === 'walk-pause') continue; // a known acp_off name of the walk pause (acceptance.mjs); no lint effect
     if (!RULES.includes(n)) out(`WARN dev's .planning/config.json acp_off: unknown rule ${JSON.stringify(n)} (rules: ${RULES.join(', ')})`);
     else if (!OFF_ALLOWED.includes(n)) out(`WARN dev's .planning/config.json acp_off: rule ${JSON.stringify(n)} is not a switchable feature (only ${OFF_ALLOWED.join(', ')}); ignored`);
     else { off.add(n); out(`rule ${n} switched off (dev's .planning/config.json acp_off)`); }

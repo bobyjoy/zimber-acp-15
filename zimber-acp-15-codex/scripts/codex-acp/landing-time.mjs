@@ -37,12 +37,12 @@ function overdue(row,now) {
 
 // A prepared candidate's author/commit times can precede its local landing.
 // Query dev's actual ref update only when an observed open lane becomes merged.
-export function devArrival(root,tip) {
+export function homeArrival(root,tip,home='dev') {
   if (!sha(tip)) return;
   const git=(...args)=>execFileSync('git',['--no-optional-locks',...args],{cwd:root,windowsHide:true,
     encoding:'utf8',timeout:3000,maxBuffer:65536,stdio:['ignore','pipe','pipe']}).trim().split(/\r?\n/);
   try {
-    const ref='refs/heads/dev';
+    const ref='refs/heads/'+home;
     const history=git('reflog','show','-256','--date=unix','--format=%H %gD',ref);
     const path=new Set([tip,...git('rev-list','--first-parent','--ancestry-path','-256',tip+'..'+ref,'--')]);
     const firstOutside=history.findIndex(line=>!path.has(line.slice(0,40)));
@@ -55,6 +55,8 @@ export function devArrival(root,tip) {
     if (match) return {at:Number(match[1])*1000,commit:landed.slice(0,40)};
   } catch { /* missing reflog or an unavailable ref leaves the time unknown */ }
 }
+
+export function devArrival(root,tip) {return homeArrival(root,tip,'dev');}
 
 export function landingSummary({phases,statuses,claims,remote},previous={},now,arrival) {
   const state={...previous},history={};
@@ -88,7 +90,7 @@ export function landingSummary({phases,statuses,claims,remote},previous={},now,a
   for (const [id,entry] of Object.entries(state)) {
     const landed=history[id]||phases?.landed?.includes(id);
     if (landed&&!history[id]&&!entry.closed) {
-      const tip=phases.landedHeads?.[id],result=arrival?.(tip);
+      const tip=phases.landedHeads?.[id],result=arrival?.(tip,id);
       const {green}=progress(statuses?.[id],tip,entry,now,result?.at);
       state[id]={...entry,allGreenAt:undefined,allGreenSha:undefined,...green,closed:true,arrival:result?.at<=now?result:undefined};
     }

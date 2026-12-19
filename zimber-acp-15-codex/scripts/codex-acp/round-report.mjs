@@ -9,7 +9,8 @@ import {checkpointReport, requireDev} from './capacity-watch.mjs';
 import {countDelivery, repositories} from './delivery-alarm.mjs';
 import {assertActiveHandover} from './watch-receipt.mjs';
 import {laneReport} from './lane-admission.mjs';
-import {devArrival,landingSummary} from './landing-time.mjs';
+import {homeArrival,landingSummary} from './landing-time.mjs';
+const {default:heavyPriority}=await import((await import('./layout.mjs')).frameworkUrl('heavy-priority.cjs'));
 import {acceptanceReport,readyEvidence} from './acceptance.mjs';
 import {outcomes} from './outcomes.mjs';
 import {capacityAlert,oldPcAlert} from './capacity-alert.mjs';
@@ -794,6 +795,14 @@ export function pendingNotes(output,read) {
   return result;
 }
 
+// A lane's arrival is read from the reflog of the branch it lands into: its card's home, else dev.
+export function arrivalFor(root) {
+  return (tip,id)=>{
+    let home='dev';
+    try {if (id!==undefined) {const card=heavyPriority.readCard(root,String(id));if (card) home=heavyPriority.homeOf(card);}} catch {}
+    return homeArrival(root,tip,home);
+  };
+}
 const script=fileURLToPath(import.meta.url);
 export function target() {
   const root=resolve(dirname(script),'../..'), now=Date.now();
@@ -860,7 +869,7 @@ async function main() {
   const board=currentBoard(dev,Date.now,data.capacity.holds,statuses,data.invalidLanes,context);
   data.ownerPreviews=context.ownerPreviews;
   data.phases=context.phases;
-  data.arrival=tip=>devArrival(root,tip);
+  data.arrival=arrivalFor(root);
   data.acceptanceRoot=root;
   data.check=context.check;
   data.statuses=statuses;

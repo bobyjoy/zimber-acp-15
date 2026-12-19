@@ -6,6 +6,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 SCRIPT=${1:-$HERE/gate-slot.sh}
 T=$(mktemp -d "${TMPDIR:-/tmp}/gate-slot-test.XXXXXX") || exit 2
 export GATE_SLOTS_POLL=1
+# The relocated copies must hand over to the fixture repo, never to a main checkout named in the environment.
+unset ACP_MAIN_REPO
 pass=0; fail=0
 ok() { echo "pass $1"; pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
@@ -194,7 +196,10 @@ fresh
 repo="$T/repo"; fw="$repo/scripts/framework"
 mkdir -p "$fw" "$repo/.planning/workstreams/dev"
 cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,run.cjs,run.ps1,priority.cjs,ticket.cjs,tsc-changes.cjs} "$(dirname "$SCRIPT")/next-16-typecheck.cjs" "$fw/"
-sed 's|\${HOME}/.claude/gate-slots|./test-slots|g' "$SCRIPT" > "$fw/gate-slot.sh"
+# The fixture repo stands in for the main checkout, so the gate never hands over to the real one (ACP_MAIN_REPO is
+# unset above, so the relocated default is the main checkout).
+relocate() { sed -e 's|\${HOME}/.claude/gate-slots|./test-slots|g' -e 's|~/.claude/gate-slots|./test-slots|g' -e "s|<REPO>|$2|g" "$SCRIPT" > "$1"; }
+relocate "$fw/gate-slot.sh" "$repo"
 (
   cd "$repo" || exit 1
   export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
@@ -216,7 +221,8 @@ JSON
 cat > "$repo/probe.cjs" <<'JS'
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
-const [, , name, mode] = process.argv
+// The mode comes from the environment: after -- only report flags keep a suite's measured key.
+const [, , name] = process.argv, mode = process.env.PROBE_MODE
 const data = require('./.planning/workstreams/dev/HEAVY-PAUSES.json')
 const mark = file => fs.writeFileSync(file, '')
 if (mode === 'measure') {
@@ -252,10 +258,10 @@ wait_start() {
 (
   cd "$repo" || exit 1
   export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
-  gate_fixture measure-a npm run test:a -- measure || exit 1
-  gate_fixture measure-b npm run test:b -- measure || exit 1
+  (export PROBE_MODE=measure; gate_fixture measure-a npm run test:a) || exit 1
+  (export PROBE_MODE=measure; gate_fixture measure-b npm run test:b) || exit 1
   gate_fixture a npm run test:a & first=$!
-  wait_start a && gate_fixture b npm run test:b -- overlap
+  wait_start a && (export PROBE_MODE=overlap; gate_fixture b npm run test:b)
   wait "$first" && [ -f overlap ]
 ) > "$T/g20.log" 2>&1
 if [ $? -eq 0 ]; then ok "g20 measured suites overlap through Bash with MAX=1"; else bad "g20 $(tail -n 16 "$T/g20.log")"; fi
@@ -270,7 +276,7 @@ if [ $? -eq 0 ]; then ok "g20 measured suites overlap through Bash with MAX=1"; 
     GATE_SLOTS_MAX=4 timeout 40 bash "$legacy" old bash -c 'test -f generate.done && touch old.done' & old=$!
     sleep 1
   fi
-  gate_fixture after npm run test:b -- after & later=$!
+  (export PROBE_MODE=after; gate_fixture after npm run test:b) & later=$!
   wait "$build"; result=$?
   wait "$later" || result=1
   if [ -n "$legacy" ]; then wait "$old" && [ -f old.done ] || result=1; fi
@@ -279,6 +285,120 @@ if [ $? -eq 0 ]; then ok "g20 measured suites overlap through Bash with MAX=1"; 
       for (const stage of ["compile","types","generate"]) if (!peaks["build-"+stage]?.bytes) process.exit(1)'
 ) > "$T/g21.log" 2>&1
 if [ $? -eq 0 ]; then ok "g21 one exclusive reservation, three separate build measurements"; else bad "g21 $(tail -n 25 "$T/g21.log")"; fi
+
+# g23/g24 (--wait-until): test:c is planned at 1 TiB (it never fits) until the case lowers its peak in the ledger.
+cat > "$repo/package.json" <<'JSON'
+{"private":true,"scripts":{"test:a":"node probe.cjs a","test:b":"node probe.cjs b","test:c":"node mark.cjs c","test:d":"node mark.cjs d"}}
+JSON
+printf '%s\n' "require('node:fs').writeFileSync(process.argv[2] + '.ran', '')" > "$repo/mark.cjs"
+cat > "$repo/peak.cjs" <<'JS'
+const fs = require('node:fs'), file = '.planning/workstreams/dev/HEAVY-PAUSES.json'
+const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+data.peaks['test:' + process.argv[2]] = { bytes: Number(process.argv[3]), label: 'fixture' }
+fs.writeFileSync(file, JSON.stringify(data, null, 2))
+JS
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  node peak.cjs c 1099511627776 || exit 1
+  gate_fixture g23-now npm run test:c; [ $? -eq 75 ] || exit 1
+  gate_fixture --wait-until=soon g23-bad npm run test:c; [ $? -eq 2 ] || exit 1
+  gate_fixture --landing-build --wait-until=soon g23-bad npm run test:c; [ $? -eq 2 ] || exit 1
+  # At most 12 hours ahead (one bound, the same in both parsers), and never on a --restartable helper.
+  [ "$(sed -n 's/^ *WAIT_UNTIL_MAX_S=\([0-9]*\)$/\1/p' scripts/framework/gate-slot.sh)" = \
+    "$(node -p 'require("./scripts/framework/heavy-memory.cjs").WAIT_UNTIL_MAX_MS/1000')" ] || exit 1
+  far=$(date -u -d '+13 hours' +%Y-%m-%dT%H:%M:%SZ)
+  out=$(gate_fixture --wait-until="$far" g23-far npm run test:c 2>&1); rc=$?
+  [ $rc -eq 2 ] && echo "$out" | grep -q 'is more than 12 hours ahead; the latest is ' || exit 1
+  gate_fixture --landing-build --wait-until="$far" g23-far npm run test:c; [ $? -eq 2 ] || exit 1
+  out=$(gate_fixture --wait-until="$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" --restartable 1 g23-helper npm run test:c 2>&1); rc=$?
+  [ $rc -eq 2 ] && echo "$out" | grep -q 'not --restartable helpers' && [ -z "$(ls test-slots/queue)" ] || exit 1
+  start=$(date +%s)
+  gate_fixture --wait-until="$(date -u -d '+3 seconds' +%Y-%m-%dT%H:%M:%SZ)" g23-wait npm run test:c; rc=$?
+  [ $rc -eq 75 ] && [ $(( $(date +%s) - start )) -ge 2 ] && [ ! -f c.ran ] && [ -z "$(ls test-slots/queue)" ] &&
+    [ -z "$(ls .deploy-temp/managed-work/waiting 2>/dev/null)" ] && node -e '
+      const fs = require("node:fs"), dir = ".deploy-temp/heavy-completions"
+      const rows = fs.readdirSync(dir).filter(n => n.endsWith(".gate.json")).map(n => JSON.parse(fs.readFileSync(dir + "/" + n, "utf8")))
+      const wait = rows.find(r => r.label === "g23-wait"), now = rows.find(r => r.label === "g23-now")
+      if (wait?.outcome !== "refused" || wait.resource !== "ram" || !/; --wait-until \S+ passed$/.test(wait.reason)) process.exit(1)
+      if (now?.outcome !== "refused" || /wait-until/.test(now.reason)) process.exit(1)'
+) > "$T/g23.log" 2>&1
+if [ $? -eq 0 ]; then ok "g23 --wait-until ends a RAM wait at its time with 75 and the reason; no flag refuses at once"; else bad "g23 $(tail -n 20 "$T/g23.log")"; fi
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  node peak.cjs c 1099511627776 && node peak.cjs d 1000 || exit 1
+  timeout 60 bash scripts/framework/gate-slot.sh --wait-until="$(date -u -d '+50 seconds' +%Y-%m-%dT%H:%M:%SZ)" g24-wait npm run test:c & w=$!
+  for i in $(seq 1 30); do [ -n "$(ls .deploy-temp/managed-work/waiting 2>/dev/null)" ] && break; sleep 1; done
+  [ -n "$(ls .deploy-temp/managed-work/waiting 2>/dev/null)" ] || { kill $w; exit 1; }
+  # A smaller measured job passes the waiting head through Bash (no landing round: no lane is nearest).
+  gate_fixture g24-small npm run test:d || { kill $w; exit 1; }
+  [ -f d.ran ] && [ ! -f c.ran ] && kill -0 $w || { kill $w; exit 1; }
+  node peak.cjs c 1000 || exit 1
+  wait $w && [ -f c.ran ] && [ -z "$(ls test-slots/queue)" ] && [ -z "$(ls .deploy-temp/managed-work/waiting)" ]
+) > "$T/g24.log" 2>&1
+if [ $? -eq 0 ]; then ok "g24 a waiting head is passed by a smaller job, then runs when its memory frees"; else bad "g24 $(tail -n 20 "$T/g24.log")"; fi
+
+# g25: a ticket behind a waiter tries to pass at most once per GATE_PASS_EVERY (30 s by default), the first at once.
+# test:e (2 TiB) is never smaller than the waiter, so every attempt waits; count its node attempts (heavy-ticket run).
+cat > "$repo/count.cjs" <<'JS'
+if (process.env.ACP_GATE_LABEL === 'g25-pass' && /heavy-ticket\.cjs$/.test(process.argv[1] || '') && process.argv[2] === 'run')
+  require('node:fs').appendFileSync(process.env.ACP_COUNT_FILE, 'x')
+JS
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  node -e 'const fs=require("node:fs"),f=".planning/workstreams/dev/HEAVY-PAUSES.json",d=JSON.parse(fs.readFileSync(f,"utf8"))
+    d.peaks["test:c"]={bytes:1099511627776};d.peaks["test:e"]={bytes:2199023255552};fs.writeFileSync(f,JSON.stringify(d))' || exit 1
+  printf '%s\n' '{"private":true,"scripts":{"test:c":"node mark.cjs c","test:e":"node mark.cjs e"}}' > package.json
+  timeout 60 bash scripts/framework/gate-slot.sh --wait-until="$(date -u -d '+40 seconds' +%Y-%m-%dT%H:%M:%SZ)" g25-wait npm run test:c & w=$!
+  for i in $(seq 1 30); do [ -n "$(ls .deploy-temp/managed-work/waiting/*.json 2>/dev/null)" ] && break; sleep 1; done
+  count=$(cygpath -m "$PWD" 2>/dev/null || pwd)/g25.count
+  : > g25.count
+  (export ACP_COUNT_FILE="$count" GATE_PASS_EVERY=3600 NODE_OPTIONS="${NODE_OPTIONS-} --require=$(cygpath -m "$PWD" 2>/dev/null || pwd)/count.cjs"
+    timeout 8 bash scripts/framework/gate-slot.sh g25-pass npm run test:e) & p=$!
+  wait $p
+  kill $w 2>/dev/null; wait $w 2>/dev/null
+  [ "$(wc -c < g25.count)" -eq 1 ] && [ ! -f e.ran ] || { echo "attempts: $(wc -c < g25.count)"; exit 1; }
+) > "$T/g25.log" 2>&1
+if [ $? -eq 0 ]; then ok "g25 a ticket behind a waiter makes one pass attempt per GATE_PASS_EVERY"; else bad "g25 $(tail -n 20 "$T/g25.log")"; fi
+
+# g26: markers and logged pass errors whose ticket is gone (a killed waiter) are removed; a live ticket's marker stays.
+live_bash "$T/g26.win"
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  printf '%s\n' '{"private":true,"scripts":{"test:d":"node mark.cjs d"}}' > package.json
+  node peak.cjs d 1000 || exit 1
+  held="1000000000000000000-$(cat "$T/g26.win")"; gone="1000000000000000001-999999"; w=.deploy-temp/managed-work/waiting
+  printf 'gate-held 01234567-89ab-4cde-8f01-23456789abcd\n' > "test-slots/queue/$held"
+  mkdir -p "$w" && for f in "$gone.json" "$gone.error" "$held.json" notes.txt; do echo '{}' > "$w/$f"; done
+  rm -f d.ran
+  gate_fixture g26 npm run test:d || exit 1
+  [ -f d.ran ] && [ ! -e "$w/$gone.json" ] && [ ! -e "$w/$gone.error" ] && [ -e "$w/$held.json" ] && [ -e "$w/notes.txt" ] || exit 1
+  rm -f "test-slots/queue/$held" "$w/$held.json" "$w/notes.txt"
+) > "$T/g26.log" 2>&1
+if [ $? -eq 0 ]; then ok "g26 orphan waiting markers are removed, a live ticket's marker stays"; else bad "g26 $(tail -n 20 "$T/g26.log")"; fi
+
+# g27 (one ordering): a copy in another tree joining the shared queue hands over to the main checkout's copy.
+# The other tree holds only gate-slot.sh, so it can run nothing itself; a loop marker or no main gate is said aloud.
+# (Numbered g25 on gate-priority-cards before gate-memory-wait's g25 and g26 were merged in.)
+other="$T/other tree"; mkdir -p "$other/scripts/framework"
+relocate "$other/scripts/framework/gate-slot.sh" "$repo"
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  rm -f hop.ran
+  timeout 50 bash "$other/scripts/framework/gate-slot.sh" g27-hop bash -c 'printf "%s" "${ACP_GATE_MAIN_HOP-unset}" > hop.ran' || exit 1
+  [ "$(cat hop.ran)" = unset ] && [ -z "$(ls -d "$other"/.deploy-temp 2>/dev/null)" ] && [ -z "$(ls test-slots/queue)" ] &&
+    grep -l '"label":"g27-hop"' .deploy-temp/heavy-completions/*.gate.json >/dev/null || exit 1
+  out=$(ACP_GATE_MAIN_HOP=/elsewhere timeout 20 bash "$other/scripts/framework/gate-slot.sh" g27-loop bash -c 'touch loop.ran' 2>&1)
+  [ $? -eq 3 ] && [ ! -e loop.ran ] && echo "$out" | grep -q 'refusing a loop' || exit 1
+  sed -i "s|$repo|$T/no-such-checkout|g" "$other/scripts/framework/gate-slot.sh"
+  out=$(timeout 20 bash "$other/scripts/framework/gate-slot.sh" g27-none bash -c 'touch none.ran' 2>&1)
+  echo "$out" | grep -q "no main checkout gate at $T/no-such-checkout/scripts/framework/gate-slot.sh" || exit 1
+) > "$T/g27.log" 2>&1
+if [ $? -eq 0 ]; then ok "g27 another tree's copy hands over to the main checkout's copy once; a loop or no main gate is said"; else bad "g27 $(tail -n 20 "$T/g27.log")"; fi
 
 echo "gate-slot test: $pass passed, $fail failed"
 [ $fail -eq 0 ]

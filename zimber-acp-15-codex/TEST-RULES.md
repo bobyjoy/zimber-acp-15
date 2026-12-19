@@ -17,6 +17,8 @@ Codex guide (`ACP-FOR-CODEX.md#correct-tests`, not included); the cards link her
 7. Keep dev green. The author fixes any new dev failure immediately; otherwise it becomes the coordinator's next task. "Matches dev" is a temporary diagnosis. Never park it in a to-do and make every lane repeat the investigation. Repair once, verify the affected groups and refresh shared controls once on the final revision. Keep genuine pricing issues visible under step 8.
    One exactly identified failure that is already parked (for example a pricing test kept red until step 8) may skip a new stop, but only when the complete guarded result (counts, failing file, assertion and line, report and gate receipt) matches the recorded dev control. Remove that exception as soon as the test passes. The source project's check for its one parked failure is project-specific and not included.
 8. Plan test changes before coding. Overlooked consumers can break shared tests and force every lane to repeat the diagnosis. In every plan, name the behavior tests whose expectations should change, the list and count guards to revise and the shared fake or fixture shapes to update. The executor compares that list with the actual diff and the first focused failures. Record any unexpected break caused by the change as a planning miss on the progress card and fix it in the same task. Update affected consumers in the same commit as the contract. Preserve expectations for unchanged behavior.
+9. A fix of a walk script or any checker gets a cheap test that drives the changed interaction, fails on the old version and passes on the new one, before an expensive retry (a walk, a paid run, a long queue). Added in 16.0: in the source project a walk fix passed the same tests before and after and then failed live twice, each after a long queue.
+10. No new file fingerprints. A new or changed test pins behaviour (inputs, outputs, calls, rendered text), never a hash or digest of a source file's content or a source file's line count, because such pins break on every unrelated edit. An existing pin a change breaks is re-taken as before; nobody hunts old pins down. Mutants only for money, data, core-output or safety code (added in 16.0).
 
 <a id="catch-up"></a>
 
@@ -99,3 +101,49 @@ Added in 15.6. In the source project these live in the Codex guide (not included
 1. To run a test on the unchanged version, use a throwaway worktree of the base revision (`git worktree add --detach`), never a stash or a file checkout: the stash is one list shared by every worktree of the repository.
 2. A mutant's run label names the mutant and the red it expects, so a reader of the gate records tells a planned red from a fault.
 3. A live check of the app's own AI names its AI path. Checks before the final one run on the developing agent's own CLI model (Codex: the Codex CLI's model; until a bridge into the local app exists, scripted mode or the CLI outside the app). The final test, and any check that judges the output of the app's own AI agent at any stage, runs on the app's production AI model, because that agent's behaviour depends on its model. Every report says which path each run used.
+
+<a id="tracks"></a>
+
+## Tracks and the daily landing
+
+Added in 16.0, the first version of the tracks era (up to 15.6 every lane landed straight into dev; tag v15.6 is the old
+way). In the source project these rules live in the Codex guide (not included) and in the Claude side's
+`references/coordinator.md` (Tracks and the daily landing). Its four track tools are not in this package, because they are
+built on that project's lanes, trees and folder layout; each rule below says what the tool enforced, so a project can follow
+it by hand or with its own tool.
+
+1. **Homes.** A lane card may name a `home`: a long-lived track branch that collects the landed plans of one area (absent =
+   dev, the old way). Moving a lane to another track is a card edit. The lane takes in its track, never dev; after each daily
+   landing the track takes in dev (a clean merge or an abort, then its bounded check). Another repository's track rides only
+   with its session's yes, at the tip it agreed to.
+2. **A plan lands into its track after the bounded check** (the source's `track-land.mjs --run LANE SHA`, then `--land`):
+   only the test files the plan's changed paths reach (imports and file reads, followed through the reach facts) plus the
+   changed types, through the gate, with a receipt. A broad input (a package manifest, a config, an env file) asks for the
+   full gate instead. A change set that touches only `.planning/` is a record: no test runs unless one reads that file by
+   name. Node test files of the scripts folders run directly; a rerun at the same SHA reuses the rows that passed. The
+   receipt counts only for the tip it tested: a moved HEAD, a changed tracked file or an untracked script file voids it, and
+   a receipt made against another base proves nothing about the track. The landing is a `--no-ff` merge in the track's
+   tree under a per-track lock, with the merge's parents and tree checked afterwards. On Windows the whole gate command line
+   stays under the 8191-character limit.
+3. **Tracks reach dev only by the daily landing** (the source's `track-train.mjs`). A 30-minute tick prints at most eight
+   lines and the coordinator acts on them: JOIN or NEXT LANDING (cut a landing branch from dev, merge the joining tracks
+   oldest first, run the catch-up with the train list, run the landing gate chain once in the landing tree, merge it into dev
+   `--no-ff`, record the landing on every riding card in one commit); SYNC (a track takes in dev); HOLD with its reason (a
+   half-built plan in the track, a red or untested tip, an owner-only step); ALARM (a track met the join rule a day ago and
+   no landing started, or no plan landed into any track for the alarm hours). A track joins when it holds enough finished
+   plans or its oldest one waited long enough (the landing card's numbers). A generated board (`.planning/TRACKS.md`) shows
+   every track; it is written only when something changed and is never edited by hand.
+4. **A red on the landing branch drops one track, never the whole landing**: the track whose change reaches the failing file
+   is named (a red that dev's tip also shows, but the file passes there, is placed by that run's receipt) and dropped, and
+   the landing runs again without it.
+5. **Measures, read in the verdict form** (good; wrong, with its cause; do): plans landed into tracks, tokens per landed plan
+   (written tokens, never cache reads), heavy gate hours per landing, repeated gate runs, track age, worktree count and free
+   disk, and gate stops at the memory floor. The trial passes when tokens and heavy hours per landed plan stay under the
+   landing card's bars.
+6. **Sorting.** A pending plan goes to the one track whose paths cover its files (the longest literal prefix wins); a plan
+   that spans two tracks stays a leftover with the reason. Sorting is not a review: the plan still gets its plan check.
+7. **Merged worktrees go by script, one per tick** (the source's `worktree-cleanup.mjs`): only a tree whose tip is in its
+   home, clean, on no active card, idle past the cleanup hours and with no running job. Its receipts and logs are kept first
+   (each file capped, a manifest with checksums, one log line per removal); directory links are checked, recorded and
+   unlinked before anything is removed, and restored on failure; never a recursive delete through a link. The owner's
+   personal checkout, agent-managed worktrees and other repositories are never touched. Git reads take no optional locks.

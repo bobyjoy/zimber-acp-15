@@ -8,7 +8,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { spawnSync, execFileSync } = require('node:child_process')
 const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout,
   buildKey, reusableBuild } = require('./heavy-detached.cjs')
-const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '4b2a70e2c0' }
+const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '0a1b2c3d4e' }
 
 function isolated(t) {
   const cwd = fs.mkdtempSync(path.join(tmpdir(), 'acp detached '))
@@ -152,6 +152,16 @@ for (const code of [null, 0, 37]) {
   })
 }
 
+test('a part marker names its part, so it never reads as the whole check', async t => {
+  const { job, destination } = isolated(t)
+  Object.assign(job, { mode: 'types', label: '617-types', part: '2/3' })
+  const marker = await record(job, process.execPath, ['-e', ''], 'ignore', process.env, destination,
+    path.join(job.cwd, 'no-ledger'))
+  assert.equal(marker.code, 0)
+  assert.equal(marker.part, '2/3')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'), 'utf8')).part, '2/3')
+})
+
 for (const code of [0, 37, 127]) {
   test('private evidence and one atomic marker for ' + (code === 127 ? 'missing executable' : 'exit ' + code), async t => {
     const { job, destination } = isolated(t)
@@ -180,6 +190,36 @@ for (const code of [0, 37, 127]) {
   })
 }
 
+// Bounded: a lost cap stops at 256 MiB and exits 0, which the test rejects.
+const overflow = 'const a=[];for(let i=0;i<64;i++)a.push(new Array(5e5).fill(i))'
+for (const [name, args] of [['a real capped heap limit', ['--max-old-space-size=32', '-e', overflow]],
+  ['a heap-limit line with exit 0', ['-e', 'console.error("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory")']]]) {
+  test('types: ' + name + ' is recorded as out of memory and never passes', async t => {
+    const { job, destination } = isolated(t)
+    Object.assign(job, { mode: 'types', label: '617-types', heapMiB: 6144 })
+    const marker = await record(job, process.execPath, args, 'ignore', process.env, destination,
+      path.join(job.cwd, 'no-ledger'))
+    assert.equal(marker.code, 134)
+    assert.equal(marker.outcome, 'failed')
+    const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'), 'utf8'))
+    assert.equal(result.error, 'OUT_OF_MEMORY')
+    assert.equal(result.heapMiB, 6144)
+  })
+}
+
+test('types takes a declared heap cap on its own checker only', () => {
+  const { typesRun } = require('./heavy-memory.cjs')
+  const [, label, ...capped] = command({ ...base, mode: 'types', heapMiB: 6144 })
+  assert.equal(label, base.label)
+  assert.deepEqual(capped.slice(0, 2), ['node', '--max-old-space-size=6144'])
+  assert.deepEqual(typesRun(capped), { capMiB: 6144 })
+  assert.deepEqual(typesRun(command({ ...base, mode: 'types' }).slice(2)), { capMiB: 0 })
+  const part = command({ ...base, mode: 'types', heapMiB: 5120, part: '2/3' }).slice(2)
+  assert.deepEqual(part.slice(-2), ['--part', '2/3'])
+  assert.deepEqual(typesRun(part), { capMiB: 5120, part: '2/3' })
+  assert.equal(command({ ...base, mode: 'walk-build', heapMiB: 6144 }).filter(arg => arg === '--max-old-space-size=12288').length, 2)
+})
+
 test('preserves the full Windows status only from the right job', () => {
   const start = new Date().toISOString()
   const last = { label: base.label, code: 0xc0000142, startedAt: start }
@@ -199,7 +239,7 @@ test('build, generate and signed-in walk use the existing exclusive routes', () 
 
 test('walk preparation uses guarded compile + generate, with a separate full Next types command', () => {
   const { launch } = require('./heavy-run.cjs')
-  const job = { ...base, mode: 'walk-build', label: '617-walk-build-4b2a70e2c0-abcdef12' }
+  const job = { ...base, mode: 'walk-build', label: '617-walk-build-0a1b2c3d4e-abcdef12' }
   const [gate, flag, label, ...args] = command(job)
   assert.match(gate, /\/framework\/gate-slot.sh$/)
   assert.equal(flag, '--landing-build')

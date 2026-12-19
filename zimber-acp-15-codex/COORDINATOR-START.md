@@ -8,7 +8,7 @@
 One call per wake: `node scripts/check-collaboration-inbox.js codex --round <EXACT_DELIVERED_KEY>` does inbox, acknowledgement, report and re-arm. Pending packets first (AGENTS.md). Ignore stale keys. A slot-only wake needs a verified release, owner, gates and an eligible waiter. Outside rounds omit `--round` and end with `node scripts/codex-acp/round-wake.mjs --arm` within ten minutes.
 
 <!-- acp-covers:2026-12-15-1822 2026-12-15-2005 -->
-Decide and dispatch from owner messages and one report. Delegate inspection, research and even urgent ACP work to small fresh workers. Fix a MISS now. Read deltas. Bound commands; long jobs get a timed watcher. Never poll: every step pays for the cached context again.
+Decide and dispatch from owner messages and one report. Delegate inspection, research, repairs and even urgent ACP work to small fresh workers. Fix a MISS now. Read deltas. Bound commands; long jobs get a timed watcher. Never poll: every step pays for the cached context again.
 
 After owner questions, show ready-to-landed time per lane and weekly points per landing; activity hides stalls. Then OK or MISS: weekly use and pace per hour, context and calls, the eight purpose shares, coordinator input under 25%, tests + edits + reads over 50%, one call per wake, zero short waits, polls and rereads.
 
@@ -17,16 +17,16 @@ The supervised watcher wakes on returns, readiness, decisions, messages and a 30
 ## Resource checks
 
 <!-- acp-covers:2026-12-14-1956 -->
-Every round, QUIET included, uses every machine or says why not. Show busy or idle-since per machine, slot and pool, with last job and heartbeat. Resolve overdue jobs. Keep the antivirus off the project and lane folders (excluded by pattern; temp and downloads still scanned); measure its CPU before and after; the owner approves.
+Every round, QUIET included, uses every machine or says why not; an idle machine with eligible work gets it that round. Show busy or idle-since per machine, slot and pool, with last job and heartbeat. Resolve overdue jobs. Keep the antivirus off the project and lane folders (excluded by pattern; temp and downloads still scanned); measure its CPU before and after; the owner approves.
 
-Report a job LOST that round when it has no live process and no result (`heavy-jobs.mjs`). Verify before any retry.
+Report a job LOST that round when it has no live process and no result (`heavy-jobs.mjs`). Verify before any retry. Classify a failed run when its exit arrives; no third submit of the same class.
 
-Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work. Builds, types and sign-in stay local. Fix a setup error or report its cause that round.
+Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work and checked light-gate plans. Builds, types and sign-in stay local. Fix a setup error or report its cause that round.
 
 Daily fix the largest proven delay (gaps need wait evidence). Reconcile orders, machines, accounts and services. Trim cards to 8/5 KB. Automate checks. LESSONS.md is archival.
 
 <!-- acp-covers:2026-12-15-2120 -->
-**Step aside** at 3 h from landing prep, 3 feature walks or 70M lane tokens without a new pass (LOW CHANGE first: 2 h and ≤50 changed app lines). Check `node scripts/codex-acp/acceptance.mjs dispatch <lane>` before assigning. Then: one diagnosing worker, no refills or new heavy work; the gate serves closer lanes first. A second return that day needs an independent yes, the lanes ahead landed or a verified [free evidence retry](TEST-RULES.md#free-evidence-retry). Never stop running jobs or block merges.
+**Step aside** at 3 h from landing prep, 3 feature walks or 70M lane tokens without a new pass (LOW CHANGE first: 2 h and ≤50 changed app lines). Check `node scripts/codex-acp/acceptance.mjs dispatch <lane>` before assigning. Then: one diagnosing worker, no refills or new heavy work; the gate serves closer lanes first. A second return that day needs an independent yes, the lanes ahead landed or a verified [free evidence retry](TEST-RULES.md#free-evidence-retry). Never stop running jobs or block merges. The walk pause is off while dev's committed config lists it in `acp_off`.
 
 ## Weekly usage
 
@@ -45,13 +45,13 @@ Plans name their [test changes](TEST-RULES.md#correct-tests). Before a dev commi
 Show projected vs actual throughput. Follow the [merge order](../workstreams/dev/DISPATCH-BOARD.md), nearest eligible lane first. Log deadline risks. Cap five open phases; a phase landed in parts still counts, its leftover plans first. With room, one new phase of 3-4 plans per landing. After 60 min without fixes or merges, clear a blocker first.
 
 <!-- acp-covers:2026-12-17-1424 2026-12-15-1420 -->
-When review and suites pass the lead records `landingDecision` (solo/combined) and `candidateSha` that round. The later pass starts a 2 h target: land, or name one blocker, owner and time ([details](TEST-RULES.md#landing-and-release)). Combine compatible lanes (at most three per landing train) for one sweep, one build and one walk. Solo when no peer is within 1 h or isolation is safer (rendering, migrations, billing). Isolate failures. A load or base red reruns alone ([lane cards](TEST-RULES.md#lane-cards)). Never wait for unfinished work.
+When review and suites pass the lead records `landingDecision` (solo/combined) and `candidateSha` that round. The later pass starts a 2 h target: land, or name one blocker, owner and time ([details](TEST-RULES.md#landing-and-release)). Combine compatible dev-homed lanes (at most three per landing train) for one sweep, one build and one walk. Solo when no peer is within 1 h or isolation is safer (rendering, migrations, billing). Tracks land daily ([tracks](TEST-RULES.md#tracks)); a track lane's END is the track landing check plus the project's always-run checks. Isolate failures. A load or base red reruns alone ([lane cards](TEST-RULES.md#lane-cards)). Never wait for unfinished work.
 
 <!-- acp-covers:2026-12-14-1838 -->
 The coordinator owns stale [NOW](../workstreams/dev/DISPATCH-BOARD-NOW.md) rows. After rule changes and landings reconcile all repos, missing and invalid rows too. After a shared fix lands check every affected lane that round: resume, or name owner, step, reason and deadline. Number open phases. Set `blockerCheckedAt` only for real rechecks. Mark `acp-order:YYYY-MM-DD-HHmm` (local time) in OWNER-QUESTIONS.
 
 <!-- acp-covers:2026-12-14-1816 2026-12-14-1818 2026-12-14-1938 2026-12-14-1941 2026-12-14-1912 2026-12-14-1915 -->
-Start ACCEPT at first prep. Trace the real app code path and dry-run walks early. Time heavy stages. Announce window start and end. Pause other heavy work through build and merge.
+Start ACCEPT at first prep. Trace the real app code path and dry-run walks early. Time heavy stages. Announce window start and end.
 
 <!-- acp-covers:2026-12-14-1049 -->
 The [gate](WORKER-CARD.md#heavy-jobs-and-memory) gives the next turn to the lane nearest landing, exclusive walks included. Only the turn holder runs heavy gates; a lane that yields withdraws its waiting tickets ([lane cards](TEST-RULES.md#lane-cards)). Finish live jobs. Parallel suites by guarded peak; builds alone. Verify resumes. Light work gets the next free worker regardless of heavy priority.

@@ -1,7 +1,37 @@
 'use strict'
 const { execFileSync } = require('node:child_process')
-const { lstatSync, readdirSync, readFileSync } = require('node:fs')
-const { join, resolve } = require('node:path')
+const { lstatSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require('node:fs')
+const { basename, dirname, isAbsolute, join, resolve } = require('node:path')
+const { holder, START_TTL_MS } = require('./heavy-memory.cjs')
+
+// A priority head that does not take a free slot gives the order back to
+// arrival: a stall, such as a copy that orders by arrival alone (another
+// tree's frozen gate) and the main checkout's copy each waiting for the
+// other's head. The clock runs only while nothing holds the slot: it starts
+// at the last time a live holder was seen (a dead holder's slot counts as free
+// from then; never earlier than the head's ticket), and with no such record at
+// the first look that found the slot free (freeSince), never at the ticket
+// time: a hold nobody observed must not count as a stall. So a long healthy job
+// (a Blueprints group over an hour) never voids priority. Holders are judged
+// by the gate's own readers (heavy-memory.cjs holder: the ledger's live jobs,
+// gate-slot.sh's slot owners, START_SLACK_MS). Every priority copy reads and
+// writes the same record (HELD), so they agree on the moment it trips.
+const BREAKER_MS = 10 * 60000
+// One status file in the main checkout's .deploy-temp, overwritten on every
+// ordering: why each waiting lane was or was not ranked. Never stderr.
+const STATUS = 'heavy-priority-status.json'
+// The last time a live holder of the slots was seen, beside the status file.
+const HELD = 'heavy-priority-held.json'
+
+// The owner's off switch: "acp_off" in dev's COMMITTED .planning/config.json, read only
+// through git (a branch's own copy never counts), as lint-plan.mjs does. [] on any failure.
+function acpOff(root) {
+  try {
+    const list = JSON.parse(execFileSync('git',['show','dev:.planning/config.json'],{cwd:root,encoding:'utf8',
+      windowsHide:true,timeout:4000,stdio:['ignore','pipe','ignore']})).acp_off
+    return Array.isArray(list) ? list : []
+  } catch { return [] }
+}
 
 function remaining(row) {
   const {beforeLanding, beforeRelease} = row ?? {}
@@ -11,67 +41,232 @@ function remaining(row) {
       new Set(checks).size === checks.length) return beforeLanding.length
 }
 
+const git = (cwd,args) => execFileSync('git',['--no-optional-locks',...args],
+  {cwd,timeout:1500,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']})
+const fields = out => out.split(/\r?\n/).filter(Boolean).map(line => line.split('\t'))
+const format = '--format=%(refname)%09%(objectname)%09%(worktreepath)'
+// A plain branch name: never an option, a range, a pattern or a lock file.
+const branchName = v => typeof v === 'string' && /^[\w.-]+(\/[\w.-]+)*$/.test(v) && !v.startsWith('-') &&
+  !/\.\.|\.lock$|\.$/.test(v)
+// A tree is a full path or a bare short id (801, engine); a relative path is neither.
+const shortTree = v => /^\w[\w.-]*$/.test(v) && !/\.\./.test(v)
+const same = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+
+// A short tree names the one registered worktree whose folder is that name or
+// ends with -name, as sweep-run maps 801 to ...-801. None or two give no
+// verified distance. A full path is compared as it is.
+function place(tree, repo, lists) {
+  if (/[\\/]/.test(tree)) return isAbsolute(tree) ? resolve(tree) : undefined
+  if (!shortTree(tree)) return
+  if (!lists.has(repo)) {
+    let list = []
+    try {
+      list = git(repo,['worktree','list','--porcelain']).split(/\r?\n/)
+        .filter(line => line.startsWith('worktree ')).map(line => resolve(line.slice(9)))
+    } catch { /* no verified distance */ }
+    lists.set(repo,list)
+  }
+  const hits = lists.get(repo).filter(path => basename(path) === tree || basename(path).endsWith('-'+tree))
+  if (hits.length === 1) return hits[0]
+}
+
+// The first reason a card cannot be ranked from its own fields, else ''.
+function invalid(row, id) {
+  if (!row || typeof row !== 'object') return 'card is not a JSON object'
+  if (row.lane !== id) return 'card lane is not '+id
+  if (!remaining(row)) return 'no beforeLanding check left, or a malformed check list'
+  if (typeof row.sha !== 'string' || !/^[a-f0-9]{40}$/.test(row.sha)) return 'sha is not a full commit id'
+  if (typeof row.tree !== 'string' || !(isAbsolute(row.tree) || shortTree(row.tree)))
+    return 'tree is neither a full path nor a bare short id'
+  if (row.repo !== undefined && !(typeof row.repo === 'string' && isAbsolute(row.repo) && branchName(row.branch) &&
+      branchName(row.home))) return 'repo needs a full path, a plain branch and a plain home'
+  if (typeof row.time !== 'string' || !/(Z|[+-]\d\d:\d\d)$/.test(row.time) || !(Date.parse(row.time) <= Date.now()))
+    return 'time is not a zoned time in the past'
+  return ''
+}
+
+// true: the sha is in the main checkout's branch ref; false: it is not (or that
+// repository does not even know the object); undefined: cannot tell.
+function inRef(root, ref, sha, memo) {
+  const tip = tipOf(root, ref, memo)
+  if (!tip) return
+  try { git(root,['merge-base','--is-ancestor',sha,tip]); return true }
+  catch (e) {
+    if (e.status === 1) return false
+    if (e.status !== 128) return
+    try { git(root,['cat-file','-e',sha]) } catch (f) { if (f.status === 1) return false }
+  }
+}
+const inDev = (root, sha, memo) => inRef(root, 'dev', sha, memo)
+// A local branch's tip in the main checkout, '' when it has none; memo keys are full ref names.
+function tipOf(root, ref, memo) {
+  const key = 'refs/heads/' + ref
+  if (!(key in memo)) { try { memo[key] = git(root,['rev-parse','--verify','-q',key]).trim() } catch { memo[key] = '' } }
+  return memo[key]
+}
+// The repository's shared git folder, so a worktree path counts as the main checkout too.
+function common(repo, memo) {
+  if (!memo.has(repo)) {
+    let dir
+    try { dir = resolve(repo, git(repo,['rev-parse','--path-format=absolute','--git-common-dir']).trim()) } catch { /* unknown */ }
+    memo.set(repo,dir)
+  }
+  return memo.get(repo)
+}
+
 // Check the local unmerged ref AND its registered tree. A stale report, a
 // second branch with the same phase number or a release job earns no turn.
-function nearest(root, waiting) {
+// A card from another repository names that repository, its exact branch and
+// the home branch it must not be merged into. No card whose sha is already in
+// the main checkout's dev earns a turn, from any repository; a card naming the
+// main repository itself is a lane branch (<lane>-...) whose home is dev or the
+// branch of a track card whose own home is dev. A plain card (no repo)
+// lands into its home (homeOf, absent = dev): a sha in its home earns no turn
+// either. A track card (a track field) names its exact branch, with no <lane>- prefix rule.
+function nearest(root, waiting, why) {
   const ids = [...new Set(waiting.map(t => t.id))]
   if (ids.length < 2) return
-  const cards = new Map()
+  const cards = new Map(), bad = new Map(), memo = {}
   for (const id of ids) {
-    try {
-      const file = join(root,'.planning/workstreams/dev/lanes',id+'.json')
-      const stat = lstatSync(file)
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384) continue
-      const row = JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))
-      const left = remaining(row)
-      if (row.lane === id && left && typeof row.sha === 'string' && /^[a-f0-9]{40}$/.test(row.sha) &&
-          typeof row.tree === 'string' && row.tree &&
-          typeof row.time === 'string' && /(Z|[+-]\d\d:\d\d)$/.test(row.time) && Date.parse(row.time) <= Date.now())
-        cards.set(id,{...row,left})
-    } catch { /* no verified distance */ }
+    const { row, reason: unread } = readLane(root, id)
+    const reason = unread || invalid(row,id)
+    if (reason) bad.set(id,reason)
+    else if (row.repo === undefined && !homeAllowed(root,homeOf(row),memo))
+      bad.set(id,'home '+homeOf(row)+' is neither dev nor the branch of a track card whose home is dev')
+    else if (row.repo === undefined && homeOf(row) !== 'dev' && !tipOf(root,homeOf(row),memo))
+      bad.set(id,'home '+homeOf(row)+' has no local branch in the main checkout')
+    else cards.set(id,{...row,left:remaining(row)})
   }
+  for (const t of waiting) if (bad.has(t.id)) why(t,bad.get(t.id))
   if (!cards.size) return
-  let refs
-  try {
-    refs = execFileSync('git',['--no-optional-locks','for-each-ref','--no-merged=refs/heads/dev',
-      '--format=%(refname)%09%(objectname)%09%(worktreepath)',...ids.map(id=>'refs/heads/'+id+'-*')],
-      {cwd:root,timeout:1500,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']})
-  } catch { return }
+  const refs = new Map()
+  const plain = ids.filter(id => cards.has(id) && cards.get(id).repo === undefined)
+  // A track card's own branch; any other plain card's <lane>-* branches.
+  const own = id => cards.get(id).track && branchName(cards.get(id).branch) ? 'refs/heads/'+cards.get(id).branch : undefined
+  const homes = new Map()
+  for (const id of plain) homes.set(homeOf(cards.get(id)),[...(homes.get(homeOf(cards.get(id))) ?? []),id])
+  for (const [home, group] of homes) {
+    let out
+    try { out = git(root,['for-each-ref','--no-merged=refs/heads/'+home,format,...group.map(id=>own(id) ?? 'refs/heads/'+id+'-*')]) }
+    catch {
+      for (const t of waiting) if (plain.includes(t.id)) why(t,'cannot list the unmerged lane branches of the main checkout'+
+        (home === 'dev' ? '' : ' against '+home))
+      return
+    }
+    for (const id of group) refs.set(id,fields(out).filter(([ref]) => own(id) ? ref === own(id) : ref.startsWith('refs/heads/'+id+'-')))
+  }
+  const lists = new Map(), roots = new Map()
   let best
   for (const t of waiting) {
     const row = cards.get(t.id)
-    if (!row || t.entry?.closed || t.aside?.waiting || t.aside?.yield || row.left >= (best?.left ?? Infinity) ||
-        (t.pin && !row.sha.startsWith(t.pin))) continue
-    const verified = refs.split(/\r?\n/).some(line => {
-      const [ref,sha,tree] = line.split('\t')
-      return tree && ref.startsWith('refs/heads/'+t.id+'-') && row.sha === sha && resolve(row.tree) === resolve(tree)
-    })
-    if (verified) best = {...t,left:row.left}
+    if (!row) continue
+    if (t.entry?.closed) { why(t,'lane closed in the landing round'); continue }
+    if (t.aside?.waiting || t.aside?.yield) { why(t,'lane stepped aside'); continue }
+    if (t.pin && !row.sha.startsWith(t.pin)) { why(t,'ticket pins '+t.pin+', the card names another sha'); continue }
+    if (row.left >= (best?.left ?? Infinity)) { why(t,'not checked: not nearer than lane '+best.id); continue }
+    const dev = inDev(root,row.sha,memo)
+    if (dev !== false) { why(t,dev ? 'sha is already in dev of the main checkout' : 'cannot check the sha against dev of the main checkout'); continue }
+    const home = row.repo === undefined ? homeOf(row) : 'dev'
+    const inHome = home === 'dev' ? false : inRef(root,home,row.sha,memo)
+    if (inHome !== false) { why(t,inHome ? 'sha is already in its home '+home : 'cannot check the sha against its home '+home); continue }
+    if (row.repo !== undefined) {
+      const mine = common(row.repo,roots), main = common(root,roots)
+      if (!mine || !main) { why(t,'repo or main checkout is not a readable git repository'); continue }
+      if (same(mine,main) && !((row.track || row.branch.startsWith(t.id+'-')) && homeAllowed(root,row.home,memo))) {
+        why(t,'a card naming the main repository needs branch '+t.id+'-... and home dev or a dev-homed track branch'); continue
+      }
+    }
+    if (!refs.has(t.id)) {
+      const ref = 'refs/heads/'+row.branch
+      try { refs.set(t.id,fields(git(row.repo,['for-each-ref','--no-merged=refs/heads/'+row.home,format,ref])).filter(r => r[0] === ref)) }
+      catch { refs.set(t.id,[]) }
+    }
+    const list = refs.get(t.id)
+    const tips = list.filter(([,sha]) => row.sha === sha)
+    const verified = tips.some(([,,tree]) => tree && place(row.tree,row.repo ?? root,lists) === resolve(tree))
+    if (!list.length) why(t,'no unmerged branch for the card (missing, or merged into its home)')
+    else if (!tips.length) why(t,'sha is not the tip of the unmerged branch')
+    else if (!verified) why(t,'tree '+row.tree+' does not hold that branch')
+    else {
+      best = {...t,left:row.left}
+      why(t,'verified: '+row.left+' landing checks left')
+    }
   }
   return best
+}
+
+function atomic(file, value) {
+  const tmp = file+'.'+process.pid+'-'+Math.random().toString(36).slice(2)+'.tmp'
+  try { writeFileSync(tmp,JSON.stringify(value,null,1)+'\n'); renameSync(tmp,file) }
+  catch { try { unlinkSync(tmp) } catch { /* nothing written */ } }
+}
+const publish = (root, status) => atomic(join(root,'.deploy-temp',STATUS),status)
+
+// How long the slots have stood free while a ticket of time `since` waited:
+// 0 while a live holder holds them, or when that cannot be told. A holder
+// confirmed within START_TTL_MS (the gate's own start-probe cadence) still
+// counts, so the PowerShell start probe runs at most that often; a holder that
+// ends or dies is free from its last confirmation, never later.
+function freeFor(root, slots, since) {
+  const file = join(root,'.deploy-temp',HELD), now = Date.now()
+  let seen, first
+  try {
+    const record = JSON.parse(readFileSync(file,'utf8'))
+    if (typeof record.slots === 'string' && same(resolve(record.slots),resolve(slots))) {
+      if (Number.isFinite(record.heldAt)) seen = record
+      else if (Number.isFinite(record.freeSince)) first = record.freeSince
+    }
+  } catch { /* none yet */ }
+  if (seen && now >= seen.heldAt && now - seen.heldAt < START_TTL_MS) return {ms:0, by:seen.by}
+  let by
+  try { by = holder(root,slots) } catch (e) { return {ms:0, by:'cannot read the slot holders ('+(e?.message ?? e)+')'} }
+  if (by) {
+    atomic(file,{slots:resolve(slots),heldAt:now,at:new Date(now).toISOString(),by})
+    return {ms:0, by}
+  }
+  if (seen) return {ms:now - Math.max(since, seen.heldAt)}
+  // No holder was ever seen for these slots: the clock starts at the first look, recorded for every copy.
+  if (first === undefined || first > now) {
+    first = now
+    atomic(file,{slots:resolve(slots),freeSince:now,at:new Date(now).toISOString()})
+  }
+  return {ms:now - Math.max(since, first)}
 }
 
 // Order names only. Bash still owns liveness, ticket ageing and cleanup.
 // The same function runs under the memory lock before admitting the head.
 // Bound legacy step-aside when no exact-tip check counts are available.
 const horizon = 30 * 60000
-function queueOrder(dir, root = resolve(__dirname, '../..')) {
+// slots: the gate folder holding slot-N (the queue's parent; a probe copy of
+// the queue names the real one).
+function queueOrder(dir, root = resolve(__dirname, '../..'), report = true, slots = dirname(resolve(dir))) {
   const names = readdirSync(dir).sort()
-  if (names.length < 2) return names
+  const status = {at:new Date().toISOString(),queue:dir,order:'arrival',reason:'',tickets:[]}
+  const done = (reason, order = names) => {
+    status.reason = reason
+    if (report) publish(root,status)
+    return order
+  }
+  if (names.length < 2) return done('fewer than two tickets')
   const temp = join(root, '.deploy-temp')
   let landing
   try { landing = JSON.parse(readFileSync(join(temp, 'round-state.json'), 'utf8')).landing }
-  catch { return names }
-  if (!landing) return names
+  catch { return done('no readable landing round in '+join(temp,'round-state.json')) }
+  if (!landing) return done('no landing round in '+join(temp,'round-state.json'))
+  // walk-pause switched off: a lane's step-aside never lowers its priority.
+  const pauseOff = acpOff(root).includes('walk-pause')
   const read = name => {
     let body
     try { body = readFileSync(join(dir, name), 'utf8') }
     catch { return { name } }
     if (/^gate-held [a-f0-9-]{36}\n$/.test(body)) return { name, held:true }
     const ticket = /^(\d{13})\d{6}-(\d+)$/.exec(name)
-    const lane = /^(?:lane|lead|phase)?(\d{3,4})[-_]\S+ winpid=(\d+) start=\S+ v=3\s*$/i.exec(body)
-    if (!ticket || !lane || ticket[2] !== lane[2]) return { name }
-    const id = lane[1], entry = landing[id]
+    // Only the queue ticket (v=3) is ranked: Bash ages it out when its
+    // waiter stops touching it. Any other format is a barrier, as Bash
+    // never ages an older ticket out.
+    const lane = /^((?:lane|lead|phase)?(\d{3,4})[-_]\S+) winpid=(\d+) start=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z v=3\s*$/i.exec(body)
+    if (!ticket || !lane || ticket[2] !== lane[3]) return { name }
+    const id = lane[2], entry = landing[id]
     let aside = entry?.aside
     // A worker can record a diagnosis between reports. Do not let the
     // immediate rejoin of that lane jump past a nearer contender.
@@ -82,7 +277,8 @@ function queueOrder(dir, root = resolve(__dirname, '../..')) {
         if (note.kind === 'cause' && note.episode?.since > (aside?.since ?? 0)) aside = note.episode
       }
     } catch { /* use the published snapshot */ }
-    const pin = /-([a-f0-9]{10,40})-/.exec(body)?.[1]
+    if (pauseOff) aside = undefined
+    const pin = /-([a-f0-9]{10,40})-/.exec(lane[1])?.[1]
     return { name, id, entry, at:Number(ticket[1]), aside, pin }
   }
   const waiting = names.map(read).filter(t => !t.held)
@@ -92,15 +288,81 @@ function queueOrder(dir, root = resolve(__dirname, '../..')) {
   // when a sequential launcher files another ticket between admissions.
   const barrier = waiting.findIndex(t => !t.id)
   const known = barrier < 0 ? waiting : waiting.slice(0,barrier)
-  let closer = nearest(root,known)
+  const rows = new Map(waiting.map(t => [t.name,{name:t.name,lane:t.id ?? null,card:''}]))
+  for (const [i, t] of waiting.entries()) {
+    if (i === barrier) rows.get(t.name).card = 'barrier: not a v=3 queue ticket'
+    else if (barrier >= 0 && i > barrier) rows.get(t.name).card = 'not ranked: behind a barrier'
+  }
+  status.tickets = [...rows.values()]
+  let closer = nearest(root,known,(t,reason) => { rows.get(t.name).card = reason })
   if (!closer && first?.aside?.yield && !first.entry?.closed)
     closer = known.find(t => t.id !== first.id && t.at <= first.at + horizon &&
       !t.entry?.closed && !t.aside?.waiting &&
       (first.aside.ahead?.includes(t.id) || !t.aside?.yield && (t.entry?.started || t.entry?.first)))
-  if (!closer || closer.name === first.name) return names
+  if (!closer) return done('no lane verified nearer than the arrival head')
+  if (closer.name === first.name) return done('the nearest lane is already the arrival head')
+  const free = freeFor(root, slots, closer.at)
+  status.slot = free.by ? 'held by '+free.by : 'free for '+Math.max(0, Math.floor(free.ms/1000))+' s'
+  if (free.ms > BREAKER_MS)
+    return done('breaker: '+closer.name+' (lane '+closer.id+') waited '+Math.floor(free.ms/60000)+
+      ' min unadmitted with the slot free (limit '+BREAKER_MS/60000+' min); arrival order')
   names.splice(names.indexOf(closer.name), 1)
   names.splice(names.indexOf(first.name), 0, closer.name)
-  return names
+  status.order = 'priority'
+  return done('lane '+closer.id+' ('+closer.name+') goes before '+first.name, names)
 }
-module.exports = { queueOrder, remaining }
+module.exports = { queueOrder, remaining, acpOff, BREAKER_MS, STATUS, HELD }
+
+// The one card reader. A card is .planning/workstreams/dev/lanes/<id>.json: a plain file
+// of at most 16 KiB with one link, JSON. readLane gives {row} or the refusal nearest() says.
+const LANES = '.planning/workstreams/dev/lanes'
+function readLane(root, id) {
+  const file = join(root, LANES, id + '.json')
+  try {
+    const stat = lstatSync(file)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16384) return { reason: 'card is not a plain file under 16 KiB' }
+    return { row: JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
+  } catch (e) { return { reason: e.code === 'ENOENT' ? 'no lane card' : 'card unreadable' } }
+}
+// The card of lane id, or null on any failure (a card whose lane field is another id included).
+function readCard(root, id) {
+  const { row } = readLane(root, id)
+  return row && typeof row === 'object' && !Array.isArray(row) && row.lane === id ? row : null
+}
+// Every card readCard accepts, sorted by id (numeric order).
+function cards(root) {
+  let names = []
+  try { names = readdirSync(join(root, LANES)) } catch { return [] }
+  return names.map(name => /^(\w[\w-]*)\.json$/.exec(name)?.[1]).filter(Boolean)
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(id => readCard(root, id)).filter(Boolean)
+}
+// The branch the lane lands into: a plain branch name, else dev (absent or unsafe).
+function homeOf(card) {
+  const home = card?.home
+  return branchName(home) && /^[\w./-]+$/.test(home) ? home : 'dev'
+}
+// The lane's tree as a full path with forward slashes: a 3-digit id is the main repository's lane
+// folder <lane parent>/acp-lane-<id> (ACP_LANE_PARENT, default the main checkout's parent, as sweep-run maps it);
+// a full path as it is; another short id by place() in the card's repository (git worktree list). null when unresolved.
+function treeOf(card, root, lists = new Map()) {
+  const tree = card?.tree
+  if (typeof tree !== 'string' || !tree) return null
+  if (card.repo === undefined && /^\d{3}$/.test(tree))
+    return resolve(process.env.ACP_LANE_PARENT || dirname(resolve(root)), 'acp-lane-' + tree).replaceAll('\\', '/')
+  const repo = typeof card.repo === 'string' && isAbsolute(card.repo) ? card.repo : root
+  const at = place(tree, repo, lists)
+  return at ? at.replaceAll('\\', '/') : null
+}
+// The track cards: a non-empty string track field.
+function trackCards(root) {
+  return cards(root).filter(card => typeof card.track === 'string' && card.track.trim() !== '')
+}
+// A home a main-repository card may name: dev, or the branch of a track card whose own home is dev.
+function homeAllowed(root, home, memo) {
+  if (home === 'dev') return true
+  memo.tracks ??= trackCards(root)
+  return memo.tracks.some(card => card.branch === home && homeOf(card) === 'dev')
+}
+Object.assign(module.exports, { readCard, cards, homeOf, treeOf, trackCards })
+// Last, after every const above is set (a CLI run reads LANES).
 if (require.main === module) process.stdout.write(queueOrder(process.argv[2]).join('\n'))

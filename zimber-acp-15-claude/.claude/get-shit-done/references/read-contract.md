@@ -169,6 +169,10 @@ plan's verification.
   include map covers a file the plan edited, whole (the fact sheet's item 5), with `--config`, each
   through the project's gate (it decides what overlaps; acp.14); `npm run test:kb`; `node knowledge/scripts/kb.mjs impact` with open = 0;
   `npm run build` when the plan changes a client import.
+- On a track lane (its card names a home; acp.23): the END is the track landing check, run by the coordinator (the tests
+  the changed paths reach and the changed types; in the source project `track-land.mjs --run LANE SHA`, not included), plus
+  the checks the project runs at every END (ACP-SETUP); the whole configs, whole tsc and the build run once at the daily
+  landing, never per plan.
 - The full config sweep (every `vitest.*.config.ts` through the gate, the slowest browser-test configs last and alone)
   runs ONCE, at the phase merge (a lane into dev; a phase run on dev, after its last plan and before
   the verifier) or the release merge; never per plan (execute-phase aggregate_results). A catch-up merge of dev
@@ -179,7 +183,14 @@ plan's verification.
 - Targeted runs a task names (a RED check, one test file) run when the task says.
 - Mutation teeth: at most 3 mutants per plan, the ones the plan names (its riskiest new behaviour).
   Each is applied, run against the named test file(s) to its own output file, restored, and
-  recorded red or green; never the sweep per mutant.
+  recorded red or green; never the sweep per mutant. acp.21 (lift what does not serve delivery): mutants only for money, data, core-output or
+  safety code; any other plan names none, because its
+  RED-before-GREEN test already proves the test catches the change.
+- No new file fingerprints (acp.21): a new or changed test pins behaviour (inputs, outputs, calls, rendered
+  text), never a hash or digest of a source file's content or a line count of a source file, because such pins break on
+  every unrelated edit and caused most of the re-take churn in the source project. An existing
+  fingerprint pin a plan's change breaks is re-taken as before (pin_retakes); no plan hunts old pins down. The plan
+  checker treats a NEW fingerprint pin as a blocker.
 - Suite output always to files (section 5), counts by grep; never `cat` a full log.
 - The build gate runs once, at the end, when client imports changed; tsc and eslint once at the end
   unless a task's verify names them.

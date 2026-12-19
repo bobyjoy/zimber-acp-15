@@ -6,7 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {appProgress,blocker,phaseLines,planCounts,reportedPlans} from './phase-progress.mjs';
 import {recheckBoard,render,start,hour} from './round-report.mjs';
-import {devArrival} from './landing-time.mjs';
+import {devArrival,homeArrival} from './landing-time.mjs';
 
 test('only unique plan IDs count; no credit for extra summary, side project A, phase-only card, planning or release notes',()=>{
   const files=['01-PLAN','01-SUMMARY','01-PROGRESS','02-PLAN','02-SUMMARY','03-PLAN','04-SUMMARY','01-PLAN','PROGRESS'];
@@ -153,4 +153,55 @@ test('WIP is unconditional, includes every overflow phase and leaves space for c
   }
   assert.match(first.report,/OWNER question/);
   assert.match(first.report,/627 \| status/);
+});
+// a lane lands into its card's home; no card or no home keeps dev.
+function homeFixture(t,home) {
+  const base=mkdtempSync(join(tmpdir(),'acp-home-'));
+  t.after(()=>{if(dirname(base)===resolve(tmpdir())) rmSync(base,{recursive:true,force:true});});
+  const cwd=join(base,'acp-lane-777'),branch='717-topic',track='9902-track-a';
+  mkdirSync(cwd);
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',windowsHide:true}).trim();
+  git('init','-q','-b','dev');
+  git('commit','--allow-empty','-qm','base');
+  git('branch',track);git('symbolic-ref','HEAD','refs/heads/'+track);
+  const phase='.planning/phases/717-topic';
+  mkdirSync(join(cwd,phase),{recursive:true});
+  writeFileSync(join(cwd,phase,'717-01-PLAN.md'),'sample');
+  git('add','--',phase);git('commit','-qm','feat(717-01): first');
+  git('branch',branch);git('symbolic-ref','HEAD','refs/heads/'+branch);
+  git('commit','--allow-empty','-qm','chore: next');
+  if (home!==undefined) {
+    const lanes=join(cwd,'.planning/workstreams/dev/lanes');
+    mkdirSync(lanes,{recursive:true});
+    writeFileSync(join(lanes,'717.json'),JSON.stringify({lane:'717',home}));
+  }
+  return {cwd,git,branch,track};
+}
+test('g1 a lane with home 9902-track-a counts the track range, is merged by the track and arrives at its reflog time',t=>{
+  const {cwd,git,branch,track}=homeFixture(t,'9902-track-a');
+  const info=appProgress(cwd,{},[branch]);
+  assert.equal(info.rows[0].home,track);
+  // feat(717-01) is inside the track already: 9902-track-a..BRANCH holds only the chore commit.
+  assert.deepEqual(info.rows[0].plans.started,[]);
+  assert.deepEqual(info.rows[0].plans.todo,['01']);
+  const sha=git('rev-parse','HEAD');
+  git('update-ref','refs/heads/'+track,sha);
+  const merged=appProgress(cwd,{},[branch]);
+  assert.deepEqual(merged.landed,['717']);
+  assert.equal(merged.landedHeads['717'],sha);
+  assert.equal(git('rev-parse','refs/heads/dev')===sha,false);
+  const at=homeArrival(cwd,sha,track).at;
+  assert.equal(at,Number(git('reflog','show','-1','--date=unix','--format=%gD',track).match(/@\{(\d+)\}/)[1])*1000);
+});
+test('g2 a lane with no card or no home keeps dev as its home',t=>{
+  for (const home of [undefined,'']) {
+    const {cwd,git,branch}=homeFixture(t,home);
+    const info=appProgress(cwd,{},[branch]);
+    assert.equal(info.rows[0].home,'dev');
+    // 717-01 is in dev..BRANCH: started by its feat commit, as today.
+    assert.deepEqual(info.rows[0].plans.started,['01']);
+    git('update-ref','refs/heads/dev',git('rev-parse','HEAD'));
+    assert.deepEqual(appProgress(cwd,{},[branch]).landed,['717']);
+  }
 });

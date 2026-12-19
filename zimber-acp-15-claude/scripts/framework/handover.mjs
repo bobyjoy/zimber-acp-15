@@ -26,7 +26,7 @@ const USAGE = 'usage: node scripts/framework/handover.mjs --to codex|claude [--r
 export const laneDirDefault = () => process.env.PLAN_TRACKER_LANE_DIR || '<HOME>/.claude/second-pc-link/lane-state';
 
 /** Second PC lanes from the lane-state json files (read only; the trial lane is skipped). */
-export function oldPcLanes(root, laneDir = laneDirDefault()) {
+export function secondPcLanes(root, laneDir = laneDirDefault()) {
   let files = [];
   try { files = fs.readdirSync(laneDir).filter((f) => f.endsWith('.json')); } catch { return []; }
   const out = [];
@@ -258,7 +258,7 @@ export function build(root, to, { now = new Date(), days = 21, laneDir = laneDir
   for (const o of others) L.push(`- ${o.repo} ${o.path}: ${o.branch} ${o.head}; ${o.laneHandover ? `Codex continues these from the lane handover ${o.laneHandover}` : 'no lane handover yet: waits for Claude'}; uncommitted tracked: ${o.dirty}; cards: ${o.cards.length ? o.cards.slice(0, 4).join(', ') + (o.cards.length > 4 ? ` (+${o.cards.length - 4})` : '') : 'none'}${o.patches.length ? `; patches named: ${o.patches.slice(0, 3).join(', ')}` : ''}`);
   if (!others.length) L.push('- none (no other repository in .planning/tracker-sources.json is reachable)');
   L.push('');
-  const lanes = oldPcLanes(root, laneDir);
+  const lanes = secondPcLanes(root, laneDir);
   L.push(`## Second PC (a second worker; ${lanes.length} lanes)`);
   for (const l of lanes.slice(0, 8)) L.push(`- lane ${l.lane}: ${l.branch}, sent ${l.sentAt}, ${l.inDev ? 'sent tip in dev' : 'sent tip NOT in dev (work still on the second PC or unmerged)'}`);
   if (!lanes.length) L.push('- no lane-state files found');

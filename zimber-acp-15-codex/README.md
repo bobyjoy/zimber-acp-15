@@ -25,9 +25,14 @@ Layout and settings (15.2):
   checkout's parent), `ACP_BASH` (Git Bash on Windows), `ACP_RESERVED_PORTS` (ports a lane may not use; default `3000,8288`).
 - `ACP_DISK_GROWTH_MIB` (15.3): a measured disk growth in MiB for the next heavy command. Without it the gate estimates from
   logged peaks; admission always keeps 50 GiB free plus what running jobs may still write.
-- `ACP_SOLO_LANES` (15.4): a JSON object naming the lanes whose exact full type check runs alone with a 2 GiB reserve, and
-  whose whole slowest suite or walk build runs alone (2 GiB only when 4 GiB will not fit). Format and fields are in the
-  comment above `soloConfig()` in `zimber-acp-15-claude/scripts/framework/heavy-run.cjs`. Default: none.
+- `ACP_SOLO_LANES` (15.4; new fields in 16.0): a JSON object naming the lanes whose exact full type check runs alone with a
+  2 GiB reserve, and whose whole slowest suite or walk build runs alone (2 GiB only when 4 GiB will not fit). Since 16.0
+  the lane trees come from the lane cards. Format and fields are in the comment above `soloConfig()` in
+  `zimber-acp-15-claude/scripts/framework/heavy-run.cjs`. Default: none.
+- `ACP_ENGINE_REPO` (16.0): the folder of a second repository whose lane cards name it in `repo` (`delivery-alarm.mjs`).
+  Default: the placeholder `<ENGINE_REPO>`, so no card matches.
+- Track tools (16.0): the source project's `track-land.mjs`, `track-train.mjs`, `track-sort.mjs` and `worktree-cleanup.mjs`
+  are not included; [TEST-RULES.md](TEST-RULES.md#tracks) says what each enforces.
 - Several scripts count days and print times in UTC+3, the source project's time zone. Search for `3*hour` and `+03:00`
   and change them for yours.
 

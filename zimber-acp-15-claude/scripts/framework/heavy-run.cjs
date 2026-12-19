@@ -3,11 +3,12 @@
 // The queue orders admission. Each admitted command gets its own live monitor.
 const { spawn, execFileSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
-const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, writeFileSync, utimesSync } = require('node:fs')
+const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { withMemory, supervise, jobType, sweepOutput, NEXT_START_WALK } = require('./heavy-memory.cjs')
-const { queueOrder } = require('./heavy-priority.cjs')
+const { withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
+  require('./heavy-memory.cjs')
+const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
 function spawnJob(shell, args, env) {
   const options = { stdio: 'inherit', env, windowsHide: true }
@@ -186,27 +187,76 @@ function startHelper(shell, argv) {
   return helper
 }
 
+// nearest() is internal to heavy-priority.cjs. Ask queueOrder itself, unchanged:
+// in a copy of the queue a probe ticket sorts first and its lane (000) has no
+// card, so queueOrder moves only the nearest lane ahead of it. Nothing moved:
+// no lane is nearest (no landing round, or no verified card).
+const PROBE = '0000000000000000000-1'
+// The copy sits under the ledger's work folder, named by PID. A copy that a killed process left
+// (its PID gone, or older than ten minutes) is removed by the next run.
+const NEAREST_COPY_MAX_MS = 10 * 60000
+function nearestTicket(dir, root) {
+  const parent = join(root, '.deploy-temp', 'managed-work', 'nearest')
+  mkdirSync(parent, { recursive: true })
+  for (const name of readdirSync(parent)) {
+    const pid = Number(/^(\d+)-/.exec(name)?.[1])
+    let stale = !(pid > 0)
+    if (!stale) try { process.kill(pid, 0) } catch (e) { stale = e.code === 'ESRCH' }
+    try { stale ||= Date.now() - statSync(join(parent, name)).mtimeMs > NEAREST_COPY_MAX_MS } catch { continue }
+    if (stale) rmSync(join(parent, name), { recursive: true, force: true })
+  }
+  const copy = mkdtempSync(join(parent, process.pid + '-'))
+  try {
+    for (const name of readdirSync(dir)) {
+      try { writeFileSync(join(copy, name), readFileSync(join(dir, name))) } catch { /* a ticket that just left */ }
+    }
+    writeFileSync(join(copy, PROBE), '000-probe winpid=1 start=2000-01-01T00:00:00Z v=3\n')
+    // A probe copy: never the status file; the breaker reads the real queue's slots.
+    const first = queueOrder(copy, root, false, dirname(resolve(dir)))[0]
+    return first === PROBE ? undefined : first
+  } finally { rmSync(copy, { recursive: true, force: true }) }
+}
+
 // The old four-slot launcher understands neither the ledger nor exclusivity.
 // Leave a live, non-expiring ticket in its path until Bash releases the slot.
 function queueGate(ticket, candidate, owner, root, decision) {
   const dir = dirname(candidate)
   const ownerFile = join(candidate,'owner')
-  let reservation
-  function head() {
+  let reservation, order
+  // The unreleased tickets before this one in queue order (none: the head).
+  function queued() {
+    const ahead = []
     for (const name of queueOrder(dirname(ticket),root)) {
-      if (name === basename(ticket)) return true
+      if (name === basename(ticket)) return ahead
       try {
-        if (!/^gate-held [a-f0-9-]{36}\n$/.test(readFileSync(join(dirname(ticket),name),'utf8'))) return false
+        if (!/^gate-held [a-f0-9-]{36}\n$/.test(readFileSync(join(dirname(ticket),name),'utf8'))) ahead.push(name)
       } catch (e) { if (e.code !== 'ENOENT') throw e }
     }
-    return false
+  }
+  // Worked out once per attempt (queueOrder can run git): ready() starts it afresh, pass() reuses it.
+  function before() {
+    if (!order) try { order = { ahead: queued() } } catch (error) { order = { error } }
+    if (order.error) throw order.error
+    return order.ahead
+  }
+  // Every slot belongs to a live peer, and this ticket's candidate is free.
+  function accounted(peers) {
+    const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
+    if (slots.length !== peers.length || slots.includes(basename(candidate))) return false
+    return slots.every(name => {
+      const peer = peers.find(p => p.slot === name)
+      if (!peer) return false
+      try { return readFileSync(join(dir, name, 'owner'), 'utf8').endsWith(' job=' + peer.id + '\n') }
+      catch { return false }
+    })
   }
   return {
     slot: basename(candidate),
+    name: basename(ticket),
     decision,
     ready(peers) {
-      const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
       if (reservation) {
+        const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
         if (peers.length || slots.length !== 1 || slots[0] !== this.slot ||
             readFileSync(ticket,'utf8') !== 'gate-held ' + reservation + '\n' ||
             !readFileSync(ownerFile,'utf8').endsWith(' job=' + reservation + '\n')) {
@@ -214,15 +264,20 @@ function queueGate(ticket, candidate, owner, root, decision) {
         }
         return true
       }
-      if (!head()) return false
-      if (slots.length !== peers.length || slots.includes(this.slot)) return false
-      return slots.every(name => {
-        const peer = peers.find(p => p.slot === name)
-        if (!peer) return false
-        try { return readFileSync(join(dir, name, 'owner'), 'utf8').endsWith(' job=' + peer.id + '\n') }
-        catch { return false }
-      })
+      order = undefined
+      // An unreadable queue cannot show this ticket is the head: wait. pass() reports the error once.
+      try { if (before()?.length !== 0) return false } catch { return false }
+      return accounted(peers)
     },
+    // Not the head: the tickets ahead, for heavy-memory to check that each one
+    // waits for memory. Undefined for the head or with a slot unaccounted for.
+    // An error is thrown to heavy-memory, which counts it as no pass.
+    pass(peers) {
+      if (reservation) return
+      const ahead = before()
+      if (ahead?.length && accounted(peers)) return ahead
+    },
+    nearest: () => nearestTicket(dirname(ticket), root),
     enter(job) {
       if (reservation) return
       // ready() chose the head under this same lock. A new ticket during
@@ -246,31 +301,49 @@ async function timedStage(type, execute, log = console.error) {
   finally { log('[landing-stage]', type.slice(6), start, Date.now()) }
 }
 
-// Exclusive jobs with a smaller memory reserve. The source project granted these to a few named lanes during one
-// handover. A configured lane's exact full type check runs alone with a 2 GiB reserve. Its exact whole sweep of the
-// slowest suite (`test:blueprints` in the source project) or its detached walk build runs alone and drops to 2 GiB only
-// when 4 GiB will not fit. Configure lanes in ACP_SOLO_LANES, a JSON object. The default grants nothing:
-//   {"trees":{"<lane>":"<tree>"},"suite":["<lane>"],"walkBuild":["<lane>"],"tsc":{"<lane>":"<absolute checkout>"}}
-// trees: lane -> its acp-lane-<tree> worktree (in ACP_LANE_PARENT, default the main checkout's parent). Every lane in
-// trees qualifies for the full Next type check pinned in the gate's ticket folder. suite, walkBuild: lanes (also in trees)
-// whose sweep or walk build runs alone. tsc: other checkouts whose plain `npx tsc --noEmit` is the full type check.
+// Exclusive jobs with a smaller memory reserve. A configured lane's exact full type check runs alone with a 2 GiB
+// reserve. Its exact whole sweep of the slowest suite (`test:blueprints` in the source project) or its detached walk
+// build runs alone and drops to 2 GiB only when 4 GiB will not fit. Configure lanes in ACP_SOLO_LANES, a JSON object.
+// The default grants nothing:
+//   {"fullTypes":["<lane>"],"landing":true,"suite":["<lane>"],"walkBuild":["<lane>"] or true,
+//    "tsc":{"<lane>":"<absolute checkout>"},"trees":{"<lane>":"<tree>"}}
+// A lane's tree comes from its lane card (laneTrees below); its folder is acp-lane-<tree> in ACP_LANE_PARENT (default:
+// the parent of the main checkout, ACP_MAIN_REPO, default this checkout). fullTypes: lanes whose full Next type check,
+// pinned in the gate's ticket folder, runs alone in their own tree; landing: true adds the lanes of the landing card
+// (track "landing"). suite: lanes whose whole sweep runs alone. walkBuild: lanes whose walk build runs alone (true: every
+// lane with a tree). tsc: other checkouts whose plain `npx tsc --noEmit` is the full type check. trees (the older
+// shape): lane -> tree for a lane without a lane card; such a lane also takes the full type check.
 // Check the original argument vector, never a 'tsc' substring, suite name or label alone.
 const nativePath = path => path.replaceAll('\\','/').replace(/^(?:\/c|c:)\//i,'C:/')
+// The changed-files preflight heavy-run prepends (launch); every other typescript stage is a whole tsc.
+const preflight = stage => stage.length === 3 && /(?:^|[\\/])heavy-tsc-changes\.cjs$/.test(stage[2])
+// A stage's plan key options: a declared types run (cap, part), a whole tsc (its own key), a suite's worker
+// count (--maxWorkers=N, its own key), else none.
+const stageHeap = (type, stage) =>
+  (type === 'build-types' && typesRun(stage)) || (type === 'typescript' && !preflight(stage) && {whole: true}) ||
+  (/^(?:test|npm-test):/.test(type) && workerCount(stage) && {workers: workerCount(stage)}) || {}
+
 function soloConfig(env = process.env) {
   if (!env.ACP_SOLO_LANES) return {}
   const config = JSON.parse(env.ACP_SOLO_LANES)
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('ACP_SOLO_LANES must be a JSON object')
   return config
 }
-function soloLanes(config) {
+function soloLanes(config = {}) {
   const main = nativePath(config.main ?? process.env.ACP_MAIN_REPO ?? resolve(__dirname, '../..')).replace(/\/+$/, '')
   const parent = nativePath(config.parent ?? process.env.ACP_LANE_PARENT ?? dirname(main)).replace(/\/+$/, '')
   const list = value => Array.isArray(value) ? value.map(String) : []
-  return { main, suite: list(config.suite), walkBuild: list(config.walkBuild),
-    trees: new Map(Object.entries(config.trees ?? {}).map(([lane, tree]) => [lane, parent + '/acp-lane-' + tree])),
+  const trees = new Map(Object.entries(config.trees ?? {}).map(([lane, tree]) => [lane, String(tree)]))
+  return { main, folder: tree => parent + '/acp-lane-' + tree, trees,
+    fullTypes: [...list(config.fullTypes), ...trees.keys()], landing: config.landing === true,
+    suite: list(config.suite), walkBuild: config.walkBuild === true || list(config.walkBuild),
     tsc: new Map(Object.entries(config.tsc ?? {}).map(([lane, dir]) => [lane, nativePath(String(dir)).replace(/\/+$/, '')])) }
 }
-function fullTypes(ticket, argv, cwd = process.cwd(), config = soloConfig()) {
+// A lane's tree: its lane card's (trees, from laneTrees), else the configured one.
+const treeFor = (lanes, trees, lane) => trees.has(lane) ? trees.get(lane) : lanes.trees.get(lane)
+
+// trees: the lane cards' map (laneTrees), read when a configured lane needs it.
+function fullTypes(ticket, argv, cwd = process.cwd(), trees, config = soloConfig()) {
   if (!ticket) return false
   const lanes = soloLanes(config)
   const {lane, label, parent, id} = ticket
@@ -280,31 +353,39 @@ function fullTypes(ticket, argv, cwd = process.cwd(), config = soloConfig()) {
       (argv.length === 4 || (argv.length === 6 && argv[4] === '--tsBuildInfoFile' &&
         /^\.deploy-temp\/[\w/-]+\.tsbuildinfo$/.test(nativePath(argv[5]))))
   }
-  return lanes.trees.has(lane) && nativePath(cwd) === lanes.trees.get(lane) &&
-    !!parent && /^\d{3}-types-[a-f0-9]{10}-[a-f0-9]{8}$/.test(label) &&
-    label.startsWith(lane+'-') && label.endsWith('-'+parent.slice(0,8)) &&
-    argv.length === 3 && argv[0] === 'node' && argv[1] === '--max-old-space-size=12288' &&
+  if (!lanes.fullTypes.length && !lanes.landing) return false
+  trees ??= laneTrees(lanes.main)
+  const tree = treeFor(lanes, trees, lane)
+  // The heap flag is the 12288 MiB default or a declared lower cap (typesRun).
+  return (lanes.fullTypes.includes(lane) || lanes.landing && !!trees.landing?.includes(lane)) && tree !== undefined &&
+    nativePath(cwd) === lanes.folder(tree) &&
+    !!parent && /^\d{3,4}-types-[a-f0-9]{10}-[a-f0-9]{8}$/.test(label) &&
+    label.startsWith(lane+'-') && label.endsWith('-'+parent.slice(0,8)) && !!typesRun(argv) &&
     nativePath(argv[2]) === lanes.main + '/.deploy-temp/gate-' + id + '/next-16-typecheck.cjs'
 }
 
 // No label, job type or optional flag alone grants a smaller reserve.
-// Match the shared sweep or detached launcher exactly.
-function soloCapacity(ticket,args,cwd=process.cwd(),scripts,config=soloConfig()) {
+// Match the shared sweep or detached launcher exactly. A new or moved tree is a lane card edit.
+function soloCapacity(ticket,args,cwd=process.cwd(),scripts,trees,config=soloConfig()) {
   const {lane,label,parent} = ticket || {}
   const lanes = soloLanes(config)
-  const assigned = lanes.trees.get(lane)
-  if (!assigned || !lanes.suite.includes(lane) && !lanes.walkBuild.includes(lane)) return
+  if (!lanes.suite.length && !(lanes.walkBuild === true || lanes.walkBuild.length)) return
+  trees ??= laneTrees(lanes.main)
+  const tree = treeFor(lanes, trees, lane)
+  if (tree === undefined || typeof label !== 'string') return
+  const assigned = lanes.folder(tree)
   const here = nativePath(cwd)
   if (args[0] === '--landing-build') {
-    if (!lanes.walkBuild.includes(lane) || here !== assigned || !parent ||
-        /^(\d+)-walk-build-[a-f0-9]{10}-[a-f0-9]{8}$/.exec(label)?.[1] !== lane || !label.endsWith('-'+parent.slice(0,8))) return
+    if (!(lanes.walkBuild === true || lanes.walkBuild.includes(lane)) || here !== assigned || !parent ||
+        !label.startsWith(lane+'-walk-build-') ||
+        !/^\d{3,4}-walk-build-[a-f0-9]{10}-[a-f0-9]{8}$/.test(label) || !label.endsWith('-'+parent.slice(0,8))) return
     const next = ['node','--max-old-space-size=12288','node_modules/next/dist/bin/next','build','--experimental-build-mode']
     const expected = ['--walk-build',...next,'compile','--next-stage',...next,'generate']
     if (args.length === expected.length + 2 && expected.every((arg,i) => args[i+2] === arg)) return 'walk-build'
     return
   }
   if (!lanes.suite.includes(lane)) return
-  const group = /^(\d{3})-blueprints-([a-f0-9]{10}-[a-z0-9]+)$/.exec(label)
+  const group = /^(\d{3,4})-blueprints-([a-f0-9]{10}-[a-z0-9]+)$/.exec(label)
   if (group?.[1] !== lane || args[1] !== 'npm.cmd' || args[2] !== 'run' ||
       args[3] !== 'test:blueprints' || args[4] !== '--') return
   const isolated = here !== assigned
@@ -320,6 +401,21 @@ function soloCapacity(ticket,args,cwd=process.cwd(),scripts,config=soloConfig())
 async function main(args, onChild, decision, ticket) {
   const root = resolve(__dirname, '../..')
   const label = (process.env.ACP_GATE_LABEL || 'heavy').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0,100)
+  // --wait-until=<ISO time>: a RAM shortfall before admission waits (exit 76 to
+  // gate-slot.sh, which keeps the ticket and polls) until that time, then 75.
+  // A bad time (none, no zone, more than 12 hours ahead) is a usage error: 2, as in gate-slot.sh.
+  let wait = {}
+  if (/^--wait-until=/.test(args[0] ?? '')) {
+    const text = args[0].slice('--wait-until='.length)
+    args = args.slice(1)
+    try {
+      wait = { until: waitUntil(text) }
+      if (args[0] === '--restartable') throw Error('--wait-until is for queued heavy jobs, not --restartable helpers')
+    } catch (error) {
+      console.error('gate-slot: ' + error.message)
+      return 2
+    }
+  }
   if (args[0] === '--restartable') {
     const [,distance,shell,...argv] = args
     return supervise(root,label,Number(distance),()=>startHelper(shell,argv))
@@ -336,8 +432,8 @@ async function main(args, onChild, decision, ticket) {
   let tscLane = false
   if (gate && ticket?.label === label) {
     const config = soloConfig()
-    if (stages.length === 1) gate.fullTypes = fullTypes(ticket, argv, process.cwd(), config)
-    gate.capacity = soloCapacity(ticket, args, process.cwd(), undefined, config)
+    if (stages.length === 1) gate.fullTypes = fullTypes(ticket, argv, process.cwd(), undefined, config)
+    gate.capacity = soloCapacity(ticket, args, process.cwd(), undefined, undefined, config)
     tscLane = soloLanes(config).tsc.has(ticket.lane)
   }
   // The head may wait for a helper to acknowledge a pause while Bash is
@@ -351,23 +447,46 @@ async function main(args, onChild, decision, ticket) {
     // exact solo command here, keeping the prior peak key for each checker.
     const types = gate?.fullTypes ? [tscLane ? 'typescript' : 'build-types'] :
       stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
-    for (const [index, stage] of stages.entries()) {
-      const type = types[index]
-      const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
-      const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
-      const code = await withMemory(root, name, type,
-        (observe, stopGiB, stats) => timedStage(type, () => {
-          if (stats) ticket.typeMemory = stats
-          return run(shell, stage, freemem, 250, observe, stopGiB, onChild, stats)
-        }),
-        freemem, undefined, gate, {following: types.slice(index + 1)})
-      if (code) return code
-    }
-    return 0
+    return await runStages({ root, label, stages, types, gate, wait, start: (stage, observe, stopGiB, stats) => {
+      if (stats) ticket.typeMemory = stats
+      return run(shell, stage, freemem, 250, observe, stopGiB, onChild, stats)
+    } })
   } finally { clearInterval(heartbeat) }
+}
+// Each stage is its own gate job under one reservation. Only the first may wait (--wait-until):
+// a later stage holds the exclusive turn, so a shortfall there is a refusal at once, never a wait.
+async function runStages({ root, label, stages, types, gate, wait = {}, start, free = freemem, disk = {} }) {
+  for (const [index, stage] of stages.entries()) {
+    const type = types[index]
+    const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
+    const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
+    const code = await withMemory(root, name, type,
+      (observe, stopGiB, stats) => timedStage(type, () => start(stage, observe, stopGiB, stats)),
+      free, undefined, gate, {...disk, following: types.slice(index + 1)},
+      stageHeap(type, stage), index ? {} : wait)
+    if (code) return code
+  }
+  return 0
 }
 if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { main, run, launch, startHelper, queueGate, groupBytes, timedStage, fullTypes, soloCapacity }
+module.exports = { main, run, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
+  stageHeap, runStages }
+// The lane-to-tree map comes from the lane cards (heavy-priority.cjs cards, treeOf): lane -> tree number for
+// each main-repository card (no repo field) whose tree is a 3-digit lane folder (acp-lane-<NNN>, as treeOf
+// places it); any other card is skipped. trees.landing lists the lanes of the landing card (track 'landing').
+function laneTrees(root, list = cards(root)) {
+  const trees = new Map(), landing = []
+  for (const card of list) {
+    if (card.repo !== undefined) continue
+    const tree = /(?:^|\/)acp-lane-(\d{3})$/i.exec(treeOf(card, root) ?? '')?.[1]
+    if (!tree) continue
+    trees.set(card.lane, Number(tree))
+    if (card.track === 'landing') landing.push(card.lane)
+  }
+  trees.landing = landing
+  return trees
+}
+module.exports.laneTrees = laneTrees

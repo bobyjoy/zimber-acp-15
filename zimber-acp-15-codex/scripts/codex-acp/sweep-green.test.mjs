@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process'
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync,appendFileSync} from 'node:fs'
 import {dirname,join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
-import {inputKey,reuse,certify,firstFailure,watchBatch} from './sweep-green.mjs'
+import {inputKey,keyedEnv,reuse,certify,firstFailure,watchBatch} from './sweep-green.mjs'
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(),'acp-sweep-'))
@@ -51,6 +51,16 @@ test('tracked text readers, config, unknowns, local runtime, effective env and e
   assert.notEqual(prev,withLog)
   assert.notEqual(key({definition:['test:other']}),prev)
   assert.notEqual(key({env:{SECRET:'different'}}),prev)
+  // The shell a chain was started from (its folder, nesting, last command) never voids earlier passes.
+  assert.equal(key({env:{SECRET:'private',PWD:'/a',OLDPWD:'/b',_:'/usr/bin/node',SHLVL:'2'}}),prev)
+  assert.notEqual(key({env:{SECRET:'private',PWD:'/a',NODE_OPTIONS:'--x'}}),prev)
+  // Session ids, pids and tokens of the editor and agent: a changed value never voids a pass, a name that appears or goes does.
+  const session=key({env:{SECRET:'private',CLAUDE_CODE_SESSION_ID:'a',VSCODE_PID:'1'}})
+  assert.equal(key({env:{SECRET:'private',CLAUDE_CODE_SESSION_ID:'b',VSCODE_PID:'2'}}),session)
+  assert.notEqual(session,prev)
+  assert.notEqual(key({env:{SECRET:'private',CLAUDE_CODE_SESSION_ID:'a'}}),session)
+  assert.notEqual(key({env:{SECRET:'private',CLAUDE_CODE_SESSION_ID:'a',VSCODE_PID:'1',VSCODE_IPC_HOOK:'x'}}),session)
+  assert.deepEqual(keyedEnv({b:'2',PWD:'/x',Shlvl:'1',CLAUDE_PID:'9',vscode_x:'y',A:'1'}),[['A','1'],['CLAUDE_PID','*'],['b','2'],['vscode_x','*']])
   write('node_modules/vitest/vitest.mjs','changed')
   assert.notEqual(key(),prev)
   write('untracked.ignored','?')

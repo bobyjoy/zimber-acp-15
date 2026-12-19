@@ -1,6 +1,9 @@
 import test from 'node:test'
+import {frameworkFile} from './layout.mjs'
 import assert from 'node:assert/strict'
-import {localGroups, chain, testEnv, checkSweepDisk} from './sweep-run.mjs'
+import {readFileSync} from 'node:fs'
+import {createRequire} from 'node:module'
+import {localGroups, chain, testEnv, checkSweepDisk, ledgerRun} from './sweep-run.mjs'
 import {assess} from './acceptance.mjs'
 
 // The original project's package.json scripts this test needs (a fixture, so the test runs without the app).
@@ -19,6 +22,35 @@ test('chains original local scripts only, preserving whole groups with full Blue
   const [user] = localGroups({sets:[mainPc('user-media')]},scripts).commands
   assert.equal(user.type,'vitest:user-media')
   assert.deepEqual(user.args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.user-media.config.ts'])
+})
+
+test('the gate keys a sweep run by its worker count and the receipt reads the peak under that key', () => {
+  const require = createRequire(import.meta.url)
+  const {jobType, peakKey} = require(frameworkFile('heavy-memory.cjs'))
+  const {stageHeap} = require(frameworkFile('heavy-run.cjs'))
+  const {commands} = localGroups(plan,scripts)
+  // The flags main() appends to every sweep command (one worker).
+  const keys = commands.map(c => {
+    const argv = [...c.args,'--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000','--reporter=default',
+      '--reporter=json','--outputFile.json=.deploy-temp/624-batch-abcdef0123-mxr41dzp/'+c.name+'.json']
+    const type = jobType(false,argv)
+    return [type,peakKey(type,stageHeap(type,argv))]
+  })
+  assert.deepEqual(keys,[['test:agent','test:agent@workers1'],['test:blueprints:b','test:blueprints:b@workers1'],
+    ['vitest:owner-fixes','vitest:owner-fixes'],['test:blueprints','test:blueprints@workers1']])
+  const label = '624-agent-abcdef0123-mxr41dzp', peak = {bytes:1000, stopped:false, label}
+  const job = {label, type:'test:agent', peakKey:'test:agent@workers1', code:0}
+  const command = ['bash','gate',label,'npm.cmd','run','test:agent','--','--maxWorkers=1']
+  assert.deepEqual(ledgerRun({peaks:{'test:agent@workers1':peak,'test:agent':{bytes:5,label:'other'}},last:job},'test:agent',label,command),
+    {job,peak})
+  // Another job's finish overwrote ledger.last: the key still comes from this run's command, so the peak is found.
+  const other = {label:'other-job', type:'vitest:owner-fixes', code:0}
+  const taken = ledgerRun({peaks:{'test:agent@workers1':peak},last:other},'test:agent',label,command)
+  assert.equal(taken.peak,peak)
+  assert.equal(taken.job,null)
+  // A job without a key part reads its type; another run's job or peak is no receipt.
+  assert.equal(ledgerRun({peaks:{'test:agent':peak},last:{label,type:'test:agent'}},'test:agent',label).peak,peak)
+  assert.deepEqual(ledgerRun({peaks:{'test:agent@workers1':peak},last:{label:'x'}},'test:agent',label),{job:null,peak:null})
 })
 
 test('rejects arbitrary commands, lifecycle hooks and partial or overlapping sets before launching', () => {

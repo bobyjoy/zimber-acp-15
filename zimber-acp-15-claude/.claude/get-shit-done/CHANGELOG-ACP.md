@@ -5,6 +5,75 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.16 to 1.11.2-acp.24 (2026-12-19; public Zimber ACP 16.0)
+
+The tracks. Plans land into long-lived track branches after only the tests their changed paths reach, and each track
+reaches dev once a day in one landing that runs the heavy gates once. This package condenses the source project's nine
+entries into one: they named its lanes, phases, dates and costs. The source's track tools (`track-land.mjs`,
+`track-train.mjs`, `track-sort.mjs`, `worktree-cleanup.mjs` and their tests) are not shipped: they are built on that
+project's lanes, trees and folder layout. WHATS-NEW-IN-16.md lists what each one enforces.
+
+### Architecture eras
+
+| Era | Claude half (GSD-ACP) | Codex half | Public package | How a plan reaches dev |
+|-----|-----------------------|------------|----------------|------------------------|
+| Old way | up to 1.11.2-acp.15 | up to 1.11.2-acp.15-codex | up to 15.6 (tag v15.6) | each plan's lane lands straight into dev |
+| Tracks | from 1.11.2-acp.16 | from 1.11.2-acp.16-codex | from 16.0 | plans land into a track; each track reaches dev in one daily landing |
+
+Going back to the old way: install the package at tag v15.6 and remove `home` from the lane cards.
+
+### Changed (tools shipped in this package)
+
+- Lane cards carry a `home` (absent = dev) and every gate tool reads lanes, trees and homes from the cards, never from a
+  fixed table: `heavy-priority.cjs` (cards, trees, homes; nearest-lane priority and the stall breaker; a memory shortfall
+  before admission waits until a set time instead of failing), `heavy-run.cjs` (lane trees from the cards; which lanes may
+  run full types, the slowest suite or a walk build alone is the `ACP_SOLO_LANES` setting), `lane-admission.mjs`,
+  `phase-progress.mjs`, `watch-receipt.mjs` and `delivery-alarm.mjs` (the lanes from the cards, an old list only as a
+  fallback). action: a phase lane's card names its home before its next plan lands into a track
+- `sweep-catchup.mjs`: the catch-up keeps passes across record commits, follows the card's home, and `--train` carries a
+  riding track's pass into the daily landing; `sweep-readers.mjs`: framework prose, exchange packets, `AGENTS.md` and the
+  gate's shell scripts are narrow inputs, reach facts are keyed by blob and path and keep the dot of a dot folder, a change
+  set that touches only `.planning/` is a record that runs no test unless a test reads that file by name. action: none
+- `heavy-memory.cjs`: a package's own suite (`npm --prefix PKG test`) and a suite's worker count get their own peak keys; a
+  whole type check keeps its own key; `heavy-run.cjs` declares a type-check run's heap cap and part (`typesRun`).
+  `heavy-tsc-changes.cjs --tests` also checks changed typed tests that tsconfig includes. action: the early changed-types
+  step runs with `--tests`
+- `acceptance.mjs`: the walk pause has an off switch, dev's committed `.planning/config.json` with `"acp_off":
+  ["walk-pause"]`. `heavy-jobs.mjs`: a process that starts up to 2 s after its stamp is the same process. action: none
+- `gate-slot.sh`: a copy in another tree hands the same arguments to the main checkout's copy once, so one queue has one
+  order; the main checkout is `ACP_MAIN_REPO`. action: set `ACP_MAIN_REPO` where the default does not fit
+
+### Changed (rule text)
+
+- `references/coordinator.md`: new section Tracks and the daily landing (a plan lands into its track by the bounded check;
+  the self tick acts on JOIN, NEXT LANDING, SYNC, HOLD and ALARM lines; a red on the landing branch drops one track, never
+  the whole landing; a request names its track; another repository's track rides only with its session's yes). The day:
+  repairs go to helpers too (rule 2); an idle machine with eligible work gets it the same round, and the second machine
+  takes checked light-gate plans as a free lane (rule 4); the self tick runs the track tick, the worktree cleanup and, once
+  a day, the measures (rule 6); a rule found broken is fixed where the behaviour comes from (rule 7). Landing: merged
+  worktrees go by script, one per tick (rule 8); the candidate sha goes on the card before a landing check is queued, and
+  the landed notice names the next lane (rule 9); dev-homed lanes still ride a landing train, and a LANDED card write
+  refreshes the pass time, merge sha and landed candidate (rule 10). Reviews: a narrow re-check reads the revision diff
+  only; record commits are batched per event. A failed, refused or guard-stopped heavy run is classified when its exit
+  arrives; a second refusal of the same class ends those inputs. action: a coordinating session reads coordinator.md once
+- `references/standard-brief.md`: rule 1 (a small test outside the gate follows the project's no-slot rules; a gate test
+  filter holds no `|`, space, `[`, `*` or `?`; the early changed-types step runs with its tests option), rule 5 (throwaway
+  trees go by the cleanup tool), rule 13 (a walk-script or checker fix proves the changed interaction with a cheap failing
+  test before an expensive retry), new rule 16 (a brief names the plan's track and home; the lane takes in its track) and
+  rule 17 (edit as you go: one finding checked, edited and recorded before the next). action: briefs name the track
+- `references/read-contract.md` and `agents/gsd-planner.md`: on a track lane the END is the track landing check plus the
+  checks the project runs at every END; whole configs, whole types and the build run once at the daily landing. Gate
+  economy: mutants only for money, data, core-output or safety code; no new file fingerprints (a test pins behaviour, never
+  a hash or line count of a source file); an existing pin is re-taken as before. action: plans written from now on
+- Codex: `.planning/codex/` (`ACP-FOR-CODEX.md` is not shipped; this package's `zimber-acp-15-codex/` cards and
+  TEST-RULES.md carry the same rules). action: none
+
+### Known issues (open in the source at this version)
+
+- landing-time and acceptance read a pass time without its sha, so a reopened lane can read green.
+- The reach does not follow an unknown alias, a config's setupFiles or globalSetup, or files read by non-fs APIs.
+- The gate prices a selected-files test run at the whole config's peak.
+
 ## 1.11.2-acp.15 (2026-12-18)
 
 Rule text only; the tool fixes of the same day (memory wait, retest by impact after a lane's own fix, the reuse key, the

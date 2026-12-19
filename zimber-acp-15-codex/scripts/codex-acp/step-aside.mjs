@@ -3,6 +3,7 @@ const hour=3600000, limit=70_000_000
 export const dayStart=now=>Math.floor((now+3*hour)/(24*hour))*24*hour-3*hour
 const sameDay=(a,b)=>dayStart(a)===dayStart(b)
 const stamp=t=>new Date(t+3*hour).toISOString().slice(5,16).replace('T',' ')
+// A history row cannot assert a verified result by writing a JSON flag.
 
 // A pass is progress once per check and input. Skip cached and control runs,
 // partial results, and newer copies of the same proof.

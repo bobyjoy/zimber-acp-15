@@ -13,6 +13,15 @@ function regular(path) {
   return readFileSync(path)
 }
 
+// Shell bookkeeping (the folder a chain was started from, nesting depth, last command) cannot change
+// a result; keyed, it voided every earlier pass whenever a chain was relaunched from another shell.
+// Session ids, pids, sockets and tokens of the editor and agent change per session: the name is keyed
+// (its presence may change tool behaviour), never the value.
+export function keyedEnv(env) {
+  return Object.keys(env).filter(key=>!/^(?:PWD|OLDPWD|_|SHLVL)$/i.test(key)).sort()
+    .map(key=>[key,/^(?:CLAUDE|VSCODE_)/i.test(key)?'*':env[key]])
+}
+
 export function inputKey({cwd,sha,env,tools,definition}) {
   try {
     const git = (...args) => execFileSync('git',['--no-replace-objects',...args],{
@@ -43,7 +52,7 @@ export function inputKey({cwd,sha,env,tools,definition}) {
       }
     }
     return digest(JSON.stringify([appVersion(cwd,sha),tree,cwd,definition,local,process.execPath,
-      process.versions,process.platform,process.arch,Object.keys(env).sort().map(key=>[key,env[key]])]))
+      process.versions,process.platform,process.arch,keyedEnv(env)]))
   } catch { return null }
 }
 

@@ -1,8 +1,10 @@
 // One local handoff notification. Never read a worker message as instructions.
 import { watch, lstatSync, readFileSync, realpathSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import {frameworkFile} from './layout.mjs';
 import { spawnSync } from 'node:child_process';
 import { resolve, dirname, basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const dev = fileURLToPath(new URL('../../', import.meta.url));
 const localKey = /^(?!501-)[1-9]\d{2,3}-(?=.{1,80}$)[A-Z0-9]+(?:-[A-Z0-9]+)*$/;
@@ -143,27 +145,72 @@ export function guardedSignal({key, start}, thread, root, kind, send = queue) {
 
 // Order 16: only capacity signals use the coordinator transport. A terminal receipt
 // is a lane-local pickup request, not permission to release a claim or run anything.
-const lanes = new Map(Object.entries({
+// the owner of a tree comes from the lane cards (main-repository cards with a 3-digit tree); the old fixed map
+// stays as a fallback, an entry applying only while no card of its lane exists.
+export const LEGACY_TREE_LANES = Object.freeze({
   494:'617',496:'632',497:'625',498:'628',499:'624',502:'627',
   505:'629',506:'631',507:'626',509:'633',511:'633'
-}));
-const phases = new Set([...lanes.values(),'9326']);
+});
+const { cards: readCards } = createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'));
+let override = null;
+// The test door: a map (or object) of tree to lane or [lanes] replaces the card-derived one until reset with null.
+export function setTreeLanes(map) {
+  if (map === null || map === undefined) { override = null; return; }
+  const entries = map instanceof Map ? [...map] : Object.entries(map);
+  override = new Map(entries.map(([tree, v]) => [String(tree), [].concat(v).map(String)]));
+}
+// Map tree to [lanes] from main-repository cards with a 3-digit tree.
+export function treeLanesFrom(root) {
+  const out = new Map();
+  for (const card of readCards(root)) {
+    if (card.repo !== undefined || !/^\d{3}$/.test(String(card.tree ?? ''))) continue;
+    const lane = String(card.lane);
+    const list = out.get(String(card.tree)) ?? [];
+    if (!list.includes(lane)) list.push(lane);
+    out.set(String(card.tree), list);
+  }
+  return out;
+}
+function treeOwners() {
+  let derived, known;
+  try {
+    derived = override ?? treeLanesFrom(dev);
+    known = new Set(override ? [...override.values()].flat() : readCards(dev).map(c => String(c.lane)));
+  } catch { derived = override ?? new Map(); known = new Set([...derived.values()].flat()); }
+  const out = new Map([...derived].map(([t, l]) => [t, [...l]]));
+  for (const [tree, lane] of Object.entries(LEGACY_TREE_LANES)) {
+    if (known.has(lane)) continue;
+    const list = out.get(tree) ?? [];
+    if (!list.includes(lane)) list.push(lane);
+    out.set(tree, list);
+  }
+  const lanes = new Set([...out.values()].flat(), ['9326']);
+  return { owners: out, phases: lanes };
+}
+const phasesNow = () => treeOwners().phases;
 export function ownerLane(key) {
   if (typeof key!=='string') throw Error('Invalid receipt key');
   if (oldKey.test(key)) {
     const phase=key.split('-')[3];
-    if (phases.has(phase)) return phase;
+    if (phasesNow().has(phase)) return phase;
   } else if (localKey.test(key)) {
     const [tree,first]=key.split('-');
     // 512 is a shared isolated mirror; never infer its owner from the tree alone.
-    const lane=tree==='512' ? ({624:'624',626:'626',ITEMX:'9326',9326:'9326'})[first] : lanes.get(tree);
-    if (lane && (!phases.has(first) || first===lane)) return lane;
+    if (tree==='512') {
+      const lane=({624:'624',626:'626',ITEMX:'9326',9326:'9326'})[first];
+      if (lane && (!phasesNow().has(first) || first===lane)) return lane;
+    } else {
+      const {owners,phases}=treeOwners(), list=owners.get(tree) ?? [];
+      // One owner, as before; two or more: only the key's own lane when it is one of them.
+      const lane=list.length===1 ? list[0] : list.includes(first) ? first : undefined;
+      if (lane && (!phases.has(first) || first===lane)) return lane;
+    }
   }
   throw Error('Invalid or ambiguous receipt owner');
 }
 
 function inbox(root,lane) {
-  if (!phases.has(lane)) throw Error('Invalid lane');
+  if (!phasesNow().has(lane)) throw Error('Invalid lane');
   let path=join(root,'.deploy-temp');
   direct(path);
   for (const piece of ['lane-inbox',lane]) {

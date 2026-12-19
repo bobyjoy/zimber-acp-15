@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # From the lane root in Git Bash, during the exclusive landing window.
-# Reproduce 629 at cfc91c0d65. Keep the same .next output across all three stages.
+# Reproduce a lane's landing build at its tip. Keep the same .next output across all three stages.
 set -euo pipefail
 
 lane=${1:?Usage: bash scripts/framework/landing-build.sh <lane>}

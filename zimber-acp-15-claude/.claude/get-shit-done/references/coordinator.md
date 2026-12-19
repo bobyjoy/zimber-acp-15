@@ -1,25 +1,39 @@
-# Coordinator rules (GSD-ACP acp.15)
+# Coordinator rules (GSD-ACP acp.20)
 
 The coordinating session (the one that lands lanes on the home branch and talks to the owner) reads this once per session.
 Numbers, paths and tool commands are the project's: `.planning/ACP-SETUP.md`. Each rule gives its reason in one clause.
-Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was adopted, adapted or rejected).
+Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was adopted, adapted or rejected) and acp.16 (tracks).
 
 ## The day
 
 1. Start fresh at each compaction or once a day: `/gsd:pause-work`, then `/clear` and `/gsd:resume-work`; the digest and the
    progress cards carry the state, because a long context re-reads its own history on every turn.
-2. Read verdicts and paths, never raw evidence: inspection, research and long reads go to helpers, because the coordinator's
-   context is the most expensive one.
+2. Read verdicts and paths, never raw evidence: inspection, research, long reads and repairs (a code or test edit, however
+   small, and its reruns) go to helpers under a brief, because the coordinator's context is the most expensive one and a
+   brief carries the run limits a direct rerun skips (seen in the source project: test repairs done by the coordinator broke the light-row limit
+   twice and raised its token share from 9% to 34%).
 3. Finish started plans first: fewest plans left first, land before starting, no more open phases than the cap (ACP-SETUP),
    one new phase per landing, and plan a phase only when a lane is free to build it, because open work ages while new work
    starts. A phase landed in parts stays open and counts against the cap; its leftover plans are its next lane, ahead of any
    new phase, because leftovers nobody owns keep the count above the cap.
-4. Use every machine: light suites at an exact SHA go to the second machine (sweep-plan splits the sets); builds, whole type
-   checks and walks stay on the main one; an idle machine is reported with its reason. Keep the antivirus off the work: its
+4. Use every machine: light suites at an exact SHA go to the second machine (sweep-plan splits the sets), and when none are
+   waiting, the next checked plan whose gates are light (the second machine counts as a free lane for rule 3, so such a plan
+   is written ahead for it); builds, whole type checks and walks stay on the main one. The self tick prints every machine as
+   busy (with what) or idle (since when), and an idle machine with eligible work gets it in the same round, because the
+   second machine sat idle 20 hours while this rule only said to report it. Keep the antivirus off the work: its
    live scan of the project and lane folders slows every test, build and install, so those folders are excluded by pattern
    (new lanes covered without a new admin step) while download and temp folders stay scanned; measure its CPU before and
    after, and the owner approves the change (an admin setting, folders in ACP-SETUP).
 5. Light work (planning, coding, reviews, reading) never waits for memory or the gate, because only heavy runs need them.
+   A small test outside the gate follows the no-slot rules in ACP-SETUP word for word (standard-brief rule 1).
+6. The self tick (every 30 minutes) runs `node scripts/codex-acp/track-train.mjs --tick` and acts on its lines (Tracks and
+   the daily landing, rule 2) and runs the worktree cleanup (Landing a lane, rule 8); once a day it also reads
+   `track-train.mjs --measures` and the board (`.planning/TRACKS.md`), because a script decides when a track is ready and the
+   measures show whether the track flow saves the heavy hours and tokens it should.
+7. A rule found broken is fixed where the behaviour comes from: a line the self tick prints, the brief's opening line
+   ("Standard rules: ..." in every brief, standard-brief), or the tool's guard; new rule text only when none of those can
+   carry it, because rules the routine never printed changed nothing (seen in the source project: rule 4 stood while the second machine idled; the
+   tick never ran the track tick of rule 6; briefs that left out the standard-rules line skipped the light-row and wait rules).
 
 ## Landing a lane
 
@@ -42,27 +56,75 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
    speed shows in every report. Speed comparisons count like with like (test rounds per landing, retried groups and their
    minutes), never batches or jobs. At the weekly threshold only the nearest merge continues; the other lanes save by path,
    update their cards and stop.
-8. Retire a merged lane's worktree without asking: full ancestry in the home branch, a clean tree, no running job, its evidence
-   archived, a node_modules junction removed first (rmdir, never a recursive delete), one tree at a time. Another session's
-   tree needs the owner. Disk space is a shared floor.
+8. Merged worktrees go by script: the self tick runs a cleanup tool (the source project's `worktree-cleanup.mjs`, not included in this package; one tree per run:
+   its tip in its home, a clean tree, on no active card, idle past the cleanup hours, no running job; evidence kept,
+   junctions unlinked first, never a recursive delete) and passes on its one line only when it removed something ("CLEANUP
+   removed TREE, free disk N GB"); `--dry` is for a person asking why a tree stays, never for the tick. Another session's tree
+   needs the owner. Disk space is a shared floor, and a landed lane's folder only duplicates the checkout.
 9. Only the lane holding the landing turn runs the heavy gates (full sweep, the slowest browser-test configs, walk build,
    whole types). Ready lanes behind it keep their cheap checks green and wait, because every landing ahead of them would
    expire heavy evidence anyway.
    A yielding lane withdraws its waiting tickets through the gate (a signal to the waiting gate, which records them as
    withdrawn), never by killing processes, and its workers submit nothing, recovery included, until the turn passes: a
-   worker that recovers a vanished job undoes the hold.
-10. Landing train: lanes that are ready when a turn starts ride on it (at most the train size in ACP-SETUP). The turn holder
-   merges them into its branch (their owners resolve any conflict first), runs the gates once and lands them as one merge. A
-   red goes to the lane whose paths the failing group reads (sweep-catchup impact); that lane leaves the train, and the
-   others keep the green groups, because one gate round per train replaces one round per lane.
+   worker that recovers a vanished job undoes the hold. Before a landing check is queued, the coordinator writes the new
+   candidate sha and its remaining checks into the lane card in one commit, because the priority reader ranks only a card
+   whose sha matches (a lane queued on a card naming its previous plan, and nine tickets were withdrawn by hand). At a
+   landing, the "landed" notice names the next lane; that lane sends its catch-up sha before it queues anything, and the
+   other lanes resume queueing only after that sha is on its card, because the gate grants the turn only when the card sha
+   equals the branch head (seen in the source project: a catch-up lost its turn to a heavy job queued six seconds earlier).
+10. Landing train: a lane whose card names a track as its home lands into that track and reaches the home branch with the
+   daily landing (Tracks and the daily landing), the train for tracks. A lane whose home is the home branch still rides a
+   train: lanes ready when a turn starts ride on it (at most the train size in ACP-SETUP); the turn holder merges them into
+   its branch (their owners resolve any conflict first), runs the gates once and lands them as one merge; a red goes to the
+   lane whose paths the failing group reads (sweep-catchup impact), that lane leaves the train, and the others keep the green
+   groups, because one gate round per train replaces one round per lane. A card's LANDED write refreshes suitesPassedAt,
+   mergeSha and landedCandidate, because a lane landing twice kept its first landing's values (seen in the source project: observers measured
+   2235 minutes from green to merge instead of 276).
 11. A red file that passes alone on the same SHA (load red), or fails the same way on the home branch (base red), reruns alone
    and goes on the card; it does not restart the round, because neither red comes from the lane.
 
-## Catching up with the home branch
+## Tracks and the daily landing
 
-1. A lane merges the home branch daily, when the home branch touched files the lane shares, and once more at its landing
-   turn before its full gates; check 0 is that the tested HEAD contains the home branch. A daily merge runs only the cheap
+A track is a long-lived branch that collects the landed plans of one area. The tracks, their trees, the landing card and its
+numbers are in ACP-SETUP; each track's state is on the generated board, `.planning/TRACKS.md`. A lane card without a home
+lands on the home branch as before. The commands below are the source project's (`track-land.mjs`, `track-train.mjs`,
+`sweep-catchup.mjs --train`); the source project's track tools are not in this package: WHATS-NEW-IN-16.md says which ship and what each enforces, so a project with its own tools
+keeps the same steps.
+
+1. A phase lane's card names its home, a track branch. A plan lands into its track by
+   `node scripts/codex-acp/track-land.mjs --run LANE SHA` (the test files its changed paths reach, through the gate, with a
+   receipt), then `--land LANE SHA` (a --no-ff merge in the track's tree), never into the home branch, because the bounded
+   reach costs minutes and the daily landing's full sweep backs it up.
+2. Tracks reach the home branch only by the daily landing. The self tick runs `node scripts/codex-acp/track-train.mjs --tick`
+   every 30 minutes and acts on its lines, because the script decides when a track is ready and the coordinator only acts:
+   - JOIN and NEXT LANDING: `track-train.mjs --start` (the landing branch in the landing tree, the joining tracks merged
+     oldest first); `node scripts/codex-acp/sweep-catchup.mjs --train` with the list it prints; the landing gate chain once
+     in the landing tree, at the heavy slot's turn; the home branch takes the landing branch in the main checkout with
+     `git merge --no-ff`, between gate chains; `track-train.mjs --land-record SHA` with the merge, whose ON lines become the
+     owner's notice. The landing's agent tokens get one TOKEN-LEDGER row named after the landing branch.
+   - SYNC: `track-train.mjs --sync ID` (the track takes in the home branch: a clean merge or an abort, then its bounded
+     check). A SYNC line for a track whose card says ownSession goes to that session by message: the coordinator never
+     merges in another session's checkout.
+   - HOLD: the named fix (a half-built plan, a red or untested tip, an owner-only step).
+   - ALARM: find the stall (a track met the landing rule a day ago and no landing started, or no plan landed into any
+     track for the alarm hours).
+3. A red on the landing branch: `track-train.mjs --blame FILE` names the track whose change reaches the file; `--drop ID`
+   and run again, or the base-red rule (Landing a lane, rule 11). When the home branch is red at the base but FILE passes on
+   its tip, `--blame FILE --dev-green RECEIPT` (the gate receipt of that run of FILE, code 0 at the tip) places the red,
+   because one red drops one track, never the whole landing.
+4. A new request: the reply names its track in one line (the owner may correct it); its todo carries `track: ID`; its worker
+   runs in that track's tree. A request for a track another session owns (ACP-SETUP) goes to that session by message. A
+   sorted plan still gets its plan check when it is next in its track, because sorting is not a review.
+5. Another repository's track rides only with its session's yes (the card's rideYes, the tip sha it agreed to), because that
+   session freezes its tree for the landing.
+
+## Catching up with the home
+
+1. A lane merges its card's home daily (a plan lane takes in its track; a track takes in the home branch by
+   `track-train.mjs --sync` after each daily landing), when the home touched files the lane shares, and once more at its
+   landing turn before its full gates; check 0 is that the tested HEAD contains the home. A daily merge runs only the cheap
    checks (changed-file types, the lane's own tests), because heavy evidence from a waiting lane expires at the next landing.
+   Rules 2 and 3 hold the same for a lane taking in its track and a track taking in the home branch.
 2. Framework prose and record-only commits (rule text under `.claude/`, `scripts/framework/`, `scripts/codex-acp/`,
    `.planning/`, the exchange folders) do not expire a lane's test evidence; product and mixed commits do, because rule edits
    move the home branch far more often than code. A change to the gate tools themselves resets saved passes once, since a
@@ -77,12 +139,20 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
 ## Reviews and evidence
 
 1. One check, one narrow re-check of the fixes, then the coordinator rules. Block only wrong user-visible behaviour, a money,
-   data or security risk, or a failed required test, because review rounds delayed merges more than they caught.
+   data or security risk, or a failed required test, because review rounds delayed merges more than they caught. The narrow
+   re-check's brief gives the revision's diff and the findings it answers; it reads code only at the lines the diff cites,
+   never the whole plans again, because a re-check told to read five plans cost 251k tokens.
+   Small exact fixes a re-check names are applied and read back by the coordinator's diff read, not checked a third time.
 2. A new correction plan needs a failed real acceptance check AND a changed approach; otherwise the fix stays on the plan's
-   progress card. When records outgrow code over a day (the ratio: ACP-SETUP), cut process first.
+   progress card. When records outgrow code over a day (the ratio: ACP-SETUP), cut process first; record commits are
+   batched per event (the card, the ledger and the todo in one commit), because the ratio counts commits.
 3. The phase verifier maps each requirement to evidence; an extra independent review only for core-output, money, data or
    security changes.
 4. Every reported gate carries its command, exit code, counts, log path and first failure verbatim, because summaries hid causes.
+5. A failed, refused or guard-stopped heavy run is classified (load, base, lane, tool or memory class) in the turn its exit
+   arrives, before the rest of its batch finishes, and the self tick lists it until a later pass of the same label; the same
+   inputs are never resubmitted after a second refusal of the same class, because a type-check failure at 08:04 got its
+   corrected retry at 08:46, and 27 identical refusals and an 8-round retry loop each cost hours.
 
 ## Lane cards and signals
 
@@ -99,8 +169,10 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
 5. The home branch stays green: the author of a new red fixes it at once, else it is the coordinator's next task, never parked
    in a to-do that every lane rediscovers. A control run on the home branch only when a red appears.
 6. A lane card is the one identity every tool reads: the tree id the gate tools expect, and the repository, branch and home
-   branch for a lane in another repository. A tool that cannot verify a card says so in its output, never falls back quietly
-   (arrival order, an old tip), because an unverifiable card silently voids the nearest-lane turn.
+   branch for a lane in another repository; its home (a track branch or the home branch), a track card's track and paths,
+   and the landing card's numbers (ACP-SETUP). Moving a lane to another track is a card edit. A tool that cannot verify a
+   card says so in its output, never falls back quietly (arrival order, an old tip), because an unverifiable card silently
+   voids the nearest-lane turn.
 7. Advice follows the newest review verdict and explicit holds: a held, failed or paused plan shows its hold, and branches of
    one phase where neither holds the other's tip show as ambiguous, never as a merge or an execute step.
 8. When the next step changes, the same edit rewrites every field the change supersedes (state, decision, question, holds);

@@ -27,7 +27,9 @@ test('626 r1: no finish watcher, no ticket or result, PID 40268 recycled by a di
   const {put,alert}=fixture(t), row=attempt()
   put(row)
   assert.match(alert([[40268,null]]),/LOST 626-render-local-0123456789-r1 .* PID 40268 .*no replay/)
-  assert.match(alert([[40268,when+1000]]),/LOST/)
+  // Pin moved (gate review fix): a start up to 2 s after the stamp is the same process; it was when+1000.
+  assert.match(alert([[40268,when+2001]]),/LOST/)
+  assert.equal(alert([[40268,when+1500]]),'')
   assert.equal(alert([[40268,when-500]]),'')
   assert.match(alert([]),/VERIFY/)
   put({...row,code:0,outcome:'passed',endedAt:date(when+5000)},'json')
@@ -72,7 +74,9 @@ test('a live 631 guard predating registration is surfaced once even without a Ba
   assert.match(jobAlert(alert),/LIVE ORPHAN 631-suite-.*39428/)
   assert.deepEqual(check(when-500,[],alert),[])
   assert.deepEqual(check(when-500,['631']),[])
-  assert.deepEqual(check(when+500),[])
+  // Pin moved (gate review fix): a start up to 2 s after the stamp is the same process; it was when+500.
+  assert.deepEqual(check(when+2001),[])
+  assert.match(jobAlert(check(when+1500)),/LIVE ORPHAN 631-suite-/)
   assert.deepEqual(check(null),[])
 })
 

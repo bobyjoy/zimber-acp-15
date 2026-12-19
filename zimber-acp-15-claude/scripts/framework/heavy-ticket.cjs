@@ -68,7 +68,7 @@ function nonstart(row) {
   const at = Date.parse(withdrawn ? row.withdrawnAt : row.refusedAt)
   if (!(Date.parse(row.queuedAt)<=at && at<=Date.parse(row.endedAt))) return false
   if (withdrawn) return (row.reason==='SIGTERM' && row.code===143) || (row.reason==='SIGINT' && row.code===130)
-  return row.code===75 && ['disk','ram'].includes(row.resource) &&
+  return row.code===75 && ['disk','ram','queue'].includes(row.resource) &&
     Number.isSafeInteger(row.shortfall) && row.shortfall>0 && typeof row.reason==='string' && row.reason.length>0
 }
 

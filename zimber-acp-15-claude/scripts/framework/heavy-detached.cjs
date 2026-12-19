@@ -9,6 +9,8 @@
 // That entry point owns setup and cleanup per the project's local setup guide, within the normal gated shell.
 // Optional last argument except for generate on a full SHA: --protected-input=ACP-<lane>-BUILD-<n>-run@<sha256>
 // Pin the previously verified build.json in that lane's .deploy-temp directory.
+// types takes optional --heap-mib=<2048-12288> (default 12288, the uncapped ceiling) and --part=<k>/<n>
+// before it. A part is its own gate job; the check passed only when parts 1..n all passed at one head.
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawn, spawnSync, execFileSync } = require('node:child_process')
@@ -16,6 +18,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { freemem } = require('node:os')
 const { supported, stageKey, reuseCheck, startCheck, certifyCheck } = require('./heavy-evidence.cjs')
 const { linkedGate, nonstart } = require('./heavy-ticket.cjs')
+const { typesRun, heapExhausted, HEAP_CEILING_MIB, OOM_EXIT } = require('./heavy-memory.cjs')
 const root = path.resolve(__dirname, '../..')
 const completions = path.join(root, '.deploy-temp/heavy-completions')
 const ledger = path.join(root, '.planning/workstreams/dev/HEAVY-PAUSES.json')
@@ -45,6 +48,19 @@ function request(args) {
   const protectedInput = args.at(-1)?.startsWith(flag) ? args.at(-1).slice(flag.length) : undefined
   let [mode, lane, sha, cwd, evidence, app, inngest, extra, ...rest] = protectedInput ? args.slice(0, -1) : args
   check(['build', 'walk-build', 'types', 'generate', 'walk'].includes(mode) && /^\d{3,4}$/.test(lane) && /^[a-f0-9]{10,40}$/.test(sha))
+  const options = {}
+  if (mode === 'types') {
+    for (const arg of [extra, ...rest].filter(a => a !== undefined)) {
+      const [, name, value] = /^--(heap-mib|part)=(.+)$/.exec(arg) ?? []
+      check(name && !(name in options))
+      options[name] = value
+    }
+    check(typesRun(['node', '--max-old-space-size=' + (options['heap-mib'] ?? HEAP_CEILING_MIB), 'next-16-typecheck.cjs',
+      ...(options.part ? ['--part', options.part] : [])]))
+    extra = undefined
+    rest = []
+  }
+  const heapMiB = options['heap-mib'] && Number(options['heap-mib']), part = options.part
   check(!rest.length && (['generate', 'walk'].includes(mode) ? extra : extra === undefined))
   check(app !== inngest && [app, inngest].every(p => /^[1-9]\d{3,4}$/.test(p) && +p <= 65535 && !reserved.includes(p)))
   cwd = fs.realpathSync.native(cwd)
@@ -61,7 +77,8 @@ function request(args) {
     check(extra.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
   }
   if (mode === 'walk') check(/^scripts\/[\w/-]+\.(sh|mjs)$/.test(extra))
-  return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput }
+  return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput, ...(heapMiB && { heapMiB }),
+    ...(part && { part }) }
 }
 
 function command(job) {
@@ -72,9 +89,12 @@ function command(job) {
   const next = [...node, 'node_modules/next/dist/bin/next', 'build', '--experimental-build-mode']
   if (mode === 'walk-build') return [script('gate-slot.sh'), '--landing-build', label, '--walk-build',
     ...next, 'compile', '--next-stage', ...next, 'generate']
-  // Keep the 12 GiB ceiling and live guard. Size-optimized GC alone took
-  // 3.52s vs 0.69s on the same 2,206-file subset from 626.
-  if (mode === 'types') return [script('gate-slot.sh'), label, ...node, script('next-16-typecheck.cjs')]
+  // Keep the 12 GiB default ceiling and live guard. Size-optimized GC alone took
+  // 3.52s vs 0.69s on the same 2,206-file subset of one lane. A declared --heap-mib
+  // cap lowers only this checker's heap: more collection, or a loud OOM failure.
+  if (mode === 'types') return [script('gate-slot.sh'), label, 'node',
+    '--max-old-space-size=' + (job.heapMiB || HEAP_CEILING_MIB), script('next-16-typecheck.cjs'),
+    ...(job.part ? ['--part', job.part] : [])]
   if (mode === 'walk') return [script('gate-slot.sh'), '--signed-in-walk', label,
     '--next-start', 'bash', '--noprofile', '--norc', '-i']
   check(mode === 'generate')
@@ -230,7 +250,7 @@ function finish(job, result, destination = completions) {
   const { id, label, lane, evidence } = job
   const { code, outcome } = result
   const marker = { id, label, lane, startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
-    endedAt: stamp(), code, outcome }
+    endedAt: stamp(), code, outcome, ...(job.part && { part: job.part }) }
   if (result.startedAt) try {
     const owner = read(path.join(destination, id + '.running.json'))
     if (owner.id === id && owner.label === label && owner.lane === lane) {
@@ -339,11 +359,18 @@ async function record(job, executable, args, stdin, env, destination = completio
     const state = read(source)
     gate = gateResult(job, state.last, owner.startedAt)
     if (gate && job.checkKey) {
-      result.peak = state.peaks[gate.type]
+      result.peak = state.peaks[gate.peakKey ?? gate.type]
       result.resumeOwed = state.pauses.some(p=>p.by===job.label && !p.resumedAt)
     }
   } catch { /* retain direct exit */ }
   if (gate?.code) result.code = gate.code
+  // V8 prints its heap-limit line before it aborts. That check failed, whatever the exit.
+  if (job.mode === 'types' && result.code !== 125) {
+    let log = ''
+    try { log = fs.readFileSync(path.join(evidence, 'heavy.log'), 'utf8') } catch { /* no output */ }
+    if (heapExhausted(log)) Object.assign(result, { code: result.code || OOM_EXIT, error: 'OUT_OF_MEMORY',
+      heapMiB: job.heapMiB || HEAP_CEILING_MIB })
+  }
   if (job.mode === 'walk' && result.code === 0) {
     let ok = false
     try { ok = fs.readFileSync(path.join(evidence, 'walk.ok'), 'utf8') === job.id } catch { /* no proof */ }

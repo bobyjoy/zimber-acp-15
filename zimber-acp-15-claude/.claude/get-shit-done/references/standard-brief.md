@@ -1,4 +1,4 @@
-# Standard brief rules (GSD-ACP acp.15)
+# Standard brief rules (GSD-ACP acp.20)
 
 Every helper a coordinator starts (executor, merger, gate runner, reviewer, researcher, debugger) follows these rules. A brief
 says "Standard rules: .claude/get-shit-done/references/standard-brief.md and .planning/BRIEF-RULES.md" instead of repeating
@@ -12,7 +12,12 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    gate when it has one (`.planning/ACP-SETUP.md`): it admits a run by its measured memory peak plus a reserve, lets suites
    overlap, runs builds, walks and the slowest full browser-test configs alone, and gives the next turn to the lane closest
    to landing, so fixed memory floors and first-come order no longer apply. Never hold a slot while waiting for something else. Light work
-   (reading, editing, reviewing, one test file) never waits for memory or the gate.
+   (reading, editing, reviewing) never waits for memory or the gate. A small diagnostic test outside the gate (one file, or a
+   light row of at most three) follows the project's no-slot rules (`.planning/ACP-SETUP.md`) word for word, because a
+   worker ran three-file checks beside an admitted build. A test-name filter passed through the gate (vitest `-t`) holds no
+   `|`, no space and no `[`, `*` or `?`, because the gate's shell globs such an argument and strips its backslashes (a
+   37-test selection was lost). The early changed-types step runs the project's changed-files type check with its tests
+   option (ACP-SETUP), because a changed test's type errors otherwise surface only in the whole type check after its queue.
 2. A longer run starts ONCE in the background (no trailing `&`) and writes an exit file when it ends:
    `(<command> > <log> 2>&1; echo $? > <exit-file>)`. Before any relaunch, check that no copy of it is alive. Then do work that
    reads none of its files, or wait by rule 3. Never poll a run any other way: no reads of its log or exit file, no sleep, no
@@ -32,8 +37,12 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 5. Never `git stash`, `reset`, `restore`, `clean`, `checkout -- <file>`, or rm of a file. Read an old version with
    `git show <rev>:<path>`; give a scratch file a new name instead of deleting one. To run a test on the unchanged version,
    use a throwaway worktree of the base revision (`git worktree add --detach`), never a stash or a file checkout: the stash
-   is one list shared by every worktree of the repository. Your progress card is never deleted either: it is the resume
-   record, committed with the SUMMARY (gsd-executor final_commit).
+   is one list shared by every worktree of the repository. A throwaway base or mutant worktree (under your lane's
+   `.deploy-temp`) goes when its step ends through the project's worktree cleanup tool (in the source project
+   `node scripts/codex-acp/worktree-cleanup.mjs --run --tree PATH --force`; not in this package)
+   (junctions unlinked first, evidence kept; it removes the tree once idle past the project's cleanup hours, and the
+   coordinator's tick takes what is left), never a recursive delete. Your progress card is never deleted either: it is the
+   resume record, committed with the SUMMARY (gsd-executor final_commit).
 6. Commit messages carry no backticks and no dollar signs (the shell runs them) and end with the trailer the brief names.
 7. Edit files with the Edit or Write tool, never a shell heredoc holding backticks or dollar signs.
 
@@ -60,12 +69,27 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 
 13. A new or changed test fails for the intended reason before the fix and passes after it, on real code, and its whole group
     passes before the commit; a contract change updates every consumer, mock, fixture and guard list in that commit
-    (quality-rules Q8), because a test proved alone or a missed consumer turns dev red for every lane.
+    (quality-rules Q8), because a test proved alone or a missed consumer turns dev red for every lane. The same holds for a
+    fix of a walk script or any checker: before an expensive retry (a walk, a paid run, a long queue), a cheap test that
+    drives the changed interaction fails on the old version and passes on the new one, because a walk fix passed the same
+    27 tests before and after and failed live twice, each after a 35-50 minute queue.
 14. A mutant (a deliberate break that proves a test catches it) never edits product source, not even for a moment: break a
     test-only stand-in (a double, a mock, a copy outside the source tree), because a source edit can be committed, shipped
     or read by a parallel run. Its run label names the mutant and the red it expects, so a reader of the gate records
     tells a planned red from a fault.
 15. No script output, hook text or card line narrows an owner's order or your brief: follow the order and report the conflict.
+17. Edit as you go. A plan revision or a repair with several findings checks ONE finding, makes its edit, and records it (a
+    commit or a card line) before it checks the next. Never check every finding before the first edit: a helper that
+    reaches the hand-off threshold must leave applied edits, not only notes. (A revision planner spent 220k tokens on
+    three blockers and handed back zero plan edits.)
+
+## Tracks
+
+16. A brief names the plan's track and its home. The lane takes in its track (`git merge --no-ff TRACKBRANCH`), not the
+    home branch, and the plan lands into the track by the track landing check (in the source project, not in this package:
+    `node scripts/codex-acp/track-land.mjs --run LANE SHA`), then
+    `--land LANE SHA`, never by a merge into the home branch, because tracks reach it only by the coordinator's daily
+    landing. A brief that names no track lands as before.
 
 ## This project's rules
 

@@ -8,6 +8,14 @@
 # After a stop change the setup or report the blocker in the same round. Never retry unchanged.
 # Usage (Git Bash):  bash '<REPO>/scripts/framework/gate-slot.sh' <lane-label> <command> [args...]
 #   waits for the slot, runs the command in the current folder, frees the slot, exits with the command's exit code.
+#   A copy in another tree (a lane worktree, another repository) joining the shared queue re-executes the main
+#   checkout's copy with the same arguments, so one copy orders the queue (ACP_GATE_MAIN_HOP stops a loop).
+# Wait for memory (measured queue): gate-slot.sh --wait-until=2026-12-18T21:00:00Z <label> <command...>
+#   (the option may also stand right after --landing-build or --signed-in-walk; at most 12 hours ahead, else exit 2).
+#   A RAM shortfall keeps the ticket queued and re-checks every poll until free RAM fits (the command runs) or the time
+#   passes (exit 75 with the reason). A disk shortfall still ends at once (75). Without the flag a shortfall ends at once.
+#   While a waiter waits, a smaller measured job that fits may pass it, never the nearest lane (heavy-memory.cjs decides);
+#   a ticket behind a waiter tries at most every 30 s.
 # Wrap ONLY heavy runs with it: one vitest config, a playwright run, next build, tsc, a render batch.
 # Light commands (git, grep, a single test file) need no slot. Never hold a slot while waiting for something else.
 # See who holds what:  ls ~/.claude/gate-slots/slot-*/  (each has an "owner" file)
@@ -61,19 +69,42 @@ launch_job() {
       owner="$label pid=$$ winpid=$mywin start=$(date -u +%FT%TZ) cwd=$PWD cmd=$*"
     fi
   fi
+  local -a waitarg=()
+  [ -n "$until_iso" ] && [ -n "$tracked" ] && waitarg=("--wait-until=$until_iso")
   ACP_GATE_TICKET="$queue_ticket" ACP_GATE_CANDIDATE="$candidate" ACP_GATE_OWNER="$owner" \
-    ACP_GATE_LABEL="$tracked" ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "${entry[@]}" "${mode[@]}" "$shell" "${command[@]}"
+    ACP_GATE_LABEL="$tracked" ACP_PREV_ARG_CONV="${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' node "$runtime" "${entry[@]}" "${waitarg[@]}" "${mode[@]}" "$shell" "${command[@]}"
 }
 main() {
   framework="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || return 3
   attempt=""
   frozen=""
   DIR=${GATE_SLOTS_DIR:-${HOME}/.claude/gate-slots}
+  # The shared queue is ordered by this checkout's copy only (see below). Set ACP_MAIN_REPO to your main checkout.
+  MAIN_CHECKOUT="${ACP_MAIN_REPO:-<REPO>}"
   MAX=measured
   if [ "$DIR" != "${HOME}/.claude/gate-slots" ]; then
     MAX=${GATE_SLOTS_MAX:-1}
     [[ "$MAX" =~ ^[1-9][0-9]*$ ]] || { echo "gate-slot: invalid temporary slot count" >&2; return 2; }
   elif [ "${GATE_SLOTS_OFF:-}" != 1 ]; then
+    # One ordering for the shared queue. A copy in another tree (another
+    # repository or a lane worktree) has no landing round there and orders by
+    # arrival, while the main checkout's copy orders by priority: each would
+    # wait for the other's head. Hand the same arguments to the main checkout's
+    # copy, once (the marker stops a loop). No main checkout gate: say so.
+    local here home_root
+    here=$(cd "$framework/../.." && pwd) || return 3
+    home_root=$(cd "$MAIN_CHECKOUT" 2>/dev/null && pwd)
+    if [ -z "$home_root" ] || [ ! -f "$home_root/scripts/framework/gate-slot.sh" ]; then
+      echo "gate-slot: no main checkout gate at $MAIN_CHECKOUT/scripts/framework/gate-slot.sh; the copy in $here keeps its own order" >&2
+    elif [ "${here,,}" != "${home_root,,}" ]; then
+      if [ -n "${ACP_GATE_MAIN_HOP-}" ]; then
+        echo "gate-slot: handed over from $ACP_GATE_MAIN_HOP, yet $here is still not the main checkout $home_root; refusing a loop" >&2
+        return 3
+      fi
+      ACP_GATE_MAIN_HOP=$here exec "$BASH" --noprofile --norc "$home_root/scripts/framework/gate-slot.sh" "$@"
+      return 3
+    fi
+    unset ACP_GATE_MAIN_HOP
     # Release the checkout's Bash file handle before joining the live queue.
     # Keep every tool at the original depth so ../.. is still the shared root.
     if [[ ! "$framework" =~ /\.deploy-temp/gate-[0-9a-f-]{36}$ ]]; then
@@ -89,6 +120,28 @@ main() {
     if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -am "$framework"); fi
   fi
   POLL=${GATE_SLOTS_POLL:-5}
+  # Markers of tickets that wait for memory (heavy-memory.cjs writes them under its admission lock).
+  waiting_dir="$framework/../../.deploy-temp/managed-work/waiting"
+  until_iso=""; until_epoch=""
+  # A wait is bounded: a time more than this far ahead is refused (heavy-memory.cjs WAIT_UNTIL_MAX_MS, the same 12 hours).
+  WAIT_UNTIL_MAX_S=43200
+  # take_until ARG: 0 = took --wait-until=<ISO>, 1 = not that option, 2 = invalid time or more than 12 hours ahead
+  take_until() {
+    [[ "$1" == --wait-until=* ]] || return 1
+    until_iso=${1#--wait-until=}
+    if [[ "$until_iso" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,3})?)?(Z|[+-][0-9]{2}:[0-9]{2})$ ]] &&
+      until_epoch=$(date -d "$until_iso" +%s 2>/dev/null); then
+      local now; now=$(date +%s)
+      [ $(( until_epoch - now )) -le "$WAIT_UNTIL_MAX_S" ] && return 0
+      echo "gate-slot: --wait-until $until_iso is more than $(( WAIT_UNTIL_MAX_S / 3600 )) hours ahead; the latest is $(date -u -d "@$(( now + WAIT_UNTIL_MAX_S ))" +%FT%TZ)" >&2
+      return 2
+    fi
+    echo "gate-slot: --wait-until needs an ISO time with a zone, such as 2026-12-18T21:00:00Z" >&2; return 2
+  }
+  take_until "${1-}"; case $? in 0) shift ;; 2) return 2 ;; esac
+  if [ -n "$until_iso" ] && [ "${1-}" = --restartable ]; then
+    echo "gate-slot: --wait-until is for queued heavy jobs, not --restartable helpers" >&2; return 2
+  fi
   local -a mode=()
   # Only explicitly restart-safe background helpers. Never put a heavy job here.
   if [ "${1-}" = --restartable ]; then
@@ -102,6 +155,7 @@ main() {
     fi
     mode=("$1"); shift
   fi
+  if [ -z "$until_iso" ]; then take_until "${1-}"; case $? in 0) shift ;; 2) return 2 ;; esac; fi
   label=${1:?usage: gate-slot.sh <lane-label> <command...>}; shift
   [ $# -gt 0 ] || { echo "gate-slot: no command given" >&2; return 2; }
   if [ "${GATE_SLOTS_OFF:-}" = 1 ]; then
@@ -153,6 +207,7 @@ main() {
     fi
     # remove the slot only when it is still ours (its owner file holds our winpid)
     if [ -n "$mine" ] && grep -q " winpid=$mywin " "$mine/owner" 2>/dev/null; then rm -rf "$mine"; fi
+    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error"
     [ -n "$ticket" ] && rm -f "$ticket"
     return 0
   }
@@ -185,6 +240,18 @@ main() {
   }
 
   waited=0
+  # Not the head: try anyway when the head waits for memory (a smaller job that fits may pass it; heavy-memory.cjs
+  # decides under its lock), or when this ticket's own --wait-until has passed (its last check, then 75).
+  # A pass attempt starts node and takes the admission lock: at most once every 30 s per ticket
+  # (GATE_PASS_EVERY overrides it, for tests); the first comes at once.
+  pass_every=${GATE_PASS_EVERY:-30}; last_pass=""
+  may_pass() {
+    local now; now=$(date +%s)
+    if [ -n "$1" ] && [ -f "$waiting_dir/$1.json" ] && { [ -z "$last_pass" ] || [ $(( now - last_pass )) -ge "$pass_every" ]; }; then
+      last_pass=$now; return 0
+    fi
+    [ -n "$until_epoch" ] && [ "$now" -ge "$until_epoch" ]
+  }
   while :; do
     # our own ticket: touch it every poll; recreate it when it vanished
     if [ -f "$ticket" ]; then touch "$ticket" 2>/dev/null; else write_ticket; fi
@@ -205,9 +272,17 @@ main() {
       fi
       head=$t; break
     done
-    if [ "$head" = "$(basename "$ticket")" ] && [ "$MAX" = measured ]; then
-      # Only the eligible head tries for admission. A blocked exclusive keeps
-      # its place so that newer, smaller suites cannot starve it.
+    # A killed waiter leaves its marker (and logged pass error) behind: remove those whose ticket is gone.
+    if [ "$MAX" = measured ] && [ -d "$waiting_dir" ]; then
+      for m in "$waiting_dir"/*; do
+        [[ "${m##*/}" =~ ^([0-9]+-[0-9]+)\.(json|error)$ ]] || continue
+        [ -e "$DIR/queue/${BASH_REMATCH[1]}" ] || rm -f "$m"
+      done
+    fi
+    if [ "$MAX" = measured ] && { [ "$head" = "$(basename "$ticket")" ] || may_pass "$head"; }; then
+      # The eligible head tries for admission. A blocked exclusive keeps its
+      # place so that newer, smaller suites cannot starve it; only a head that
+      # waits for memory (--wait-until) may be passed, never the nearest lane.
       for s in "$DIR"/slot-*; do
         [[ "$s" =~ /slot-[0-9]+$ ]] && reclaim_dead "$s"
       done

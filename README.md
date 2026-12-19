@@ -8,7 +8,18 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 15.6** (18 December 2026). What is new in 15.6, 15.5, 15.4, 15.3, 15.2, 15.1 and 15.0: see [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+**Current version: 16.0** (19 December 2026), the first version of the tracks era. What is new: see
+[WHATS-NEW-IN-16.md](WHATS-NEW-IN-16.md); versions 15.0 to 15.6 are in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The package
+name, the repository and the folders keep "15"; only the version number moved. The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
+
+## Architecture eras
+
+| Era | Claude half (GSD-ACP) | Codex half | Public package | How a plan reaches dev |
+|-----|-----------------------|------------|----------------|------------------------|
+| Old way | up to 1.11.2-acp.15 | up to 1.11.2-acp.15-codex | up to 15.6 | each lane lands straight into dev |
+| Tracks | from 1.11.2-acp.16 | from 1.11.2-acp.16-codex | from 16.0 | plans land into a track branch; each track reaches dev in one daily landing |
+
+Going back to the old way: use tag `v15.6` of this repository.
 
 ## Folder map
 
@@ -63,6 +74,6 @@ Between them
 - Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
   of how the original project was organised.
 - Version strings inside files (for example `1.11.2-acp.15`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
-  which holds the package version (15.6). "Zimber ACP 15" is the package name.
+  which holds the package version (16.0). "Zimber ACP 15" is the package name.
 - This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
   and expect to adapt it.

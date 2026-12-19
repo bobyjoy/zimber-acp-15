@@ -1,9 +1,14 @@
 // Order 21. Only the canonical app registry, local refs and phase metadata.
 import {execFileSync} from 'node:child_process';
+import {frameworkFile} from './layout.mjs';
 import {openSync,readSync,closeSync,readFileSync,readdirSync,realpathSync} from 'node:fs';
 import {basename,join,resolve} from 'node:path';
+import {createRequire} from 'node:module';
 import {appLanes,engine} from './delivery-alarm.mjs';
-import {devArrival} from './landing-time.mjs';
+import {homeArrival} from './landing-time.mjs';
+const {readCard,homeOf}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'));
+// The branch a lane lands into: its card's home, else dev (no card, no home).
+const homeFor=(root,id)=>{try {return homeOf(readCard(root,id));} catch {return 'dev';}};
 
 export const limits={app:5,sidea:2,sideb:2};
 export function parseLandingOrder(text) {
@@ -50,7 +55,7 @@ function header(path) {
   const buffer=Buffer.alloc(1024),fd=openSync(path,'r');
   try {return buffer.toString('utf8',0,readSync(fd,buffer));} finally {closeSync(fd);}
 }
-function metadata(root,{id,tree,head},tracker) {
+function metadata(root,{id,tree,head,home='dev'},tracker) {
   // Only inspect the worktree Git associated with this registered ref.
   if (!tree||!/^acp-lane-(?!501$)\d+$/i.test(basename(tree))) return;
   const dir=resolve(tree,'.planning/phases');
@@ -60,7 +65,7 @@ function metadata(root,{id,tree,head},tracker) {
   const phase=join(dir,folders[0].name);
   const files=readdirSync(phase,{withFileTypes:true}).filter(f=>f.isFile()).map(f=>f.name);
   const history=git(root,'log','--format=%s','--no-merges','--first-parent','--fixed-strings','--grep=('+id+'-',
-    'refs/heads/dev..'+head,'--');
+    'refs/heads/'+home+'..'+head,'--');
   return planCounts(id,files,history,tracker,n=>{
     const text=header(join(phase,id+'-'+n+'-PLAN.md'));
     if (/^executor:.*\brelease\b/im.test(text)) return 'release';
@@ -118,19 +123,19 @@ export function reportedPlans({id,head,plans},status) {
 
 // A lane can advance through dev and prepare a separate test run. Require
 // the original merge in dev's reflog and in the new tip's own history.
-function testFollowup(root,{id,head},status) {
+function testFollowup(root,{id,head,home='dev'},status) {
   const prior=status?.landedCandidate;
   const full=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s);
   if (!prior||status.lane!==id||status.sha!==head||status.mergeReady!==false||
       !full(prior.sha)||prior.sha!==prior.candidateSha||!full(prior.mergeSha)||prior.mergeSha!==status.mergeSha) return;
   try {
-    const arrival=devArrival(root,prior.sha);
+    const arrival=homeArrival(root,prior.sha,home);
     if (arrival?.commit!==prior.mergeSha||
         !git(root,'show','-s','--format=%P',prior.mergeSha,'--').split(' ').slice(1).includes(prior.sha)) return;
     git(root,'merge-base','--is-ancestor',prior.mergeSha,head);
     // Check every unmerged commit, including merge resolutions and both sides of renames.
     const paths=git(root,'log','--format=','--name-only','-z','--no-renames','--diff-merges=first-parent',
-      'refs/heads/dev..'+head,'--').split('\0').filter(Boolean);
+      'refs/heads/'+home+'..'+head,'--').split('\0').filter(Boolean);
     if (!paths.length||!paths.every(path=>/^scripts\/e2e-autotest\/|(?:^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(path))) return;
     let firstReadyAt;
     if (full(prior.firstReadySha)) try {
@@ -149,16 +154,21 @@ export function appProgress(root,statuses={},branches=appLanes) {
     const refs=branches.map(b=>'refs/heads/'+b);
     const tips=new Map(git(root,'for-each-ref','--format=%(refname)%09%(objectname)%09%(worktreepath)',...refs)
       .split(/\r?\n/).map(line=>{const [key,head,tree]=line.split('\t');return [key,{head,tree}];}));
-    const merged=new Set(git(root,'for-each-ref','--merged=refs/heads/dev','--format=%(refname)',...refs).split(/\r?\n/));
+    const mergedBy=new Map();
+    const isMerged=(home,ref)=>{
+      if (!mergedBy.has(home)) mergedBy.set(home,new Set(git(root,'for-each-ref','--merged=refs/heads/'+home,'--format=%(refname)',...refs).split(/\r?\n/)));
+      return mergedBy.get(home).has(ref);
+    };
     const seen=new Set();
     for (const branch of branches) {
       const id=branch.split('-')[0],ref='refs/heads/'+branch;
       if (!/^\d+$/.test(id)||seen.has(id)) continue;
       seen.add(id);
-      if (merged.has(ref)) {landed.push(id);landedHeads[id]=tips.get(ref)?.head;continue;}
+      const home=homeFor(root,id);
+      if (isMerged(home,ref)) {landed.push(id);landedHeads[id]=tips.get(ref)?.head;continue;}
       const tip=tips.get(ref);
       if (!tip) {missing.push(id);continue;}
-      rows.push({id,...tip,followup:testFollowup(root,{id,...tip},statuses[id])});
+      rows.push({id,...tip,home,followup:testFollowup(root,{id,...tip,home},statuses[id])});
     }
   } catch {return {rows:[],missing:['refs']};}
   let built=false;

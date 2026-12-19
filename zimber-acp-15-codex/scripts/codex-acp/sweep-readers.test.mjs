@@ -106,3 +106,66 @@ test('configuration, global resolvers and unknown change domains require a full 
   for (const path of ['src/lib/leaf.ts','scripts/__tests__/walk.mjs','test/guards/rules.json',
     '.planning/notes.md','knowledge/notes/a.json','docs/a.md']) assert.equal(broadInput(path),false,path)
 })
+
+test('framework prose under .claude is narrow: only a group that reads it by a literal path runs',()=>{
+  const doc='.claude/get-shit-done/references/coordinator.md',version='.claude/get-shit-done/VERSION'
+  for (const path of [doc,version,'.claude/agents/gsd-executor.md','.claude/notes.txt'])
+    assert.equal(broadInput(path),false,path)
+  // No test reads the framework text: the group carries (decide() runs a group only when this throws).
+  const carried=check([doc,version])
+  assert.deepEqual(carried.files,[suite])
+  assert.ok(!carried.read.includes(doc) && carried.read.length>=6)
+  // A literal reader of tracked text is observed, so a change to that text selects the group.
+  const reader={'src/lib/leaf.ts':`import { readFileSync, existsSync } from 'node:fs'
+    readFileSync('${doc}','utf8')
+    existsSync('${version}')`,[doc]:'text',[version]:'1'}
+  const proof=check(['docs/other.md'],reader)
+  assert.ok(proof.read.includes(doc) && proof.read.includes(version))
+  for (const path of [doc,version,'.claude/get-shit-done/references']) assert.throws(()=>check([path],reader),/changed/,path)
+  // Executable or configuring files, odd names and unsafe segments stay broad and cannot be bounded readers.
+  for (const path of ['.claude/settings.json','.claude/settings.local.json','.claude/hooks/x.cjs','.claude/x.ps1',
+    '.claude/hooks/x.sh','.claude/hooks/x.js','.claude/get-shit-done/bin/x.mjs','.claude/VERSION','.claude/get-shit-done/OTHER',
+    '.claude/a/../x.md','.claude/./x.md','.claude/a./x.md','.claude/a /x.md','.claude/x.md.','.claude/x.md ','.CLAUDE/x.md'])
+    assert.equal(broadInput(path),true,path)
+  for (const name of ['.claude/a/../x.md','.claude/a./x.md','.claude/a /x.md','.claude/settings.json','.claude/hooks/x.cjs'])
+    assert.throws(()=>check([],{'src/lib/leaf.ts':`import {readFileSync} from 'node:fs'; readFileSync('${name}')`}),
+      /unbounded text path/,name)
+})
+
+test('exchange packets are narrow: only a group that reads one by a literal path runs',()=>{
+  const packet='Claude in/2026-12-17-CODEX-TO-CLAUDE-review-r01.md',reply='Codex out/2026-12-18/notice-r02.json'
+  for (const path of [packet,reply,'Claude out/a.txt','Codex in/x/y.md']) assert.equal(broadInput(path),false,path)
+  // No test reads an exchange packet: the group carries (decide() runs a group only when this throws).
+  const carried=check([packet,reply])
+  assert.deepEqual(carried.files,[suite])
+  assert.ok(!carried.read.includes(packet) && carried.read.length>=6)
+  // A literal reader of a tracked packet is observed, so a change to that packet selects the group.
+  const reader={'src/lib/leaf.ts':`import { readFileSync, existsSync } from 'node:fs'
+    readFileSync('${packet}','utf8')
+    existsSync('${reply}')`,[packet]:'text',[reply]:'{}'}
+  const proof=check(['docs/other.md'],reader)
+  assert.ok(proof.read.includes(packet) && proof.read.includes(reply))
+  for (const path of [packet,reply,'Claude in','Codex out/2026-12-18']) assert.throws(()=>check([path],reader),/changed/,path)
+  // Other kinds, other folders, another case and unsafe segments stay broad and cannot be bounded readers.
+  for (const path of ['Claude in/x.ps1','Codex out/x.mjs','Codex in/x.png','Claude out/package.json','Codex out/a.config.json',
+    'Claude in/../x.md','Claude in/./x.md','Claude in/a./x.md','Claude in/a /x.md','Claude in/x.md.','Claude in/x.md ',
+    'claude in/x.md','CODEX OUT/x.md','Claude  in/x.md','Claude in.md','Claude/in/x.md','Codex inbox/x.md'])
+    assert.equal(broadInput(path),true,path)
+  for (const name of ['Claude in/../x.md','Claude in/a./x.md','claude in/x.md','Codex out/x.mjs'])
+    assert.throws(()=>check([],{'src/lib/leaf.ts':`import {readFileSync} from 'node:fs'; readFileSync('${name}')`}),
+      /unbounded text path/,name)
+  // A packet not yet committed never shows in a diff: its reader cannot bound the group.
+  assert.throws(()=>check(['docs/other.md'],{'src/lib/leaf.ts':
+    `import {readFileSync} from 'node:fs'; readFileSync('Codex out/new.md')`}),/untracked exchange text/)
+})
+
+test('a .claude prose reader bounds only a tracked file: gitignored text never shows in a diff',()=>{
+  const tracked='.claude/agents/gsd-executor.md'
+  const read=name=>({'src/lib/leaf.ts':`import {readFileSync, existsSync} from 'node:fs'
+    readFileSync('${name}','utf8')
+    existsSync('docs/missing.md')`})
+  const proof=check(['docs/other.md'],{...read(tracked),[tracked]:'text'})
+  assert.ok(proof.read.includes(tracked))
+  for (const name of ['.claude/skills/x/y.md','.claude/worktrees/lane/notes.md',tracked])
+    assert.throws(()=>check(['docs/other.md'],read(name)),/untracked framework text/,name)
+})

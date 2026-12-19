@@ -17,7 +17,9 @@ import {admission} from './lane-admission.mjs'
 import {certify,firstFailure,inputKey,reuse,watchBatch} from './sweep-green.mjs'
 import {frameworkFile} from './layout.mjs'
 import {createRequire} from 'node:module'
-const {diskPlan} = createRequire(import.meta.url)(frameworkFile('heavy-memory.cjs'))
+const {diskPlan, peakKey} = createRequire(import.meta.url)(frameworkFile('heavy-memory.cjs'))
+
+const {stageHeap} = createRequire(import.meta.url)(frameworkFile('heavy-run.cjs'))
 
 const file = fileURLToPath(import.meta.url)
 const root = resolve(dirname(file), '../..')
@@ -84,6 +86,16 @@ export function chain(commands, group, run, record, mode='--run', hit=()=>false)
     if (exit) failed = true
   }
   return failed ? 1 : 0
+}
+
+// This run's job and peak in the gate ledger, matched by label. A run with a worker count (the sweep's
+// --maxWorkers=1) records its peak under its own key, job.peakKey (heavy-memory.cjs peakKey).
+// The key comes from the command (the gate's own peakKey and stageHeap), never from ledger.last: another job's
+// finish can overwrite last between this gate's exit and the read.
+export function ledgerRun(ledger, type, label, command = []) {
+  const job = ledger.last?.label === label ? ledger.last : null
+  const key = peakKey(type, stageHeap(type, command))
+  return {job, peak: ledger.peaks?.[key]?.label === label ? ledger.peaks[key] : null}
 }
 
 // Check before replacing any pointer. A hit or an already completed group
@@ -190,8 +202,7 @@ function main([mode, lane, sha, plan, ...extra]) {
     } finally { closeSync(fd) }
     if (result.status !== 0) console.error(firstFailure(readFileSync(join(cwd,log),'utf8'),env),join(cwd,log))
     const ledger = json(join(board,'HEAVY-PAUSES.json'))
-    const peak = ledger.peaks[type]?.label === label ? ledger.peaks[type] : null
-    const job = ledger.last?.label === label ? ledger.last : null
+    const {job, peak} = ledgerRun(ledger, type, label, command)
     const resumeOwed = ledger.pauses.some(p => p.by === label && !p.resumedAt)
     const report = join(cwd,base+'.json')
     const data = existsSync(report) ? json(report) : {}

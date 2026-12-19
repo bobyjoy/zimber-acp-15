@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {PassThrough,Readable} from 'node:stream';
+import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
-  render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines} from './round-report.mjs';
+  render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines, arrivalFor} from './round-report.mjs';
 import {planningReport} from './capacity-watch.mjs';
 import {decode,readSnapshot} from './round-publish.mjs';
 import {parseLandingOrder} from './phase-progress.mjs';
@@ -875,4 +876,30 @@ test('G2 reports activity separately from a stale or absent group card',()=>{
   assert.match(secondGroup(team,'18:06 G2 checker',groupStart,groupStart+3000),/625\/627\/631 1\/2 active .*checker/);
   assert.doesNotMatch(secondGroup(team,'old text',groupStart,groupStart+hour),/old text/);
   assert.match(secondGroup([],'',undefined,groupStart),/\? active/);
+});
+
+// a lane whose card home is a track arrives at the track's reflog time, never dev's.
+function trackLane(t) {
+  const root=mkdtempSync(join(tmpdir(),'acp-arrival-'));
+  t.after(()=>{if(dirname(root)===resolve(tmpdir())) rmSync(root,{recursive:true,force:true});});
+  const git=(...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
+    '-c','user.email=test@example.invalid',...args],{cwd:root,encoding:'utf8',windowsHide:true}).trim();
+  git('init','-q','-b','dev');
+  git('commit','--allow-empty','-qm','base');
+  git('branch','9902-track-a');git('branch','717-topic');git('symbolic-ref','HEAD','refs/heads/717-topic');
+  git('commit','--allow-empty','-qm','feat(717-01): work');
+  const sha=git('rev-parse','HEAD');
+  const lanes=join(root,'.planning/workstreams/dev/lanes');
+  mkdirSync(lanes,{recursive:true});
+  writeFileSync(join(lanes,'717.json'),JSON.stringify({lane:'717',home:'9902-track-a'}));
+  git('update-ref','refs/heads/9902-track-a',sha);
+  const at=Number(git('reflog','show','-1','--date=unix','--format=%gD','9902-track-a').match(/@\{(\d+)\}/)[1])*1000;
+  return {root,sha,at,git};
+}
+test('q1 arrival(tip, id) of a track lane reads the track reflog; a lane with no card reads dev',t=>{
+  const {root,sha,at}=trackLane(t);
+  const arrival=arrivalFor(root);
+  assert.deepEqual(arrival(sha,'717'),{at,commit:sha});
+  assert.equal(arrival(sha,'999'),undefined);
+  assert.equal(arrival(sha),undefined);
 });

@@ -55,6 +55,17 @@ test('only an original profiled full type check can be counted, with guard and o
   assert.equal(reuseCheck(job),null)
 })
 
+test('a part check keeps its own pointer and never replaces or stands for the whole check',t=>{
+  const { job } = fixture(t)
+  assert.equal(certifyCheck(job),true)
+  const part = {...job,part:'2/3',id:randomUUID(),checkKey:'part'}
+  part.command = ['bash',...require('./heavy-detached.cjs').command(part)]
+  startCheck(part)
+  assert.ok(fs.existsSync(path.join(job.cwd,'.deploy-temp','acp-626-types-part2of3.jsonl')))
+  assert.deepEqual(reuseCheck(job),{id:job.id,evidence:job.evidence})
+  assert.equal(reuseCheck({...part,id:job.id,evidence:job.evidence}),null)
+})
+
 test('a dry login or a single screen cannot count for a signed-in changed-screen walk',t=>{
   const {job,save} = fixture(t,'walk')
   for (const extra of ['scripts/dry.mjs','scripts/e2e-autotest/walk-feature-pair.mjs','scripts/e2e-autotest/walk-feature-phone.mjs'])
