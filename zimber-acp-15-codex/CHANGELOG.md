@@ -1,5 +1,19 @@
 # ACP for Codex
 
+## 2026-12-20 — Zimber ACP 16.1 (source 1.11.2-acp.29-codex)
+
+Tool fixes only; no rule text changed (1.11.2-acp.25-codex to 1.11.2-acp.29-codex). In this package: the gate types the
+named batch rows of a 4-digit lane correctly, and saved gate passes reset once (`heavy-memory.cjs`); the gate ranks
+track-land runs among themselves by the rows left in their plan (`heavy-priority.cjs`); the types key treats Next's
+standard `next-env.d.ts` forms as one input, so a types job no longer ends with CHECKOUT_CHANGED after that rewrite
+(`heavy-evidence.cjs`, `heavy-detached.cjs`); on an idle gate a nearest-lane waiter that cannot fit is passed by the
+next smaller job that fits, and keeps its place and the next chance (`heavy-memory.cjs`). In the source project's track
+tool, which this package does not ship (the rules are in WHATS-NEW-IN-16.md, 16.1): a rerun reuses an earlier sha's
+passed rows that the files changed since cannot reach, also after the lane took in a track tip another lane landed;
+nested package folders are installed before a run; a test runner's output path is relative to the run's folder, so a
+tree path with a space works; `.cmd` and `.bat` commands run through cmd.exe on Windows; a waiting track-land driver
+frees its garbage before every gate call (about 110 MB instead of 0.5 to 1 GB).
+
 ## 2026-12-19 — Zimber ACP 16.0 (source 1.11.2-acp.24-codex)
 
 Architecture eras: up to 1.11.2-acp.15-codex (public 15.6) each plan lands straight into dev; from 1.11.2-acp.16-codex

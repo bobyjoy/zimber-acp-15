@@ -239,7 +239,7 @@ function jobType(walk, args, scripts) {
       args[2] === 'run' && args[3] === '--config') {
     const name = /^vitest\.(owner-fixes|user-media)\.config\.ts$/.exec(args[4])?.[1]
     const output = sweepOutput(args.slice(5))
-    if (name && /^(?:.*\/acp-lane-\d{3}\/)?\.deploy-temp\/\d{3}-batch-[a-f0-9]{10}-[a-z0-9]+\/(owner-fixes|user-media)\.json$/.exec(output)?.[1] === name)
+    if (name && /^(?:.*\/acp-lane-\d{3,4}\/)?\.deploy-temp\/\d{3,4}-batch-[a-f0-9]{10}-[a-z0-9]+\/(owner-fixes|user-media)\.json$/.exec(output)?.[1] === name)
       return 'vitest:' + name
   }
   const words = args.join(' ')
@@ -423,6 +423,18 @@ function keptGain(row, now = Date.now()) {
   if (Number.isSafeInteger(row?.helperGain) && row.helperGain >= 0 && now - row.gainAt < GAIN_TTL_MS)
     return { bytes: row.helperGain, at: row.gainAt }
 }
+// acp.29: would this waiter be admitted now if nothing measured ran? Its need plus the reserve it is admitted with
+// alone (reserveGiB in its marker; a marker without it counts 2 GiB, the smallest, so a doubt is no pass), beside
+// what pausing helpers frees as its own admission judges it: its kept gain, or, with live helpers and no kept gain,
+// possibly enough (it pauses them at its next try), so it counts as fitting.
+function fitsAlone(root, w, free) {
+  const required = w.need + ([2, 4].includes(w.reserveGiB) ? w.reserveGiB : 2) * GiB
+  const now = free()
+  if (now >= required) return true
+  const gain = keptGain(w)
+  if (gain) return now + gain.bytes >= required
+  return helpers(root).length > 0
+}
 
 // wait.until (ms, from --wait-until): a RAM shortfall keeps the queued ticket and
 // re-checks at every poll (WAIT) until free RAM fits or the time passes, then
@@ -433,6 +445,9 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
   const solo = (gate?.capacity === 'blueprints' && type === 'test:blueprints') ||
     (gate?.capacity === 'walk-build' && ['typescript','build-compile','build-generate'].includes(type))
   let stopGiB = full || type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
+  // The reserve this job is admitted with when nothing measured runs (a solo job drops to 2 GiB then), kept in its
+  // waiter marker so a passer can judge whether it would fit (fitsAlone).
+  const aloneGiB = solo ? 2 : stopGiB
   const job = { id: randomUUID(), pid: process.pid, label, type, startedAt: stamp(), stopGiB }
   const key = peakKey(type, heap)
   if (key !== type) Object.assign(job, { peakKey: key }, heap.capMiB && { capMiB: heap.capMiB }, heap.part && { part: heap.part },
@@ -492,7 +507,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         if (!late) {
           if (name && memory) {
             if (!prior) console.error('gate-slot: ' + label + ' ' + why + ', waiting until ' + deadline)
-            mark(root, name, { ticket: name, label, type, need: job.need, until, at: Date.now(),
+            mark(root, name, { ticket: name, label, type, need: job.need, reserveGiB: aloneGiB, until, at: Date.now(),
               ...(gain && { helperGain: gain.bytes, gainAt: gain.at }),
               ...(Number.isFinite(prior?.resumedAt) && { resumedAt: prior.resumedAt }) })
           } else if (name) unmark(root, name)
@@ -507,8 +522,10 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         }
         return result
       }
-      // A smaller job that fits may pass tickets that wait for memory, never
-      // the nearest lane (by queueOrder) and never a ticket that is not a waiter.
+      // A smaller job that fits may pass tickets that wait for memory, never a ticket that is not a waiter, and
+      // never the nearest lane (by queueOrder) while a measured job runs or while that lane's waiter would fit
+      // (fitsAlone). acp.29: on an idle gate a nearest waiter that cannot fit keeps its place and the next chance,
+      // and the next smaller job that fits runs (20 Dec: a 15.5 GiB head held the whole queue for 20 minutes).
       let passing = false, takeBack = 0
       if (!head) {
         const rows = (ahead || []).map(ticket => waiter(root, ticket))
@@ -523,7 +540,9 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           return hold(behind, short(extra), short() > 0, 'queue')
         }
         const near = rows.find(w => w.ticket === nearest)
-        if (near) return hold('is queued behind the nearest lane ' + near.label, short(extra), short() > 0, 'queue')
+        if (near && (peers.length || fitsAlone(root, near, free)))
+          return hold('is queued behind the nearest lane ' + near.label, short(extra), short() > 0, 'queue')
+        if (near) job.passedNearest = near.label
         passing = true
         // Helpers a waiter resumed a moment ago take that memory back: fit beside it (the largest, as they share helpers).
         const now = Date.now()
@@ -599,6 +618,8 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       if (name) unmark(root, name)
       job.admittedAt = stamp()
       gate?.decision?.({ admittedAt: job.admittedAt })
+      if (job.passedNearest) console.error('gate-slot: ' + label + ' passes the nearest lane ' + job.passedNearest +
+        ': nothing measured runs and that lane cannot fit; it keeps its place and the next chance')
       if (job.baseline) console.error('gate-slot: ' + type + ' planning from completed ' +
         (type === NEXT_START_WALK ? 'dev walk ' : 'sweep ') +
         job.baseline.label + ' (' + job.baseline.bytes + ' bytes, ' + job.baseline.time + ')')

@@ -233,6 +233,63 @@ function freeFor(root, slots, since) {
   return {ms:now - Math.max(since, first)}
 }
 
+// acp.28: a track-land run (the source project's scripts/codex-acp/track-land.mjs --run, not in this package) files one gate ticket per row, labelled
+// <lane>-reach-<sha10>-<row>, and runs the rows of its plan (<tree>/.deploy-temp/track-land-<sha10>/plan.json, the tree
+// from the lane card by treeOf) one at a time, in plan order. Rows left: the rows that run (mode files or whole) from the
+// ticket's own row to the end. A row a rerun reuses writes no row file and a node:test row writes no JSON, so the ticket's
+// place in the plan, not a count of row files, says how many rows are behind it.
+const TRACK_TICKET = /^(\d{3,4})-reach-([a-f0-9]{10})-(\S+)$/
+const PLAN_MAX = 8 * 1024 * 1024
+function rowsLeft(root, t, lists) {
+  const [, id, sha10, row] = TRACK_TICKET.exec(t.label)
+  const card = readCard(root, id)
+  if (!card) return { reason: 'track-land: no lane card' }
+  const tree = treeOf(card, root, lists)
+  if (!tree) return { reason: 'track-land: the tree of card '+id+' is not found' }
+  const file = join(tree, '.deploy-temp', 'track-land-'+sha10, 'plan.json')
+  let plan
+  try {
+    const stat = lstatSync(file)
+    if (!stat.isFile() || stat.size > PLAN_MAX) return { reason: 'track-land: plan.json is not a plain file under 8 MiB' }
+    plan = JSON.parse(readFileSync(file, 'utf8'))
+  } catch { return { reason: 'track-land: no readable plan '+file.replaceAll('\\', '/') } }
+  if (plan?.lane !== id || typeof plan.sha !== 'string' || !plan.sha.startsWith(sha10) || !Array.isArray(plan.configs))
+    return { reason: 'track-land: the plan is for another lane or sha, or lists no rows' }
+  const runs = plan.configs.filter(c => c?.mode === 'files' || c?.mode === 'whole')
+  const at = runs.findIndex(c => c.name === row)
+  if (at < 0) return { reason: 'track-land: row '+row+' is not a row of the plan' }
+  return { left: runs.length - at, of: runs.length }
+}
+// Ranks only when no lane was verified by its card (nearest) or the legacy step-aside: those keep their precedence, the
+// daily landing's verified card included. The track-land run with the fewest rows left wins, then the earlier ticket; a
+// run that cannot be ranked counts as the farthest. The winner moves before the first track-land ticket, never before a
+// ticket that waits ahead of every track-land run and never past a ticket of the landing lane (a card whose track is
+// landing), so no other kind of ticket loses its place to it.
+function trackNearest(root, known, why) {
+  const lists = new Map(), landing = new Map()
+  const isLanding = id => {
+    if (!landing.has(id)) {
+      const track = readCard(root, id)?.track
+      landing.set(id, typeof track === 'string' && track.trim().toLowerCase() === 'landing')
+    }
+    return landing.get(id)
+  }
+  const isTrack = t => TRACK_TICKET.test(t.label ?? '')
+  let best
+  for (const t of known.filter(isTrack)) {
+    let r
+    try { r = rowsLeft(root, t, lists) } catch (e) { r = { reason: 'track-land: cannot read the run ('+(e?.message ?? e)+')' } }
+    if (r.reason) { why(t, r.reason); continue }
+    why(t, 'track-land: '+r.left+' of '+r.of+' rows left')
+    if (r.left < (best?.left ?? Infinity)) best = { ...t, left: r.left }
+  }
+  if (!best) return
+  const at = known.findIndex(t => t.name === best.name)
+  let after = -1
+  for (let i = 0; i < at; i++) if (isLanding(known[i].id)) after = i
+  return { winner: best, anchor: known.find((t, i) => i > after && i <= at && isTrack(t)) }
+}
+
 // Order names only. Bash still owns liveness, ticket ageing and cleanup.
 // The same function runs under the memory lock before admitting the head.
 // Bound legacy step-aside when no exact-tip check counts are available.
@@ -279,7 +336,7 @@ function queueOrder(dir, root = resolve(__dirname, '../..'), report = true, slot
     } catch { /* use the published snapshot */ }
     if (pauseOff) aside = undefined
     const pin = /-([a-f0-9]{10,40})-/.exec(lane[1])?.[1]
-    return { name, id, entry, at:Number(ticket[1]), aside, pin }
+    return { name, id, label:lane[1], entry, at:Number(ticket[1]), aside, pin }
   }
   const waiting = names.map(read).filter(t => !t.held)
   const first = waiting[0]
@@ -299,17 +356,25 @@ function queueOrder(dir, root = resolve(__dirname, '../..'), report = true, slot
     closer = known.find(t => t.id !== first.id && t.at <= first.at + horizon &&
       !t.entry?.closed && !t.aside?.waiting &&
       (first.aside.ahead?.includes(t.id) || !t.aside?.yield && (t.entry?.started || t.entry?.first)))
+  // acp.28: no lane verified by its card or by step-aside: the track-land runs rank among themselves.
+  let anchor = first, track
+  if (!closer) {
+    try { track = trackNearest(root,known,(t,reason) => { rows.get(t.name).card = reason }) } catch { track = undefined }
+    if (track) ({ winner: closer, anchor } = track)
+  }
   if (!closer) return done('no lane verified nearer than the arrival head')
-  if (closer.name === first.name) return done('the nearest lane is already the arrival head')
+  if (closer.name === anchor.name) return done(track ? 'the track-land run with the fewest rows left already leads the track-land runs' :
+    'the nearest lane is already the arrival head')
   const free = freeFor(root, slots, closer.at)
   status.slot = free.by ? 'held by '+free.by : 'free for '+Math.max(0, Math.floor(free.ms/1000))+' s'
   if (free.ms > BREAKER_MS)
     return done('breaker: '+closer.name+' (lane '+closer.id+') waited '+Math.floor(free.ms/60000)+
       ' min unadmitted with the slot free (limit '+BREAKER_MS/60000+' min); arrival order')
   names.splice(names.indexOf(closer.name), 1)
-  names.splice(names.indexOf(first.name), 0, closer.name)
+  names.splice(names.indexOf(anchor.name), 0, closer.name)
   status.order = 'priority'
-  return done('lane '+closer.id+' ('+closer.name+') goes before '+first.name, names)
+  return done(track ? 'track-land run of lane '+closer.id+' ('+closer.name+', '+closer.left+' rows left) goes before '+anchor.name :
+    'lane '+closer.id+' ('+closer.name+') goes before '+first.name, names)
 }
 module.exports = { queueOrder, remaining, acpOff, BREAKER_MS, STATUS, HELD }
 

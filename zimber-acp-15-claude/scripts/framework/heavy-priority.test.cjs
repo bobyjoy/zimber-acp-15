@@ -595,6 +595,93 @@ test('p5: homeOf, treeOf, cards and trackCards read the card fields',t=>{
   assert.equal(readCard(root,'9203'),null)
 })
 
+// acp.28: track-land runs (track-land.mjs --run) carry no beforeLanding checks on their cards; they rank among
+// themselves by the rows left in their plan.json, fewest first, then arrival.
+function tracked(t) {
+  const f=fixture(t), {root,save}=f
+  save({})
+  const lanes=join(root,'.planning/workstreams/dev/lanes')
+  mkdirSync(lanes,{recursive:true})
+  const card=(id,extra={})=>writeFileSync(join(lanes,id+'.json'),JSON.stringify({lane:id,beforeLanding:[],beforeRelease:[],...extra}))
+  // A run of lane id at sha with n rows that run, and one none row that runs nothing; finished(k) writes the row
+  // files of its first k rows as track-land does (<name>-<stamp>.json and .log).
+  const run=(id,sha,n)=>{
+    const tree=join(root,'acp-lane-'+id), dir=join(tree,'.deploy-temp','track-land-'+sha.slice(0,10))
+    card(id,{tree,sha,branch:id+'-work',home:'9202-track-a'})
+    mkdirSync(dir,{recursive:true})
+    const configs=Array.from({length:n},(_,i)=>({config:'vitest.c'+i+'.config.ts',name:'c'+i,mode:i%2 ? 'files' : 'whole'}))
+    configs.splice(1,0,{config:'vitest.idle.config.ts',name:'idle',mode:'none'})
+    const plan=join(dir,'plan.json')
+    writeFileSync(plan,JSON.stringify({lane:id,sha,configs}))
+    const finished=k=>{ for (let i=0;i<k;i++) for (const ext of ['json','log']) writeFileSync(join(dir,'c'+i+'-mxaaaaaa.'+ext),'{}') }
+    return {dir,plan,label:i=>id+'-reach-'+sha.slice(0,10)+'-c'+i,finished}
+  }
+  const verdict=name=>status(root).tickets.find(r=>r.name===name).card
+  return {...f,card,run,verdict}
+}
+
+test('track-land: a run with 2 rows left goes before one with 20 left, though it arrived second; a tie keeps arrival',t=>{
+  const {add,order,run,verdict,root}=tracked(t)
+  const long=run('731','a'.repeat(40),20), near=run('738','b'.repeat(40),20)
+  near.finished(18)
+  const first=add(long.label(0),1), second=add(near.label(18),2)
+  assert.deepEqual(order(),[second,first])
+  assert.equal(status(root).order,'priority')
+  assert.match(status(root).reason,/^track-land run of lane 738 \(.*, 2 rows left\) goes before /)
+  assert.equal(verdict(first),'track-land: 20 of 20 rows left')
+  assert.equal(verdict(second),'track-land: 2 of 20 rows left')
+  const tie=add(long.label(18),3) // the same lane's later row: 2 left, arrived after the 738 ticket
+  assert.deepEqual(order(),[second,first,tie])
+  assert.match(status(root).reason,/^track-land run of lane 738 /) // the first of the tied runs moves; the tie keeps arrival
+})
+
+test('track-land: a run whose plan cannot be read is not ranked, says why and never throws; arrival order stands',t=>{
+  const {add,order,run,card,verdict,root}=tracked(t)
+  const a=run('731','a'.repeat(40),20), b=run('738','b'.repeat(40),20)
+  const first=add(a.label(0),1), second=add(b.label(18),2)
+  const broken=[
+    [()=>writeFileSync(b.plan,'{"lane":"738",'),/^track-land: no readable plan .*\/track-land-bbbbbbbbbb\/plan\.json$/],
+    [()=>{ rmSync(b.plan); mkdirSync(b.plan) },/^track-land: plan\.json is not a plain file under 8 MiB$/],
+    [()=>{ rmSync(b.plan,{recursive:true}) },/^track-land: no readable plan /],
+    [()=>writeFileSync(b.plan,JSON.stringify({lane:'738',sha:'c'.repeat(40),configs:[]})),/another lane or sha/],
+    [()=>writeFileSync(b.plan,JSON.stringify({lane:'731',sha:'b'.repeat(40),configs:[]})),/another lane or sha/],
+    [()=>writeFileSync(b.plan,JSON.stringify({lane:'738',sha:'b'.repeat(40),configs:{}})),/lists no rows/],
+    [()=>writeFileSync(b.plan,JSON.stringify({lane:'738',sha:'b'.repeat(40),configs:[{name:'c0',mode:'whole'}]})),
+      /^track-land: row c18 is not a row of the plan$/],
+    [()=>card('738',{tree:'sub/738'}),/^track-land: the tree of card 738 is not found$/],
+    [()=>rmSync(join(root,'.planning/workstreams/dev/lanes/738.json')),/^track-land: no lane card$/],
+  ]
+  for (const [i,[breakIt,why]] of broken.entries()) {
+    rmSync(b.plan,{recursive:true,force:true}); run('738','b'.repeat(40),20) // restore, then break one thing; the first run's own plan stays readable
+    writeFileSync(a.plan,'not json') // neither run is ranked: arrival order
+    breakIt()
+    assert.deepEqual(order(),[first,second],String(i))
+    assert.match(verdict(second),why,String(i))
+    assert.match(verdict(first),/^track-land: no readable plan /)
+    assert.equal(status(root).order,'arrival')
+    assert.equal(status(root).reason,'no lane verified nearer than the arrival head')
+  }
+  // A ranked run goes before one that cannot be ranked (it counts as the farthest), like a verified card.
+  run('738','b'.repeat(40),20)
+  assert.deepEqual(order(),[second,first])
+})
+
+test('track-land: the winner never passes a ticket ahead of every run nor a ticket of the landing lane',t=>{
+  const {add,order,run,card,dir,root}=tracked(t)
+  card('9900',{track:'landing',tree:join(root,'acp-lane-823'),branch:'9900-landing-example',home:'dev'})
+  const long=run('731','a'.repeat(40),20), near=run('738','b'.repeat(40),20)
+  near.finished(18)
+  const other=add('9001-03e-propose',1), far=add(long.label(0),2), short=add(near.label(18),3)
+  assert.deepEqual(order(),[other,short,far]) // the other kind keeps the head; the runs swap behind it
+  for (const name of [other,far,short]) rmSync(join(dir,name))
+  const before=add(long.label(0),4), sweep=add('9900-sweep-0123456789-mxvbe9v6',5), after=add(near.label(18),6)
+  assert.deepEqual(order(),[before,sweep,after]) // the short run never passes the landing sweep
+  assert.equal(status(root).reason,'the track-land run with the fewest rows left already leads the track-land runs')
+  rmSync(join(dir,before))
+  const behind=add(long.label(0),7)
+  assert.deepEqual(order(),[sweep,after,behind])
+})
+
 test('walk-pause in dev acp_off: a stepped-aside lane keeps its arrival priority',t=>{
   const {root,add,save,order} = fixture(t)
   const g = (...args) => execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,

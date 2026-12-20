@@ -10,6 +10,49 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.1 (20 December 2026)
+
+Tool fixes only; no rule text changed. The Claude half moves to `1.11.2-acp.29` and the Codex half to `1.11.2-acp.29-codex` (the
+source project's acp.25 to acp.29). Shipped in this package:
+
+- **Gate order for track-land runs** (`heavy-priority.cjs`). When no lane card and no step-aside rule names a nearer
+  lane, the runs of a track tool rank among themselves by the rows left in their plan file, fewest first, then arrival. The
+  winner moves only before the first such run, never past a ticket that waited ahead of every run and never past the
+  landing lane's tickets. A plan that cannot be read counts as the farthest, and the status says why. The tickets follow
+  the source's track tool (`<lane>-reach-<sha10>-<row>`, plan in `<tree>/.deploy-temp/track-land-<sha10>/plan.json`); a
+  track tool of your own gets the ranking when it files tickets and plans the same way.
+- **Types key and next-env.d.ts** (`heavy-evidence.cjs`, `heavy-detached.cjs`). Next's own type-check setup rewrites
+  `next-env.d.ts` before tsc, so a detached types job ended with CHECKOUT_CHANGED (code 126) although nothing had
+  changed. Any of Next's standard forms is now one input for the types key; any other content, and every tracked source
+  change, still gives 126. Walk mode keeps the file's bytes.
+- **Batch rows of a 4-digit lane** (`heavy-memory.cjs`). The two named batch configs were typed by a 3-digit lane
+  pattern, so a 4-digit landing lane's rows became a generic suite with no measured peak and the chain stopped. Now 3 or
+  4 digits match. Because a gate tool changed, saved passes reset once.
+- **Queue on an idle gate** (`heavy-memory.cjs`). The nearest lane's waiter blocked every smaller job, even when nothing
+  measured ran and it could not fit, so one large head held the whole queue. Now a nearest-lane waiter that cannot fit
+  (its need plus the reserve it runs with alone, kept in its waiter marker as `reserveGiB`) is passed on an idle gate by
+  the next smaller job that fits; it keeps its place and has the next chance. While a measured job runs, or while the
+  head would fit, nothing passes it.
+
+Not shipped, the rules in words (the source project's `track-land.mjs`, left out as in 16.0):
+
+- **Reuse across shas.** A rerun after a fix-forward commit, or after the lane took in a track tip another lane landed,
+  reuses the earlier receipt's passed rows that the files changed since cannot reach, when that receipt is for the same
+  lane, home and base, its sha is an ancestor of the new one, and its home tip is the new home tip or an ancestor of it.
+  Type checks are reused only when the delta has no TypeScript, tsconfig or package.json file. Reused rows name the sha
+  they came from; the landing step still names the current tip. Before this, every landing into a track made every other
+  lane's receipts stale and each lane reran in full.
+- **Nested packages.** Package folders the project lists (in the source, `.planning/config.json`
+  `trackLand.nestedPackages`) that have a lock file and no node_modules get `npm ci` once before the tests; a failed
+  install refuses with a clear reason instead of turning those suites red.
+- **Windows.** A test runner's output path is given relative to the run's folder, because a tree path with a space broke
+  the cmd.exe command line; a `.cmd` or `.bat` command runs through cmd.exe with its path quoted, because Node refuses to
+  spawn one without a shell (EINVAL, no output). Other commands are spawned as before, so the gate's command words and
+  memory keys do not change.
+- **Memory of a waiting driver.** A track tool that waits for each gate run inside a synchronous spawn never lets the
+  garbage collector idle. Run a full collection before each gate call and drop the planning data once the rows are
+  chosen (in the source, about 110 MB instead of 0.5 to 1 GB per waiting driver).
+
 ## Version 16.0 (19 December 2026)
 
 Both halves, rules and scripts. The GSD-ACP texts and scripts under `zimber-acp-15-claude/` move from `1.11.2-acp.15` to

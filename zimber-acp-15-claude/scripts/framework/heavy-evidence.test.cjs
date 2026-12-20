@@ -154,3 +154,45 @@ test('type key includes all tracked text, generated roots, runtime, environment,
   write('unknown.xyz','?')
   assert.equal(key(),null)
 })
+
+test('types key ignores Next standard next-env.d.ts forms only; walk and other content stay keyed',t=>{
+  const mk = mode=>{
+    const {job} = fixture(t,mode)
+    const {cwd} = job
+    const git = (...args)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Test',
+      '-c','user.email=test@example.invalid',...args],{cwd,encoding:'utf8',windowsHide:true}).trim()
+    const write = (name,data)=>{
+      const file=path.join(cwd,name)
+      fs.mkdirSync(path.dirname(file),{recursive:true})
+      fs.writeFileSync(file,data)
+    }
+    git('init','-q','-b','dev')
+    for (const file of ['node_modules/.package-lock.json','node_modules/next/package.json','node_modules/typescript/lib/typescript.js',
+      'node_modules/next/dist/lib/typescript/runTypeCheck.js','.planning/plan.md']) write(file,'initial')
+    git('add','--','.planning/plan.md')
+    git('commit','-qm','base')
+    return { write, key:()=>stageKey(job,git('rev-parse','HEAD'),{},job.checkBuild,[process.execPath]), rm:name=>fs.rmSync(path.join(cwd,name)) }
+  }
+  const ref = '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n'
+  const forms = [ref, ref.replace(/\n/g,'\r\n'),
+    ref+'import "./.next/types/routes.d.ts";\n\n// NOTE: This file should not be edited\n// see https://nextjs.org/docs/app/api-reference/config/typescript for more information.\n',
+    ref+'/// <reference types="next/navigation-types/compat/navigation" />\nimport "./.next/dev/types/routes.d.ts";\n']
+  const types = mk('types')
+  const absent = types.key()
+  assert.match(absent,/^[0-9a-f]{64}$/)
+  for (const form of forms) { types.write('next-env.d.ts',form); assert.equal(types.key(),absent,form) }
+  for (const bad of [ref+'declare const x: number\n', ref+'import "./other.d.ts";\n', ref+ref, '/// <reference types="node" />\n',
+    ref+'import "./.next/types/routes.d.ts";\nimport "./.next/dev/types/routes.d.ts";\n', '']) {
+    types.write('next-env.d.ts',bad); assert.notEqual(types.key(),absent,bad)
+  }
+  // Walk mode keeps the bytes (its key needs the repo's .env.local, so it is only checked where that file exists).
+  if (fs.existsSync(path.resolve(__dirname,'../../.env.local'))) {
+    const walk = mk('walk')
+    const wAbsent = walk.key()
+    walk.write('next-env.d.ts',forms[0])
+    const w1 = walk.key()
+    assert.notEqual(w1,wAbsent)
+    walk.write('next-env.d.ts',forms[1])
+    assert.notEqual(walk.key(),w1)
+  }
+})

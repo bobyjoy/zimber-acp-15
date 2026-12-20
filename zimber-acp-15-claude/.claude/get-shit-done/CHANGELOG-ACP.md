@@ -5,6 +5,90 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.29 (2026-12-20; public Zimber ACP 16.1)
+
+Two tool fixes: the gate's queue, and the source project's track tool.
+
+### Fixed
+- `scripts/framework/heavy-memory.cjs`: the nearest lane's waiter blocked every pass, so a large head job (15.5 GiB,
+  short of memory with nothing measured running) held the whole queue for about 20 minutes. Now it blocks a pass only
+  while a measured job runs or while it would fit (`fitsAlone`: its need plus the reserve it is admitted with alone,
+  recorded in its waiter marker as `reserveGiB`, beside the helper gain it keeps; live helpers with no kept gain count as
+  fitting; a marker without `reserveGiB` counts the 2 GiB minimum). Otherwise the next smaller job that fits runs; the
+  waiter keeps its place and has the next chance. Every other admission rule is unchanged. `gate-slot.sh`: comments only.
+- The source project's `track-land.mjs --run` (not in this package): it waited for each row inside `spawnSync`, so V8
+  never idled and the garbage of the reach plan, the in-process TypeScript preflight and each row's parsed output stayed
+  committed through every wait (0.5 to 1 GB working sets). A memory-reducing full collection now runs before every gate
+  call, and the reach map and config rows are dropped once the delta is selected (first-row working set about 520 MiB
+  before, about 110 MiB after).
+- Tests: `heavy-memory.test.cjs` (idle gate: a head that cannot fit is passed, one that would fit never is),
+  `heavy-run.test.cjs` (the nearest-lane test follows the new rule). RED on the base: both. action: re-pull; nothing to
+  do by hand
+
+## 1.11.2-acp.28 (2026-12-20; public Zimber ACP 16.1)
+
+Two tool fixes to the gate.
+
+### Fixed
+- `scripts/framework/heavy-priority.cjs`: a track-land run (`<lane>-reach-<sha10>-<row>` tickets, cards with no
+  beforeLanding checks) is ranked among the other track-land runs by the rows left in its `plan.json` (rows with mode
+  files or whole, from the ticket's own row to the end), fewest first, then arrival. It applies only when the card tier and
+  the step-aside rule found nothing; the winner moves before the first track-land ticket and never past a ticket ahead of
+  every track-land run or a ticket of the landing lane. A plan that cannot be read counts as farthest and the status says
+  why. The nearest-lane memory-pass protection is unchanged (a track-land winner earns none). The tickets and the plan
+  file come from the source project's `track-land.mjs` (not in this package); a track tool of your own gets the ranking
+  when it files the same ticket labels and writes `<tree>/.deploy-temp/track-land-<sha10>/plan.json`.
+- `scripts/framework/heavy-evidence.cjs` (types key only) and `heavy-detached.cjs` (exports `checkInputs`): the types
+  check's own Next setup rewrites `next-env.d.ts` to one of Next's standard forms before tsc, so the key taken at the start
+  no longer matched at the end (code 126, CHECKOUT_CHANGED). Any standard form (the next reference, optional image and
+  navigation references, at most one routes import, comments, either line ending) is now one input; any other content
+  stays keyed by its bytes. Walk mode is unchanged.
+- Tests: `heavy-priority.test.cjs` (three track-land tests), `heavy-evidence.test.cjs` (standard forms),
+  `heavy-detached.test.cjs` (a types job whose next-env.d.ts is rewritten still passes; another content change or a
+  tracked source change gives 126). RED on the base: all four new tests. action: re-pull; nothing to do by hand
+
+## 1.11.2-acp.27 (2026-12-20; public Zimber ACP 16.1)
+
+One fix in the source project's `track-land.mjs` (not in this package; see WHATS-NEW-IN-16.md, 16.1).
+
+### Fixed (the rule for a track tool of your own)
+- On Windows, Node refuses to spawn a `.cmd` or `.bat` file without a shell (EINVAL, no output), so a setup step that
+  ran `npm.cmd ci` refused at once with an empty log. A `.cmd` or `.bat` command now runs through cmd.exe with its path
+  quoted; every other command is spawned as before, so the gate's command words and memory keys do not change. A test
+  (Windows only) runs a `.cmd` file from a folder whose path has a space. action: none in this package
+
+## 1.11.2-acp.26 (2026-12-19; public Zimber ACP 16.1)
+
+Two tool fixes.
+
+### Fixed
+- `scripts/framework/heavy-memory.cjs` `jobType`: the two named batch rows (`owner-fixes`, `user-media`) matched only a
+  3-digit lane (`\d{3}-batch-`). For a 4-digit landing lane the gate typed them as a generic suite, the sweep found no
+  peak and stopped the chain with "Incomplete or stopped suite". Now 3 or 4 digits match, in the label and in the tree
+  prefix. Test: `heavy-memory.test.cjs` (a 4-digit lane case), RED on the base. Because this changes a gate tool, saved
+  passes reset once. action: re-pull; nothing to do by hand
+- The source project's `track-land.mjs --run` (not in this package): a lane tree with a space in its path made every
+  test row fail at once, because the gate runs `npx.cmd` through cmd.exe and the `--outputFile.json=` argument held the
+  full tree path. The output path is now given relative to the run's folder (the test runner resolves it there); the
+  receipt layout and the other command words stay, so the gate's memory keys do not change.
+
+## 1.11.2-acp.25 (2026-12-19; public Zimber ACP 16.1)
+
+One fix in the source project's `track-land.mjs` (not in this package; see WHATS-NEW-IN-16.md, 16.1). Why: a
+fix-forward commit reran every selected test config, every landing into a track made the other lanes' receipts stale so
+each ran in full again after taking in the new tip, and lane trees without a nested package's modules turned its suites red.
+
+### Fixed (the rules for a track tool of your own)
+- Cross-sha reuse: with no same-sha receipt and no fresh-run flag, the newest earlier receipt of the lane tree is used
+  when it has the same lane, home and base and no reason, its sha is an ancestor of the new sha, and its home tip is the
+  new home tip or an ancestor of it (another lane landed and this lane took in the new tip). A row is reused when it
+  passed, its mode and file count match, and the files changed since that sha reach it with mode none. Types are reused
+  when that delta has no .ts, .tsx, .mts, .cts, tsconfig or package.json file. Reused rows name the sha they came from;
+  the landing step is unchanged and its receipt names the current tip.
+- Nested packages: folders the project lists (in the source, `.planning/config.json` `trackLand.nestedPackages`) that
+  have a lock file and no node_modules get `npm ci` once before the configs; a failed install refuses with
+  "setup: FOLDER packages missing". action: none in this package
+
 ## 1.11.2-acp.16 to 1.11.2-acp.24 (2026-12-19; public Zimber ACP 16.0)
 
 The tracks. Plans land into long-lived track branches after only the tests their changed paths reach, and each track

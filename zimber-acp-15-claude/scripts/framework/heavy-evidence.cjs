@@ -23,6 +23,19 @@ function supported({ mode, lane, extra }) {
      (lane === '617' && extra === 'scripts/e2e-autotest/walk-feature.mjs')))
 }
 
+// acp.28: the types check's own Next setup rewrites next-env.d.ts to one of Next's standard forms before tsc reads it,
+// so any standard form is the same input for the types key. Anything else stays keyed by its bytes.
+function standardNextEnv(text) {
+  const ok = new Set(['/// <reference types="next" />','/// <reference types="next/image-types/global" />',
+    '/// <reference types="next/navigation-types/compat/navigation" />',
+    'import "./.next/types/routes.d.ts";','import "./.next/dev/types/routes.d.ts";'])
+  const lines = text.replace(/^\uFEFF/,'').split(/\r?\n/).map(l=>l.trim())
+    .filter(l=>l && !(l.startsWith('//') && !l.startsWith('///')))
+  return new Set(lines).size === lines.length && lines.every(l=>ok.has(l)) &&
+    lines.includes('/// <reference types="next" />') &&
+    lines.filter(l=>l.startsWith('import ')).length <= 1
+}
+
 function stageKey(job, head, env, build, command) {
   if (!supported(job) || !build) return null
   const { cwd, mode, lane, extra, protectedInput } = job
@@ -40,6 +53,7 @@ function stageKey(job, head, env, build, command) {
     for (const name of others) {
       if (!name || /^(?:\.deploy-temp-npmci\.log|(?:ai-profile|search-profile-ai)-debug\.log|tsconfig\.tsbuildinfo)$/.test(name)) continue
       check(/^(?:\.planning\/.+\.md|next-env\.d\.ts|\.env(?:\.production)?(?:\.local)?)$/.test(name))
+      if (mode === 'types' && name === 'next-env.d.ts' && standardNextEnv(fs.readFileSync(path.join(cwd,name),'utf8'))) continue
       local.push(name)
     }
     // Both generated roots are included by the real tsconfig.

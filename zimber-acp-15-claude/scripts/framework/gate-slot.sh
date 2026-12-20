@@ -14,7 +14,8 @@
 #   (the option may also stand right after --landing-build or --signed-in-walk; at most 12 hours ahead, else exit 2).
 #   A RAM shortfall keeps the ticket queued and re-checks every poll until free RAM fits (the command runs) or the time
 #   passes (exit 75 with the reason). A disk shortfall still ends at once (75). Without the flag a shortfall ends at once.
-#   While a waiter waits, a smaller measured job that fits may pass it, never the nearest lane (heavy-memory.cjs decides);
+#   While a waiter waits, a smaller measured job that fits may pass it; the nearest lane only while nothing measured runs
+#   and it cannot fit (acp.29; heavy-memory.cjs decides);
 #   a ticket behind a waiter tries at most every 30 s.
 # Wrap ONLY heavy runs with it: one vitest config, a playwright run, next build, tsc, a render batch.
 # Light commands (git, grep, a single test file) need no slot. Never hold a slot while waiting for something else.
@@ -282,7 +283,7 @@ main() {
     if [ "$MAX" = measured ] && { [ "$head" = "$(basename "$ticket")" ] || may_pass "$head"; }; then
       # The eligible head tries for admission. A blocked exclusive keeps its
       # place so that newer, smaller suites cannot starve it; only a head that
-      # waits for memory (--wait-until) may be passed, never the nearest lane.
+      # waits for memory (--wait-until) may be passed; the nearest lane only on an idle gate when it cannot fit.
       for s in "$DIR"/slot-*; do
         [[ "$s" =~ /slot-[0-9]+$ ]] && reclaim_dead "$s"
       done

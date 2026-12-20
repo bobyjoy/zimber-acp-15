@@ -279,7 +279,7 @@ test('--wait-until: a RAM shortfall waits on its queued ticket and runs once mem
   assert.deepEqual(decisions,[])
   assert.equal(read().last,undefined)
   const row = JSON.parse(fs.readFileSync(marker,'utf8'))
-  assert.deepEqual([row.need,row.until,row.label,row.type],[100,until,'W','test:a'])
+  assert.deepEqual([row.need,row.until,row.label,row.type,row.reserveGiB],[100,until,'W','test:a',4])
   assert.equal(await attempt(4*GiB+100,{until},async (_,stop) => { assert.equal(stop,4); return 0 }),0)
   assert.ok(Date.parse(decisions[0].admittedAt) > 0)
   assert.equal(fs.existsSync(marker),false)
@@ -432,6 +432,40 @@ test('--wait-until: for 5 minutes after a waiter’s helpers resumed, a passer f
   assert.equal(await attempt(4*GiB+100, async () => 0),0)
   assert.equal(read().last.helperTakeBack,undefined)
 })
+test('acp.29: on an idle gate a smaller job that fits passes a nearest-lane waiter that cannot fit, never one that would fit or while a job runs', async t => {
+  const {root,read} = ledger(t)
+  const ahead = '1797354600000000000-5252'
+  const gate = {name:'1797354600000000001-5353', ready:()=>false, pass:()=>[ahead], nearest:()=>ahead, enter(){}}
+  const attempt = (free, execute=assert.fail, label='P') => withMemory(root,label,'test:a',execute,()=>free,()=>'',gate,
+    {available:()=>floor+GiB})
+  // The nearest lane's waiter needs 8 GiB plus the 4 GiB it keeps alone (12 GiB); test:a needs 100 bytes + 4 GiB.
+  putWaiter(root, ahead, {reserveGiB:4})
+  // 20 Dec: nothing measured runs and the head lacks memory: the next ticket that fits runs; the head keeps its marker.
+  assert.equal(await attempt(12*GiB-1, async () => {
+    // While that job runs, another smaller job never passes the nearest lane, however short it is.
+    assert.equal(await attempt(12*GiB-1, assert.fail, 'Q'),76)
+    return 0
+  }),0)
+  assert.equal(read().last.passedNearest,'big')
+  assert.ok(fs.existsSync(join(waitingDir(root),ahead+'.json')))
+  // A head that would fit is never passed: alone, by the helper gain it keeps (it pauses them next), or with live
+  // helpers and no kept gain yet.
+  assert.equal(await attempt(12*GiB),76)
+  putWaiter(root, ahead, {reserveGiB:4, helperGain:GiB, gainAt:Date.now()})
+  assert.equal(await attempt(11*GiB),76)
+  assert.equal(await attempt(11*GiB-1, async () => 0),0)
+  putWaiter(root, ahead, {reserveGiB:4})
+  const h = lightHelper(root)
+  try {
+    await h.started
+    assert.equal(await attempt(12*GiB-1),76)
+  } finally { h.done = true; await h.finished }
+  // A marker without reserveGiB (an older writer) counts the smallest reserve, 2 GiB: a doubt is no pass.
+  putWaiter(root, ahead)
+  assert.equal(await attempt(10*GiB),76)
+  assert.equal(await attempt(10*GiB-1, async () => 0),0)
+})
+
 test('a passer never pauses helpers and keeps the 4 GiB reserve; a late waiter pauses whatever its kept gain says', async t => {
   const {root,read} = ledger(t)
   const h = lightHelper(root)
@@ -771,4 +805,16 @@ test('a stopped run never lowers its key below the last completed peak; a larger
   assert.equal(need(), 900*MiB)
   // A stop with no completed run before it plans from its own measurement plus the margin.
   assert.equal(needFor({bytes:1000, stopped:true}), 1100)
+})
+
+test('acp.26: a 4-digit landing lane (9900) types the owner-fixes and user-media batch rows like a 3-digit lane', () => {
+  for (const name of ['owner-fixes','user-media']) {
+    const args = ['node','node_modules/vitest/vitest.mjs','run','--config','vitest.'+name+'.config.ts',
+      '--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
+    for (const lane of ['701','9900']) {
+      const output = '.deploy-temp/'+lane+'-batch-0123456789-mxr41dzp/'+name+'.json'
+      assert.equal(jobType(false,[...args,'--outputFile.json='+output]),'vitest:'+name,lane)
+      assert.equal(jobType(false,[...args,'--outputFile.json=C:/lanes/acp-lane-'+lane+'/'+output]),'vitest:'+name,lane)
+    }
+  }
 })

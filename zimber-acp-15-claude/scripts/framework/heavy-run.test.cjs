@@ -352,8 +352,8 @@ function passQueue(t) {
     return name
   }
   const marker = name => join(root,'.deploy-temp/managed-work/waiting',name+'.json')
-  const attempt = (name,label,type,{slot=1,wait,execute=()=>assert.fail(label+' started out of turn')}={}) =>
-    admit(root,label,type,execute,()=>8*GiB,()=>'',queueGate(join(dir,name),join(root,'slot-'+slot),'job '+label,root),
+  const attempt = (name,label,type,{slot=1,wait,execute=()=>assert.fail(label+' started out of turn'),free=8*GiB}={}) =>
+    admit(root,label,type,execute,()=>free,()=>'',queueGate(join(dir,name),join(root,'slot-'+slot),'job '+label,root),
       {available:()=>100*GiB},undefined,wait)
   const minute = () => ({until:Date.now()+60000})
   // Two real unmerged lane refs with cards (711: 3 checks left, 712: 1) and a landing round.
@@ -410,8 +410,9 @@ test('--wait-until: a smaller job that fits passes a far waiter; a waiter that i
   assert.equal(await attempt(next,'723-small','test:small',{execute:async () => 0}),0)
 })
 
-test('--wait-until: a smaller job never passes the nearest lane, even when that lane is also the oldest ticket', async t => {
+test('--wait-until: a smaller job never passes the nearest lane while that lane would fit or a measured job runs, even when it is the oldest ticket', async t => {
   const {root,dir,add,marker,attempt,minute,rank} = passQueue(t)
+  const room = 10 * 1024 ** 3 // test:big needs 6 GiB + its 4 GiB reserve: it fits in 10 GiB free, not in 8
   rank()
   const nearest = add('711-big',0), small = add('723-small',1)
   // queueOrder alone cannot show it (the nearest lane is already first); the probe can.
@@ -419,25 +420,39 @@ test('--wait-until: a smaller job never passes the nearest lane, even when that 
   assert.equal(nearestTicket(dir,root),nearest)
   assert.equal(await attempt(nearest,'711-big','test:big',{wait:minute()}),76)
   assert.ok(existsSync(marker(nearest)))
-  assert.equal(await attempt(small,'723-small','test:small'),76)
-  assert.equal(await attempt(small,'723-small','test:small',{wait:minute()}),76)
+  assert.equal(JSON.parse(readFileSync(marker(nearest),'utf8')).reserveGiB,4)
+  assert.equal(await attempt(small,'723-small','test:small',{free:room}),76)
+  assert.equal(await attempt(small,'723-small','test:small',{free:room,wait:minute()}),76)
   const decisions = []
-  assert.equal(await admit(root,'723-small','test:small',assert.fail,()=>8*1024**3,()=>'',
+  assert.equal(await admit(root,'723-small','test:small',assert.fail,()=>room,()=>'',
     queueGate(join(dir,small),join(root,'slot-1'),'job',root,d=>decisions.push(d)),{available:()=>100*1024**3},undefined,
     {until:Date.now()-1}),75)
   assert.match(decisions[0].reason,/^723-small is queued behind the nearest lane 711-big; --wait-until \S+ passed$/)
   assert.equal(decisions[0].resource,'queue')
-  // A nearest lane promoted past a far waiter blocks the pass the same way.
-  for (const name of [nearest,small]) rmSync(join(dir,name))
-  const far = add('724-big',3), promoted = add('712-big',4), later = add('723-small',5)
-  assert.deepEqual(queueOrder(dir,root),[promoted,far,later])
+  // acp.29 (20 Dec): nothing measured runs and the nearest lane cannot fit in 8 GiB: the next ticket that fits runs.
+  // While it runs no other ticket passes the nearest lane; once it ends the nearest lane, still first, has the next chance.
+  const later = add('723-small',2)
+  assert.equal(await attempt(small,'723-small','test:small',{execute:async () => {
+    assert.equal(await attempt(later,'723-small','test:small',{slot:2}),76)
+    return 0
+  }}),0)
+  rmSync(join(dir,small)) // gate-slot.sh releases the ticket and the slot at exit
+  rmSync(join(root,'slot-1'),{recursive:true})
+  assert.ok(existsSync(marker(nearest)))
+  assert.equal(await attempt(later,'723-small','test:small',{free:room}),76)
+  assert.equal(await attempt(nearest,'711-big','test:big',{free:room,wait:minute(),execute:async () => 0}),0)
+  // A nearest lane promoted past a far waiter blocks the pass the same way while it would fit.
+  for (const name of [nearest,later]) rmSync(join(dir,name))
+  rmSync(join(root,'slot-1'),{recursive:true})
+  const far = add('724-big',3), promoted = add('712-big',4), last = add('723-small',5)
+  assert.deepEqual(queueOrder(dir,root),[promoted,far,last])
   assert.equal(await attempt(promoted,'712-big','test:big',{wait:minute()}),76)
   assert.equal(await attempt(far,'724-big','test:big',{wait:minute()}),76)
   assert.ok(existsSync(marker(far)))
-  assert.equal(await attempt(later,'723-small','test:small'),76)
+  assert.equal(await attempt(last,'723-small','test:small',{free:room}),76)
   rmSync(join(dir,promoted))
   rmSync(marker(promoted))
-  assert.equal(await attempt(later,'723-small','test:small',{execute:async () => 0}),0)
+  assert.equal(await attempt(last,'723-small','test:small',{free:room,execute:async () => 0}),0)
 })
 
 test('the nearest-lane probe copies the queue under the work folder and removes copies a killed run left', async t => {

@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { spawnSync, execFileSync } = require('node:child_process')
 const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout,
-  buildKey, reusableBuild } = require('./heavy-detached.cjs')
+  buildKey, reusableBuild, checkInputs } = require('./heavy-detached.cjs')
 const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '0a1b2c3d4e' }
 
 function isolated(t) {
@@ -102,7 +102,6 @@ test('successful child cannot pass after a protected input changed during the jo
     'ignore', process.env, destination, path.join(job.cwd, 'markers/no-ledger'))
   const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json')))
   assert.equal(result.shellCode, 0)
-  assert.equal(result.error, 'CHECKOUT_CHANGED')
   assert.equal(marker.outcome, 'failed')
   assert.equal(marker.code, 126)
 })
@@ -286,7 +285,10 @@ test('build key includes the root npm-ci receipt and still rejects other unknown
 })
 
 test('reuse needs a passed result and the exact local app, environment, manifests and generated types', async t => {
-  const { job, git, write, destination } = laneCheckout(t)
+  const { job, git, write } = laneCheckout(t)
+  // The stage key lists untracked files outside .deploy-temp, so markers and ledger live under it.
+  const destination = path.join(job.cwd, '.deploy-temp', 'markers')
+  fs.mkdirSync(destination)
   const env = { ...process.env, ACP_WALK_EVIDENCE: 'first', NEXT_PUBLIC_FLAG: 'one' }
   Object.assign(job, { mode: 'walk-build', app: '3123', inngest: '8123',
     evidence: path.join(job.cwd, '.deploy-temp', 'result') })
@@ -325,6 +327,53 @@ test('reuse needs a passed result and the exact local app, environment, manifest
   const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json')))
   write('.deploy-temp/result/result.json', JSON.stringify({ ...result, code: 125 }))
   assert.equal(reusableBuild(job), null)
+})
+
+test('a types job survives Next rewriting next-env.d.ts to a standard form, but not any other change', async t => {
+  const { job, git, write } = laneCheckout(t)
+  // The stage key lists untracked files outside .deploy-temp, so markers and ledger live under it.
+  const destination = path.join(job.cwd, '.deploy-temp', 'markers')
+  fs.mkdirSync(destination, { recursive: true })
+  const env = { ...process.env, ACP_WALK_EVIDENCE: 'first', NODE_OPTIONS: '--max-old-space-size=12288' }
+  const two = '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n'
+  const built = two + 'import "./.next/types/routes.d.ts";\n\n// NOTE: This file should not be edited\n'
+  for (const file of ['.package-lock.json', 'next/package.json', 'typescript/lib/typescript.js',
+    'next/dist/lib/typescript/runTypeCheck.js']) write('node_modules/' + file, 'x')
+  write('.gitignore', '/evidence/\n/markers/\n/.deploy-temp/\n/.next/\n/.env.local\n/node_modules/\n/next-env.d.ts\n')
+  git('commit', '-qm', 'ignore', '--', '.gitignore')
+  job.sha = git('rev-parse', 'HEAD')
+  write('.next/BUILD_ID', 'output')
+  for (const file of ['routes-manifest.json', 'build-manifest.json', 'server/app-paths-manifest.json',
+    'types/validator.ts', 'types/routes.d.ts']) write('.next/' + file, 'content')
+  write('next-env.d.ts', two)
+  Object.assign(job, { mode: 'walk-build', app: '3123', inngest: '8123', evidence: path.join(job.cwd, '.deploy-temp', 'walk') })
+  fs.mkdirSync(job.evidence)
+  job.buildKey = buildKey(job, job.sha, env)
+  const walk = await record(job, process.execPath, ['-e', 'process.exitCode=0'], 'ignore', env, destination,
+    path.join(job.cwd, '.deploy-temp', 'no-ledger'))
+  assert.equal(walk.code, 0)
+  const run = async (child) => {
+    const id = randomUUID(), evidence = path.join(job.cwd, '.deploy-temp', 'types-' + id.slice(0, 6))
+    fs.mkdirSync(evidence)
+    const typed = { ...job, id, evidence, mode: 'types', label: '626-types-' + id.slice(0, 6) }
+    delete typed.buildKey
+    const build = reusableBuild(job)
+    typed.reusedFrom = build.reusedFrom
+    typed.buildKey = buildKey(job, job.sha, env)
+    Object.assign(typed, checkInputs(typed, job.sha, env))
+    assert.match(typed.checkKey, /^[a-f0-9]{64}$/)
+    return record(typed, process.execPath, ['-e', child], 'ignore', env, destination, path.join(job.cwd, '.deploy-temp', 'no-ledger'))
+  }
+  const rewrite = text => "require('fs').writeFileSync('next-env.d.ts'," + JSON.stringify(text) + ')'
+  assert.equal((await run(rewrite(built))).code, 0)
+  write('next-env.d.ts', two)
+  assert.equal((await run(rewrite(built.replace(/\n/g, '\r\n')))).code, 0)
+  write('next-env.d.ts', two)
+  const bad = await run(rewrite(two + 'declare const extra: number\n'))
+  assert.equal(bad.code, 126)
+  write('next-env.d.ts', two)
+  const edit = await run("require('fs').appendFileSync('app.js','changed')")
+  assert.equal(edit.code, 126)
 })
 
 test('hidden WMI launch returns early nonzero status', { skip: process.platform !== 'win32' }, () => {

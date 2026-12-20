@@ -507,4 +507,4 @@ if (require.main === module) main(process.argv.slice(2)).then(result => {
   process.exitCode = result.code ?? 0
 }, () => { console.error('Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
 module.exports = { record, register, acknowledge, walkInput, command, gateResult, detach, request, verifyCheckout,
-  buildKey, reusableBuild }
+  buildKey, reusableBuild, checkInputs }
