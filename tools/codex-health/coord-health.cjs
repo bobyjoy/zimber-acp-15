@@ -91,7 +91,7 @@ for (const k of kids) {
 
 // ---- delivery: commits in lane worktrees, merges into dev, uncommitted code
 const sinceArg = new Date(START_MS).toISOString();
-const git = (dir, args) => { try { return cp.execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+const git = (dir, args) => { try { return cp.execFileSync("git", ["--no-optional-locks", "-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
 const trees = git(MAIN_REPO, ["worktree", "list", "--porcelain"]).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
 trees.push(...EXTRA_TREES);
 let codeCommits = 0, recCommits = 0; const commitLines = []; const dirty = [];
@@ -185,7 +185,7 @@ try {
     const b = git(d, ["branch", "--show-current"]).trim(); if (!b) continue;
     const behind = +git(d, ["rev-list", "--count", `${b}..dev`]).trim(), ahead = +git(d, ["rev-list", "--count", `dev..${b}`]).trim();
     let conf = "clean";
-    try { cp.execFileSync("git", ["-C", d, "merge-tree", "--write-tree", "--name-only", "dev", b], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_OBJECT_DIRECTORY: path.join(os.tmpdir(), "acp-git-objects-scratch"), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(MAIN_REPO, ".git", "objects") } }); }
+    try { cp.execFileSync("git", ["--no-optional-locks", "-C", d, "merge-tree", "--write-tree", "--name-only", "dev", b], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_OBJECT_DIRECTORY: path.join(os.tmpdir(), "acp-git-objects-scratch"), GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(MAIN_REPO, ".git", "objects") } }); }
     catch (e) { const fl = String(e.stdout || "").split("\n").slice(1); const stop = fl.indexOf(""); const files = fl.slice(0, stop < 0 ? fl.length : stop);
       const code = files.filter(f => /^(src|scripts|supabase)\//.test(f) && !/generated/.test(f)).length; conf = `${files.length} files (${code} code/tests)`; }
     const catchups = git(d, ["log", "--merges", "--first-parent", "--since=4.hours", "--format=%s", b]).split("\n").filter(s => /dev/i.test(s)).length;

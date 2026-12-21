@@ -8,7 +8,7 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 16.2** (21 December 2026), tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
+**Current version: 16.3** (21 December 2026), tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
 [WHATS-NEW-IN-16.md](WHATS-NEW-IN-16.md); versions 15.0 to 15.6 are in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The package
 name, the repository and the folders keep "15"; only the version number moved. The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
@@ -36,7 +36,7 @@ Going back to the old way: use tag `v15.6` of this repository.
 | `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
 | `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
 | `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
-| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1; the speed check `speed-check.mjs` is new in 15.2) |
+| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1; the speed check `speed-check.mjs` is new in 15.2; the monitor kit v7 in 16.3: fix tracker, token loops, digest tick, dig scripts and the monitor's rules) |
 | `tools/acp-overhead.mjs` | Where Codex input tokens went in a time window: coordinator and worker roles, split by purpose (read-only, new in 15.2) |
 | `tools/weekly-meter-fit.mjs` | Fits the weekly usage meter against fresh input, cached input and output tokens (read-only, new in 15.2) |
 | `docs/` | The research comparing popular Codex frameworks with this one |
@@ -74,6 +74,6 @@ Between them
 - Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
   of how the original project was organised.
 - Version strings inside files (for example `1.11.2-acp.15`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
-  which holds the package version (16.2). "Zimber ACP 15" is the package name.
+  which holds the package version (16.3). "Zimber ACP 15" is the package name.
 - This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
   and expect to adapt it.

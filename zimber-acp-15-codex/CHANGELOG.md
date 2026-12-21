@@ -1,5 +1,56 @@
 # ACP for Codex
 
+## 2026-12-21 — Zimber ACP 16.3 (source 1.11.2-acp.35-codex)
+
+Two token loops fixed, one new tool set. The source moves from 1.11.2-acp.34-codex to 1.11.2-acp.35-codex.
+
+- **A false "WAKE NOT ARMED / missing heartbeat" line.** The round report read the watcher's state file through the card
+  reader, which stops at 16 KiB. Once the file held many cursors (a healthy watcher can pass 16 KiB) the report saw a half
+  file and printed a false alarm line every round, and every round investigated it. The wake reader now accepts the same
+  64 KiB as the writer (`round-wake.mjs`, `watch-receipt.mjs`). A false alarm that cannot be seen costs nothing; one that
+  repeats costs a round each time.
+- **Timed safety rounds that did full work.** The 30-minute safety wake now asks first: before a safety-only round,
+  `round-wake.mjs` runs `tick-watch.mjs --once` on the round report with the wake rules in `tick-wake-rules.json` (in this
+  package at the root of the Codex half; copy it to `.planning/codex/`). Only a quiet result may skip the model turn. The
+  rules wake on owner questions, lost, orphaned or unverified heavy jobs, resume alerts, "NO NEW WORK", delivery, track and
+  unknown alarms, open capacity decisions, load with an idle second PC, a refill-now context line, "land now", new conflicts,
+  unresolved inbox bindings and failed checks. An unchanged alarm wakes again every second check; with 60 minutes or less
+  left on the lease every eligible timer wakes. Handbacks, decisions, inbox, urgent rounds, slot handoffs and a last aborted
+  turn bypass the check; a pending check is saved before it starts so a crash cannot consume an alarm. Removing
+  `tick-wake-rules.json` makes every timer wake the coordinator. After re-arming on this version, read the first completed
+  safety block in the tick-watch log from its run header to the report and compare the decision with the rules.
+- **Quieter round reports** (`round-chat.mjs`, `round-publish.mjs`, tests added). The full report is saved verbatim on disk
+  (`.deploy-temp/round-reports/<time>.txt`); the chat gets the path, new or changed facts and the decisions that still need
+  action. A new, changed or returning warning shows at once; an unchanged warning repeats after 45 minutes from its last
+  display, and a quiet observation never postpones that. Clocks, counters and idle rosters stay in the file. If the last
+  comparison is missing or corrupt the current facts show again.
+- **One visible coordinator** (`coordinator-shift.mjs`, tests added; `check-collaboration-inbox.js codex --shift-status`).
+  A restart above about 60k tokens of retained history warrants a short checkpoint; an unknown size gives no permission to
+  move. At a quiet boundary (all workers and receipts settled, machines verified, no second-PC job active) the root writes a
+  private card of under 8,000 bytes (owner orders, work and receipts, next, blockers), runs `--prepare`, announces the new
+  chat's name, and the new chat uses `--accept CODE` after checking the inbox; ownership is confirmed before the new root arms
+  once by the normal path. At most one move per day (the day boundary is UTC plus `ACP_DAY_OFFSET_HOURS`, default 3).
+- **Rules carried in words** (the source's long guide and flow note are not in this package):
+  a quiet round takes at most three steps (one call for inbox, pickup, report and renewal; one check of receipts,
+  decisions, alarms, capacity and handoffs; then end); every model call pays for the whole conversation again, so batch
+  decisions, keep jobs and their results with one worker, read small files once, hand off with notes before the context
+  grows, document commands once in a card or `--help` and let completion events replace polling; judge savings by
+  comparable first runs, with queue time and reused rows counted apart.
+- **Source track tools, not in this package** (as in 16.0): a track check selects tests by their actual readers, including raw
+  reads and helper readers, and a named test configuration runs whole; only a clean passing receipt proves a row, and a
+  whole pass at the same revision covers a narrowed selection; each row waits for gate admission up to 45 minutes (an
+  explicit earlier `--wait-until` caps it), a refused start leaves the receipt incomplete and valid passes are kept for a
+  normal rerun, and after two matching refusals the setup changes and the change is written down.
+- **Typed turns stay short too** (flow note, not in this package): answer a short owner question at once and keep it apart from running work;
+  a longer investigation or edit goes to one fresh worker with the scope, evidence, remaining gates and expected result,
+  while the coordinator keeps inbox handling, decisions and landing; a continued helper carries its old context, so near 120k
+  hand over by a short card and release the old owner before another worker resumes; never duplicate a running job. Compare
+  completed typed turns and wakes separately, count only increases in cumulative usage, check a worker's start and resume
+  size, and review ordinary typed turns above ten steps for avoidable work.
+- Cards: the coordinator and worker cards gain the three-step quiet round, one report in chat with the rest on disk, the
+  restart rule above, "document each command once", reading small files once with notes and a hand-off near 120k, and the
+  refused-start rule.
+
 ## 2026-12-21 — Zimber ACP 16.2 (source 1.11.2-acp.34-codex)
 
 Tools and rule text (1.11.2-acp.30-codex to 1.11.2-acp.34-codex). For Codex first of all: `scripts/codex-acp/status.mjs` works

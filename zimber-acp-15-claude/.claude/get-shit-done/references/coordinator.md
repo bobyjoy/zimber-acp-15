@@ -3,6 +3,8 @@
 The coordinating session (the one that lands lanes on the home branch and talks to the owner) reads this once per session.
 Numbers, paths and tool commands are the project's: `.planning/ACP-SETUP.md`. Each rule gives its reason in one clause.
 Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was adopted, adapted or rejected) and acp.16 (tracks).
+While the OTHER agent coordinates, this side is the monitor: `references/peer-monitor.md` (the check loop, the teaching note
+template, the fix tracker, and the rule that the monitor leaves no cost on the coordinator).
 
 ## The day
 

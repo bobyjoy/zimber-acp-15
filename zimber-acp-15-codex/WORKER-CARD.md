@@ -6,7 +6,7 @@ On local dev read this card and your charter once, then only deltas. [Index](TOP
 
 Verify owner, checkout, branch, status, gate, disk and claims. Resume saved work. Retire closed lanes fully merged into local dev.
 
-One return (≤15 lines) on done or a real blocker. Save receipts, decisions, evidence paths and excluded causes. Never poll: wait once (≥5 min) or use a timed watcher. Several findings: edit and record each before checking the next.
+One return (≤15 lines) on done or a real blocker. Read small files once and keep notes to avoid rereads; each call repeats the whole context. Near 120k hand off between steps with decisions, paths and excluded causes. Save receipts, decisions, evidence paths and excluded causes. Never poll: wait once (≥5 min) or use a timed watcher. Several findings: edit and record each before checking the next.
 
 <!-- acp-covers:2026-12-17-1455 -->
 At 95% weekly only the worker nearest merge continues; others save by path, update cards and stop. Planned handback: no new plans after the cut-off; stop by the agreed time, logging full SHA, passes, next step and blockers.
@@ -49,7 +49,7 @@ STEP ASIDE at 3 h, 3 walks or 70M tokens without a new green. Finish running job
 
 ## Heavy jobs and memory
 
-Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only. Classify a failed, refused or stopped run when its exit arrives; two refusals of the same class end those inputs. Walks count from admission. No resubmit, recovery included, while a coordinator hold stands ([lane cards](TEST-RULES.md#lane-cards)).
+Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only; a refused start leaves the receipt incomplete, so keep its valid passes and rerun the same selection normally once the cause is fixed (no forced fresh run unless evidence is invalid). Classify a failed, refused or stopped run when its exit arrives; two refusals of the same class end those inputs. Walks count from admission. No resubmit, recovery included, while a coordinator hold stands ([lane cards](TEST-RULES.md#lane-cards)).
 
 <!-- acp-covers:2026-12-16-2326 2026-12-17-1202 -->
 Admit at measured peak (+10% if stopped) plus reserve; stop below the reserve, 4 GiB by default. Signed-in walks and full type checks of `ACP_SOLO_LANES` lanes run alone with 2 GiB; their whole slowest suite and walk build run alone, with 2 GiB only if 4 won't fit. Pause only own jobs. Verify [pauses](../workstreams/dev/HEAVY-PAUSES.json) resume.

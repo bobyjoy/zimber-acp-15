@@ -1,12 +1,13 @@
 // Publish one reporter snapshot. No second inventory, packet read or session scan.
 import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
-import {dirname,resolve} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
+import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {boardRows, currentBoard, lanes, marker, target} from './round-report.mjs';
+import {chatView} from './round-chat.mjs';
 
-const snapshotBytes=256*1024, deadline=90_000;
+const snapshotBytes=256*1024, digestBytes=128*1024, deadline=90_000;
 
 // Bound the entire read-only inventory, including the sum of all Git and
 // inbox probes. Take the publisher lock only after a successful return.
@@ -32,10 +33,83 @@ export async function readSnapshot(stream,timeout=deadline) {
   } finally { clearTimeout(timer); }
 }
 
-function atomic(path,text) {
+function stage(path,text) {
   const tmp=path+'.'+randomUUID()+'.tmp';
-  writeFileSync(tmp,text,{flag:'wx',mode:0o600});
-  renameSync(tmp,path);
+  const fd=openSync(tmp,'wx',0o600);
+  try {
+    try { writeFileSync(fd,text); }
+    finally { closeSync(fd); }
+    return tmp;
+  } catch (error) { unlinkSync(tmp); throw error; }
+}
+function atomic(path,text) {
+  const tmp=stage(path,text);
+  try { renameSync(tmp,path); }
+  catch (error) { unlinkSync(tmp); throw error; }
+}
+
+function privateDirectory(dir) {
+  if (!lstatSync(dir,{throwIfNoEntry:false})) mkdirSync(dir,{recursive:true,mode:0o700});
+  if (!lstatSync(dir).isDirectory() || realpathSync.native(dir)!==dir) throw Error('Unsafe round directory');
+}
+function plainFile(path) {
+  const stat=lstatSync(path,{throwIfNoEntry:false});
+  if (stat && (!stat.isFile() || stat.nlink!==1 || realpathSync.native(path)!==path)) throw Error('Unsafe round file');
+  return stat;
+}
+
+// Only the last committed timestamp is eligible. A partial write from a
+// different round must never suppress a line, even if it is newer.
+const digestPath=(dir,at)=>join(dir,at+'.chat.json');
+const checksum=state=>createHash('sha256').update(JSON.stringify(state)).digest('hex');
+function priorChat(dir,at) {
+  if (at===undefined) return;
+  if (!Number.isSafeInteger(at) || at<=0) throw Error('Invalid previous round');
+  const file=digestPath(dir,at), stat=plainFile(file);
+  if (!stat || stat.size>digestBytes) return;
+  const raw=readFileSync(file,'utf8');
+  try {
+    const saved=JSON.parse(raw);
+    if (saved?.state?.at===at && saved.hash===checksum(saved.state)) return saved.state;
+  } catch { /* corrupt baseline, surface all new decision facts */ }
+}
+
+function publish(value,{path,boardPath,previous},view,install) {
+  const at=value.state.at, dir=join(dirname(path),'round-reports');
+  if (realpathSync.native(dirname(boardPath))!==dirname(boardPath)) throw Error('Unsafe board directory');
+  privateDirectory(dir);
+  const reportPath=join(dir,at+'.txt'), digest=digestPath(dir,at);
+  if (plainFile(reportPath) || plainFile(digest)) throw Error('Round already archived');
+  const prior=priorChat(dir,previous.at);
+  const {text,state}=view(value.report,prior,at);
+  if (state?.at!==at || typeof text!=='string') throw Error('Invalid chat view');
+  const chat=JSON.stringify({state,hash:checksum(state)})+'\n';
+  const live=JSON.stringify(value.state)+'\n';
+  if (Buffer.byteLength(chat)>digestBytes || Buffer.byteLength(live)>65536) throw Error('Oversized round state');
+
+  // Stage all four files under the publisher lock. The unchanged live state
+  // format remains the commit point for watcher coverage and digest selection.
+  const oldBoard=plainFile(boardPath) ? readFileSync(boardPath) : null;
+  plainFile(path);
+  const staged=new Map(), installed=[];
+  try {
+    for (const [file,body] of [[reportPath,value.report],[digest,chat],[boardPath,value.updated],[path,live]]) {
+      staged.set(file,stage(file,body));
+    }
+    for (const [file,tmp] of staged) {
+      install(tmp,file);
+      staged.delete(file);
+      installed.push(file);
+    }
+  } catch (error) {
+    for (const file of installed.reverse()) {
+      if (file===boardPath && oldBoard!==null) atomic(boardPath,oldBoard);
+      else unlinkSync(file);
+    }
+    throw error;
+  } finally { for (const tmp of staged.values()) unlinkSync(tmp); }
+  const baseline=prior ? '' : 'New chat baseline. No previous digest applied.\n';
+  return baseline+(text ? text.trimEnd()+'\n' : '')+'Full report '+reportPath.replaceAll('\\','/')+'\n';
 }
 export function decode(input,previous,now) {
   if (!input||input.length>snapshotBytes||!/^[a-zA-Z0-9+/]+=*$/.test(input)) throw Error('Invalid pipe');
@@ -51,16 +125,18 @@ export function decode(input,previous,now) {
   return value;
 }
 
-async function main() {
-  const init=process.argv.length===3&&process.argv[2]==='--initialize';
-  const report=process.argv.length===3&&process.argv[2]==='--report';
-  if (!init&&!report&&process.argv.length!==2) throw Error('Invalid options');
-  const input=init?'':report?collect():await readSnapshot(process.stdin);
-  const {path}=target(),lock=path+'.lock';
-  mkdirSync(dirname(path),{recursive:true});
+export async function publishRound(args,{locate=target,snapshot=collect,stdin=process.stdin,view=chatView,install=renameSync}={}) {
+  const init=args.length===1&&args[0]==='--initialize';
+  const report=args.length===1&&args[0]==='--report';
+  if (!init&&!report&&args.length!==0) throw Error('Invalid options');
+  const input=init?'':report?snapshot():await readSnapshot(stdin);
+  const {path}=locate(),lock=path+'.lock';
+  privateDirectory(dirname(path));
   const fd=openSync(lock,'wx');
   try {
-    const {boardPath,dev,previous,now}=target();
+    const current=locate();
+    const {boardPath,dev,previous,now}=current;
+    if (path!==current.path) throw Error('Round target changed');
     if (init) {
       // One-time migration. Preserve the existing measurement and private baseline.
       const old=readFileSync(boardPath,'utf8');
@@ -68,15 +144,13 @@ async function main() {
       const stage=/^Order 18 · Step [02] .*$/m.exec(old)?.[0];
       if (!stage) throw Error('Missing previous stage');
       atomic(boardPath,currentBoard(dev,now).replace(/^# .*$/m,title=>title+'\n\n'+stage));
-      return;
+      return '';
     }
     const value=decode(input,previous,now);
-    atomic(boardPath,value.updated);
-    atomic(path,JSON.stringify(value.state)+'\n');
-    process.stdout.write(value.report);
+    return publish(value,current,view,install);
   } finally { closeSync(fd); unlinkSync(lock); }
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  try { await main(); }
+  try { process.stdout.write(await publishRound(process.argv.slice(2))); }
   catch { console.error('Step 2 HOLD. Publication unavailable. Check snapshot age, previous baseline and publisher lock.'); process.exitCode=1; }
 }

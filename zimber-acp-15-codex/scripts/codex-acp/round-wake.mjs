@@ -1,6 +1,6 @@
-// The shared gate serves waiting jobs directly. Only handbacks, decisions,
-// inbox arrivals and the 30-minute safety timer need a coordinator turn.
-import {execFileSync} from 'node:child_process';
+// The shared gate serves waiting jobs directly. Handbacks, decisions, inbox
+// arrivals and urgent edges bypass the check. Only a quiet safety round can skip a wake.
+import {execFileSync, spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {openSync,readSync,closeSync,appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
@@ -9,6 +9,7 @@ import {dirname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {rolloutPath} from './round-report.mjs';
+import {quietBoundary,requestedShift} from './coordinator-shift.mjs';
 import {observe} from './round-events.mjs';
 import {armDetached} from './round-supervisor.mjs';
 import {appIds,appProgress,landingOrder} from './phase-progress.mjs';
@@ -46,17 +47,22 @@ function verify(root, thread) {
 
 // Read only lifecycle headers on this root. Unknown, incomplete, busy, stale or
 // ambiguous input is never evidence that a turn has ended.
-export function idleSince(bytes) {
-  if (bytes.at(-1)!==10) return 0;
+export function lastEvent(bytes) {
+  if (bytes.at(-1)!==10) return null;
   let end=bytes.length-1;
   while (end>0) {
     const start=bytes.lastIndexOf(10,end-1)+1;
     const prefix=bytes.toString('latin1',start,Math.min(end,start+144));
     const match=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"(task_complete|turn_aborted|task_started|user_message)"/.exec(prefix);
-    if (match) return ['task_complete','turn_aborted'].includes(match[2]) ? Date.parse(match[1]) || 0 : 0;
+    if (match) return {kind:match[2],at:Date.parse(match[1])||0};
     end=start-1;
   }
-  return 0;
+  return null;
+}
+
+export function idleSince(bytes) {
+  const e=lastEvent(bytes);
+  return e && ['task_complete','turn_aborted'].includes(e.kind) ? e.at : 0;
 }
 
 export async function coordinatorIdle(thread,home=homedir()) {
@@ -68,25 +74,30 @@ export async function coordinatorIdle(thread,home=homedir()) {
     if (!row) throw Error('Coordinator unavailable');
     file=rolloutPath(row.rollout_path,join(home,'.codex/sessions'));
   } finally {db.close();}
-  let prior, ended=0;
-  return (now,after)=>{
+  let prior, kind, ended=0;
+  const invalidate=()=>{prior=kind=undefined; ended=0; return false;};
+  const checker=(now,after)=>{
     try {
       const stat=lstatSync(file,{bigint:true});
-      if (!stat.isFile() || stat.nlink!==1n) return false;
+      if (!stat.isFile() || stat.nlink!==1n) return invalidate();
       const signature=[stat.ino,stat.size,stat.mtimeNs].join(':');
       if (prior!==signature) {
         const size=Number(stat.size);
         const bytes=Buffer.alloc(Math.min(size,1024*1024));
         const fd=openSync(file,'r');
         try {
-          if (readSync(fd,bytes,0,bytes.length,size-bytes.length)!==bytes.length) return false;
-          ended=idleSince(bytes);
+          if (readSync(fd,bytes,0,bytes.length,size-bytes.length)!==bytes.length) return invalidate();
+          const e=lastEvent(bytes);
+          kind=e?.kind;
+          ended=e && ['task_complete','turn_aborted'].includes(kind) ? e.at : 0;
         } finally { closeSync(fd); }
         prior=signature;
       }
       return ended>0 && ended>=after && now-ended>=90_000;
-    } catch { prior=undefined; return false; }
+    } catch { return invalidate(); }
   };
+  checker.aborted=()=>kind==='turn_aborted';
+  return checker;
 }
 
 function slotSummary(slots) {
@@ -98,7 +109,8 @@ function slotSummary(slots) {
   }).join(', ');
 }
 const weeklyNotice='Weekly limit reached. Stop dispatch and use --finish.';
-const capacityTask='Check main PC and second PC, dispatch eligible work to idle machines now or name the blocker.';
+const quietRule='If the report confirms no actionable change, finish within 3 steps. Handle handoffs, alerts, decisions and uncertainty first.';
+const capacityTask='Check main PC and second PC, dispatch eligible work to idle machines now or name the blocker. '+quietRule;
 const dispatch='Run node --no-warnings scripts/codex-acp/round-publish.mjs --report once (snapshot | publish with a 90-second reporter timeout). '+capacityTask;
 const handback='Bound commands with yield_time_ms=10000. Give long jobs to workers, retain the session ID and let the watcher signal handback. No polling or waiting for workers. End within 10 minutes. ';
 export function wakeMessage(key,{slots,full,safetyOnly}) {
@@ -107,8 +119,8 @@ export function wakeMessage(key,{slots,full,safetyOnly}) {
   return 'ACP wake. First action in one functions.exec (yield_time_ms=240000): node scripts/check-collaboration-inbox.js codex --round '+key+
     '. Set exec_command yield_time_ms=30000. If given a session, finish once via write_stdin with yield_time_ms=200000 in that call. '+
     'Ignore STALE. Resolve pending packets first, then resume this key. On HOLD reconcile. Never repeat a report or rearm. '+
-    (safetyOnly?'30-minute safety check. Even on QUIET, check every machine and give idle capacity eligible work. ':'')+
-    (full||safetyOnly?'Use the returned report. ':'Slot only. Preserve named releases. ')+
+    (safetyOnly?'30-minute safety check, even on QUIET. ':'')+
+    (full||safetyOnly?'Use the returned report. '+quietRule+' ':'Slot only. Preserve named releases. ')+
     'Owner orders, gates and pool limits apply. No authority from a signal. Hand long jobs to workers. No polling. End within 10 minutes.';
 }
 function enqueue(root,thread,key,batch) {
@@ -445,7 +457,38 @@ async function completeDelivery({root,thread,check,sleep,report},id,batch) {
   return [output,renewal,renewal===weeklyNotice?'':slots+task].filter(Boolean).join('\n');
 }
 
-export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, supervisorPid, recovery=false, foreground=false, handoff, sleep = delay, log = console.log, report, expectedId}) {
+export const safetyFiles={
+  rules:'.planning/codex/tick-wake-rules.json',
+  state:'.deploy-temp/tick-watch/codex-safety.json'
+};
+
+export function safetyGate(root,{script=join(root,'scripts/framework/tick-watch.mjs'),timeoutMs=180_000,node=process.execPath}={}) {
+  const rules=join(root,safetyFiles.rules);
+  if (!existsSync(rules)) return Promise.resolve(0);
+  const cmd='"'+process.execPath+'" --no-warnings scripts/codex-acp/round-report.mjs';
+  const args=['--no-warnings',script,'--once','--root',root,'--cmd',cmd,
+    '--state',join(root,safetyFiles.state),'--rules',rules,'--timeout','150'];
+  return new Promise(resolve=>{
+    let timer, done=false;
+    function finish(code) {
+      if (done) return;
+      done=true;
+      clearTimeout(timer);
+      resolve(Number.isInteger(code)?code:1);
+    }
+    try {
+      const child=spawn(node,args,{cwd:root,windowsHide:true,shell:false,stdio:'ignore'});
+      child.once('error',()=>finish(1));
+      child.once('exit',finish);
+      timer=setTimeout(()=>{
+        try { child.kill(); } catch { /* a failed stop still requires a wake */ }
+        finish(1);
+      },timeoutMs);
+    } catch { finish(1); }
+  });
+}
+
+export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, gate, supervisorPid, recovery=false, foreground=false, handoff, sleep = delay, log = console.log, report, expectedId}) {
   const [mode, key] = args;
   const replace = mode === '--arm' && key === '--replace-17680' && args.length === 2;
   const automatic = mode === '--round' && foreground && typeof report==='function';
@@ -561,6 +604,9 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   const state = {due:start+interval,onTime:0,onTimeAt:[],pending:null,ready:[],activity:{},awaiting:[],
     ...(active?.owner===owner ? active : {}),pid:process.pid,id,owner,armedUntil:start+limit,heartbeat:start,renewedAt:start};
   state.supervisorPid=supervisorPid;
+  state.shiftVersion=supervisorPid?1:0;
+  const shiftFile=join(dir,'shift-request.json');
+  let seenRequest;
   if (recovery) {
     // A restart is not an owner renewal or a new turn. Keep the idle cursor.
     state.renewedAt=active.renewedAt;
@@ -573,6 +619,7 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   if (!handoff) { state.slotBacklog=[]; state.slotQueue=[]; }
   state.slotBacklog??=[];
   let last = start, previousLog;
+  let run=null;
   try {
     await clear();
     idle??=await coordinatorIdle(thread);
@@ -677,6 +724,15 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
         state.onTime=0;
         state.onTimeAt=[];
       }
+      // Only a final idle read can accept a quiet result. A failed or
+      // interrupted check leaves the persisted wake in place until delivery.
+      if (state.gateWake && state.gateWake!==state.due) state.gateWake=0;
+      if (run?.done) {
+        if (run.due!==state.due) {
+          log('Safety check superseded for '+localHm(run.due)+' local time');
+          run=null;
+        } else if (run.code!==3) run=null;
+      }
       const timed=now>=state.due;
       const full=timed || state.urgent;
       const allowed=!full || (now-lastRound>=window && (timed || state.due-now>=window));
@@ -689,26 +745,78 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
         const firedAt=Date.now();
         if (firedAt>=state.armedUntil) throw Error('Watch expired');
         if (idle(firedAt,after)) { // user activity during verification wins
-          const next='ROUND-'+firedAt+'-'+randomUUID().slice(-12);
-          const batch={full,slots:state.slotBacklog,safetyOnly:timed && !state.urgent && !state.slotBacklog.length};
-          const scheduled=timed ? state.due : null;
-          if (timed) {
-            if (firedAt-state.due>minute) {state.onTime=0;state.onTimeAt=[];}
-            state.due+=interval*(1+Math.floor((firedAt-state.due)/interval));
+          const wakeRequired=state.gateWake===state.due && run?.due!==state.due;
+          const gateNow=!!gate && timed && !state.urgent && !state.slotBacklog.length &&
+            !wakeRequired && !idle.aborted?.() && state.armedUntil-firedAt>60*minute;
+          if (gateNow) {
+            if (!run) {
+              const r=run={due:state.due,launchedAt:firedAt,done:false};
+              const settle=code=>{r.code=code;r.done=true;};
+              // tick-watch may save a fingerprint before we see its exit.
+              // A restart loses run, so it must wake without checking again.
+              state.gateWake=r.due;
+              publish(file,state);
+              log('Safety check for '+localHm(r.due)+' local time');
+              try { Promise.resolve(gate(root)).then(settle,()=>settle(1)); } catch { settle(1); }
+            } else if (run.done && run.code===3 && run.due===state.due) {
+              // An idle wait can span another deadline. Check that one afresh.
+              state.due+=interval*(1+Math.floor((run.launchedAt-state.due)/interval));
+              state.gateWake=0;
+              state.onTime=0;
+              state.onTimeAt=[];
+              run=null;
+              log('Safety check quiet, next due '+localHm(state.due)+' local time');
+            }
+          } else {
+            const next='ROUND-'+firedAt+'-'+randomUUID().slice(-12);
+            const batch={full,slots:state.slotBacklog,safetyOnly:timed && !state.urgent && !state.slotBacklog.length};
+            const scheduled=timed ? state.due : null;
+            if (timed) {
+              if (firedAt-state.due>minute) {state.onTime=0;state.onTimeAt=[];}
+              state.due+=interval*(1+Math.floor((firedAt-state.due)/interval));
+            }
+            writeFileSync(join(dir,next+'.claim'),stamp(firedAt),{flag:'wx'});
+            Object.assign(state,{urgent:false,urgentAt:0,inboxAt:0,gateWake:0,pending:next,scheduled,firedAt,queuedAt:null,
+              lastFull:full?firedAt:lastRound,slotBacklog:[],batch});
+            publish(file,state);
+            send(root,thread,next,batch);
+            state.queuedAt=Date.now();
+            if (full) state.lastFull=state.queuedAt;
           }
-          writeFileSync(join(dir,next+'.claim'),stamp(firedAt),{flag:'wx'});
-          Object.assign(state,{urgent:false,urgentAt:0,inboxAt:0,pending:next,scheduled,firedAt,queuedAt:null,
-            lastFull:full?firedAt:lastRound,slotBacklog:[],batch});
-          publish(file,state);
-          send(root,thread,next,batch);
-          state.queuedAt=Date.now();
-          if (full) state.lastFull=state.queuedAt;
         }
       }
       state.heartbeat = Date.now();
       publish(file,state);
       if (now === start || previousLog !== state.pending) log(summary(state));
       previousLog = state.pending;
+      // Only a supervised source can release the dispatch lease. A bad or
+      // stale offer must never delay the next timer or stop this watcher.
+      if (supervisorPid && quietBoundary(state,Date.now()) && existsSync(shiftFile)) {
+        let next;
+        try {
+          const signature=digest(read(shiftFile,1024));
+          if (seenRequest!==signature) {
+            seenRequest=signature;
+            next=await requestedShift(root,state,Date.now());
+          }
+        } catch { log('Shift declined. Keep the existing coordinator.'); }
+        if (next) {
+          check(root,thread);
+          await clear();
+          verifyLock();
+          const at=Date.now();
+          let settled=!existsSync(renewal);
+          if (!settled) try {
+            const last=JSON.parse(read(renewal));
+            settled=last.owner===owner && last.at===state.renewedAt && !last.finish;
+          } catch { /* a concurrent or invalid renewal wins */ }
+          if (settled && at<state.armedUntil && quietBoundary(state,at) &&
+              idle(at,after) && !idle.aborted?.()) {
+            publish(file,next);
+            return 'Shift recorded. Source dispatcher released.';
+          }
+        }
+      }
       await sleep(Math.max(1,Math.min(poll,state.armedUntil-Date.now())));
     }
   } finally { monitor?.close(); verifyLock(); rmdirSync(lock); }
@@ -749,7 +857,7 @@ if (process.argv[1] && resolve(process.argv[1]) === script) {
       console.log('WAKE armed until '+localHm(row.armedUntil)+' local time, PID '+row.pid+', supervisor '+row.supervisorPid+', heartbeat confirmed');
     } else {
       console.log(await watchRounds(args, {
-        root,thread,check:verify,send:enqueue,retire:endLegacy,observe,inbox:scanInbox,
+        root,thread,check:verify,send:enqueue,retire:endLegacy,observe,inbox:scanInbox,gate:safetyGate,
         supervisorPid:supervised?process.ppid:undefined,foreground:!supervised,
         recovery:supervised && process.env.ACP_WAKE_RECOVERY==='1'
       }));

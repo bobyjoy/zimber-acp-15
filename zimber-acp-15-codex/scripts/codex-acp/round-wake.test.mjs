@@ -11,10 +11,35 @@ import {slots, workers, completions, groups} from './round-events.mjs';
 import {wakeMessage} from './round-wake.mjs';
 import {retireOrphan,stalledWatcher,supervise} from './round-supervisor.mjs';
 import {createHash} from 'node:crypto';
-import {lstatSync} from 'node:fs';
+import {lstatSync,readdirSync} from 'node:fs';
+import * as wakeModule from './round-wake.mjs';
 
 const thread = '00000000-0000-0000-0000-000000000001';
 const start = Date.parse('2026-12-13T10:51:18.186Z'), minute = 60000;
+
+test('only report pickups have a three-step exit and keep actionable work first',()=>{
+  const key='ROUND-1797876903808-9f094d84a86d';
+  for (const full of [true,false]) {
+    const text=wakeMessage(key,{slots:[],full,safetyOnly:!full});
+    assert.match(text,/pending packets first.*HOLD reconcile.*report confirms no actionable change.*3 steps.*handoffs, alerts, decisions and uncertainty first/);
+  }
+  assert.doesNotMatch(wakeMessage(key,{slots:[],full:false,safetyOnly:false}),/3 steps/);
+});
+
+test('a malformed change of coordinator leaves the lock owner and safety delivery intact',async t=>{
+  const {options,run,state,file,sent,ack}=fixture(t);
+  options.supervisorPid=process.ppid;
+  const log=[];
+  options.log=line=>log.push(line);
+  await assert.rejects(run(age=>{
+    if (age===1) writeFileSync(file('shift-request.json'),'{truncated');
+    if (state().pending) ack();
+    if (age===32) throw Error('done');
+  }),/done/);
+  assert.equal(log.filter(line=>line.startsWith('Shift declined')).length,1);
+  assert.deepEqual(sent,[30]);
+  assert.equal(state().owner,createHash('sha256').update(thread).digest('hex'));
+});
 
 function fixture(t) {
   t.mock.timers.enable({apis:['Date'],now:start});
@@ -645,7 +670,7 @@ test('every idle safety check still reports and fills idle capacity without spur
     assert.match(message,/yield_time_ms=30000.*session.*write_stdin.*QUIET.*report.*workers.*10 minutes/);
     assert.doesNotMatch(message,/--arm|--ack|--report|skip the report|end immediately/);
   }
-  assert.match(notices[0][2],/Even on QUIET, check every machine/);
+  assert.match(notices[0][2],/30-minute safety check, even on QUIET/);
   assert.doesNotMatch(notices[0][2],/skip the report and dispatch/);
   assert.equal(state().armedUntil,start+180*minute);
 });
@@ -911,4 +936,402 @@ test('restart keeps the prior lease, schedule, and idle cursor, never extends a 
   }}),/verified/);
   t.mock.timers.tick(180*minute);
   await assert.rejects(watchRounds(['--arm'],{...options,recovery:true}),/lease expired/);
+});
+
+const wakeSamples={
+  W1: "QUESTION FOR OWNER · ask in main chat this round with recommendation, deadline, impact and parallel work · 727 727-Q1-20261221. Which option?",
+  W2: "NIGHT · coordinator decides and logs why, else packet to Claude. Hold six owner exceptions per HANDBACK-NOTES.md · 725 725-A3-15-20261216. Ask",
+  W3: "WAKE armed until 14:21 local time due 13:51 | on-time=0 | HEALTHY | PID 16528 supervisor PID 5124 | heartbeat 2026-12-21 13:21:05 local time age=3s | LOST 717-suites 9f1c2d3e-0000-4000-8000-000000000001 PID 4412 | check heavy-completions and logs now, preserve live guards, no replay",
+  W4: "CODEX weekly 96% | NO NEW WORK | Keep only the worker closest to merge. Others stop safely, commit finished paths and update cards. Review and land that work, write one short status note and stop. | avg input=41000 tok/call (12 calls/60m)",
+  W5: "RAM free 7.45 GiB | main PC locks 1/4 | guard floors for walks and full lane type checks 2 GiB, builds and suites 4 GiB | RESUME REQUIRED suites (717 ended)",
+  W6: "DELIVERY 60m fixes=0 dev merges=0 | ALARM: stop bookkeeping; clear the single blocker to a save or merge first.",
+  W7: "DELIVERY 60m: UNKNOWN (check local refs before claiming progress)",
+  W8: "ALARM T2 media met the landing rule 26 h ago and no landing started",
+  W9: "TRACKS: UNKNOWN",
+  W10: "CAPACITY [capacity:19] open decision | waiting 2 lanes 724,725 | RAM free 7.00 GiB | 0 main PC locks | secondPC unresolved≤12h=0 older=1 heartbeat=2m | Proposed change — Allow independent checks",
+  W11: "LOAD coord=1 group=1 lead=2 helper=0 merge=0 plan=0 watch=1 PID 5124 light=3 secondPC unresolved≤12h=1 older=1 beat=1m last=2026-12-13T14:00:00+03:00 test-idle=42m overdue=2 (check board) idle work=2 | OLD PC IDLE — check waiting suites 724,725",
+  W12: "all-green→dev 2h 724 open 131m MISS 13:19:56→15:19:56 local time land now",
+  W13: "CONFLICTS 717+725=catalog-index.json | 725+727+731=table-b.414.ts",
+  W14: "CLAUDE Packet-SHA256: Claude out/a.md 0000 [body withheld], Check unresolved inbox bindings",
+  W15: "CTX 60m avg input tokens/calls all n/a/0 | busy workers 2 | light ready 3 729,724,731 | REFILL NOW",
+  Q1: "Order 18 · Step 2 17:49:14–18:49:14 local time B/h≤252371 ΔB=120 left=  1234 compacts=0 restart=n/a fixes=0 wakes=0/2 loops=? | G2 18:05:05 | +1 only ≥19:05:05 HOLD",
+  Q2: "DELIVERY 60m fixes=0 dev merges=0 | CHECK passed work now; if waiting: stop bookkeeping; clear the single blocker to a save or merge first.",
+  Q3: "DELIVERY 60m fixes=0 dev merges=0 | no passed work waiting",
+  Q4: "BOARD CHECK | missing from merge order: none | blockers before 2026-12-14 18:38 local time: 717,724,725,726,733,9926 | unverified status/date: none",
+  Q5: "PLAN/BUILD CLOSED stale delivery first ready=? debt=? | refs >48h last open/ready/debt 13:43:43 local time | app 10/9 13 10/0/1",
+  Q6: "WAKE NOT ARMED | DOWN (stale heartbeat) | lease until 14:21 local time due 13:51 | on-time=0 | PID 16528 | heartbeat 2026-12-21 13:19:05 local time age=75s",
+  Q7: "WAKE armed until 14:21 local time due 13:51 | on-time=1 | HEALTHY | PID 16528 supervisor PID 5124 | heartbeat 2026-12-21 13:21:05 local time age=3s",
+  Q8: "RAM free 7.45 GiB | main PC locks 1/4 | guard floors for walks and full lane type checks 2 GiB, builds and suites 4 GiB | 717-suites stop 4 GiB",
+  Q9: "CLAUDE none new",
+};
+
+function reportProbe() {
+  const root=mkdtempSync(join(tmpdir(),'acp-safety-report-'));
+  // Project layout first; the package layout (zimber-acp-15-claude next to zimber-acp-15-codex) as the fallback.
+  const found=list=>list.map(p=>fileURLToPath(new URL(p,import.meta.url))).find(p=>existsSync(p));
+  const tick=found(['../framework/tick-watch.mjs','../../../zimber-acp-15-claude/scripts/framework/tick-watch.mjs']);
+  const rules=found(['../../.planning/codex/tick-wake-rules.json','../../tick-wake-rules.json']);
+  writeFileSync(join(root,'report.mjs'),
+    "import {readFileSync} from 'node:fs';\nfor (const line of JSON.parse(readFileSync('lines.json','utf8'))) console.log(line);\n");
+  return (name,lines,exit)=>{
+    const state=join(root,name);
+    writeFileSync(join(root,'lines.json'),JSON.stringify(lines));
+    const r=spawnSync(process.execPath,[tick,'--once','--root',root,'--cmd','"'+process.execPath+'" report.mjs',
+      '--state',state,'--rules',rules],{cwd:root,windowsHide:true,encoding:'utf8',timeout:30000});
+    assert.equal(r.status,exit,r.error?.message??r.stderr);
+    return {state,output:r.stdout.split(/\r?\n/)};
+  };
+}
+
+test('s5a Codex wake rules select action lines, including only the alert forms of LOAD and CTX',()=>{
+  const probe=reportProbe();
+  const {Q1,W11,W15}=wakeSamples;
+  const wakes=Object.keys(wakeSamples).filter(key=>key.startsWith('W')).map(key=>wakeSamples[key]);
+  const quiet=Object.keys(wakeSamples).filter(key=>key.startsWith('Q')).map(key=>wakeSamples[key]);
+  const {output}=probe('a.json',[...wakes,Q1],0);
+  for (const line of wakes) assert.ok(output.includes(line),line);
+  const withoutAlert=line=>line.slice(0,line.lastIndexOf(' | '));
+  probe('b.json',[...quiet,withoutAlert(W11),withoutAlert(W15)],3);
+  assert.ok(probe('load.json',[W11],0).output.includes(W11));
+  assert.ok(probe('ctx.json',[W15],0).output.includes(W15));
+});
+
+test('s5b an unchanged wake line wakes again at every second check',()=>{
+  const probe=reportProbe();
+  const {Q1,W6}=wakeSamples;
+  const check=exit=>probe('c.json',[Q1,W6],exit);
+  const {state}=check(0);
+  const age=minutes=>{
+    const data=JSON.parse(readFileSync(state,'utf8'));
+    for (const key of Object.keys(data.seen)) data.seen[key]-=minutes*minute;
+    writeFileSync(state,JSON.stringify(data));
+  };
+  check(3);
+  age(44);
+  check(3);
+  age(2);
+  check(0);
+});
+
+test('s1 quiet checks keep the grid without claiming or queuing a wake',async t=>{
+  const {options,run,state,sent,file,ack}=fixture(t);
+  let calls=0;
+  options.gate=()=>{calls++;return 3;};
+  await assert.rejects(run(age=>{
+    if (age===45) {
+      assert.equal(state().due,start+60*minute);
+      assert.ok(!state().gateWake);
+    }
+    if (state().pending) ack();
+    if (age===61) throw Error('done');
+  }),{message:'done'});
+  assert.deepEqual(sent,[]);
+  assert.deepEqual(readdirSync(file('.')).filter(name=>name.endsWith('.claim')),[]);
+  assert.equal(calls,2);
+});
+
+for (const [label,gate] of [
+  ['s2 an action',()=>0],
+  ['s3 a failed check',()=>1],
+  ['s3r a rejected check',()=>Promise.reject(Error('x'))],
+  ['s3t a thrown error',()=>{throw Error('x');}]
+]) {
+  test(label+' queues exactly one safety wake on the following pass',async t=>{
+    const {options,run,state,sent,ack}=fixture(t);
+    let calls=0;
+    options.gate=()=>{calls++;return gate();};
+    await assert.rejects(run(age=>{
+      if (age===34) {
+        assert.equal(state().batch.safetyOnly,true);
+        assert.equal(state().gateWake,0);
+      }
+      if (state().pending) ack();
+      if (age===35) throw Error('done');
+    }),{message:'done'});
+    assert.equal(calls,1);
+    assert.equal(sent.length,1);
+    assert.ok([31,32].includes(sent[0]));
+  });
+}
+
+test('s4u urgent edges bypass the check even on the timer',async t=>{
+  const {options,run,lane,ack,state,root,sent}=fixture(t);
+  let calls=0;
+  options.gate=()=>{calls++;return 3;};
+  await assert.rejects(run(age=>{
+    if (age===1) lane({decision:'waiting'});
+    if (age===2 || age===3) {
+      const at=Date.now();
+      writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({at,roots:[thread],summary:{now:at}}));
+    }
+    if (age===4) lane({decision:'new'});
+    if (age===29) lane({mergeReady:true});
+    if (age===31) lane({question:'question'});
+    if (state().pending) ack();
+    if (age===34) throw Error('done');
+  }),{message:'done'});
+  assert.deepEqual(sent,[1,8,30]);
+  assert.equal(calls,0);
+});
+
+test('s4s buffered slot handoffs bypass the safety check',async t=>{
+  const {options,lane,state,ack}=fixture(t);
+  let completed=0, step=0, calls=0;
+  const deliveries=[];
+  options.gate=()=>{calls++;return 3;};
+  options.idle=(now,after)=>completed>=after && now-completed>=90000;
+  options.observe=(_root,_thread,activity)=>({sample(){
+    if (step===1 || step===4) {activity.releases=(activity.releases??0)+1;return true;}
+    return false;
+  },close(){}});
+  options.handoff=(_root,_thread,event)=>{event.lane='627';return 'slot buffered';};
+  options.send=(_root,_thread,key,batch)=>deliveries.push({step,key,batch});
+  await assert.rejects(watchRounds(['--arm'],{...options,sleep:async()=>{
+    step++;
+    t.mock.timers.tick(1000);
+    if (step===2) lane({question:'question'});
+    if (step===6) completed=Date.now();
+    if (step===94) completed=0;
+    if (step===133) completed=Date.now();
+    if (state().pending) ack();
+    if (step===225) throw Error('done');
+  }}),{message:'done'});
+  assert.deepEqual(deliveries.map(d=>d.step),[223]);
+  assert.equal(deliveries[0].batch.slots.length,2);
+  assert.equal(deliveries[0].batch.full,true);
+  assert.equal(state().lastAck,deliveries[0].key);
+  assert.equal(calls,0);
+});
+
+function pendingGate(options) {
+  const check={calls:0,pending:false};
+  options.gate=()=>{
+    check.calls++;
+    check.pending=true;
+    return new Promise(resolve=>{
+      check.release=code=>{clearTimeout(timer);check.pending=false;resolve(code);};
+      const timer=setTimeout(()=>check.release(3),3000).unref();
+    });
+  };
+  return check;
+}
+
+test('s6 heartbeats and renewals continue while safety checks are pending',async t=>{
+  const {options,run,state,file,sent,ack}=fixture(t);
+  const check=pendingGate(options);
+  await assert.rejects(run(age=>{
+    if (age===31) {
+      assert.ok(check.pending);
+      writeFileSync(file('renew-'+state().id+'.json'),JSON.stringify({owner:state().owner,at:Date.now()}));
+    }
+    if (age===32) {
+      assert.ok(check.pending);
+      assert.equal(state().renewedAt,start+31*minute);
+      assert.equal(state().heartbeat,start+31*minute);
+    }
+    if (age===33) check.release(3);
+    if (age===36) {
+      assert.deepEqual(sent,[]);
+      assert.equal(state().due,start+60*minute);
+    }
+    if (age===62) {assert.ok(check.pending);check.release(0);}
+    if (state().pending) ack();
+    if (age===66) throw Error('done');
+  }),{message:'done'});
+  assert.equal(sent.length,1);
+  assert.ok([62,63].includes(sent[0]));
+  assert.equal(check.calls,2);
+  assert.equal(check.pending,false);
+});
+
+async function coordinatorRollout(root,initial='task_complete') {
+  const dir=join(root,'.codex/sessions/2026/12/13');
+  mkdirSync(dir,{recursive:true});
+  const path=join(dir,'rollout-root.jsonl');
+  const db=new DatabaseSync(join(root,'.codex/state_5.sqlite'));
+  try {
+    db.exec('CREATE TABLE threads(id TEXT,archived INTEGER,agent_path TEXT,rollout_path TEXT)');
+    db.prepare('INSERT INTO threads VALUES(?,0,NULL,?)').run(thread,path);
+  } finally { db.close(); }
+  const record=(type,n)=>appendFileSync(path,JSON.stringify({timestamp:new Date(start+n).toISOString(),
+    type:'event_msg',payload:{type}})+'\n');
+  record(initial,0);
+  return {idle:await coordinatorIdle(thread,root),record};
+}
+
+test('s7c aborted status follows the latest coordinator lifecycle event',async t=>{
+  const {root}=fixture(t);
+  const {idle,record}=await coordinatorRollout(root,'turn_aborted');
+  assert.equal(idle(start+90000,0),true);
+  assert.equal(idle.aborted(),true);
+  record('task_started',90001);
+  assert.equal(idle(start+90001,0),false);
+  assert.equal(idle.aborted(),false);
+  record('task_complete',90002);
+  assert.equal(idle(start+180002,0),true);
+  assert.equal(idle.aborted(),false);
+  assert.equal(wakeModule.lastEvent(Buffer.from('{}\n')),null);
+});
+
+test('s7 an abort between idle reads bypasses the safety check',async t=>{
+  const {options,run,state,root,sent,ack}=fixture(t);
+  const {idle,record}=await coordinatorRollout(root);
+  let calls=0;
+  options.idle=idle;
+  options.gate=()=>{calls++;return 3;};
+  options.check=()=>{
+    if (Date.now()===start+30*minute) {
+      record('task_started',27*minute);
+      record('turn_aborted',28*minute);
+    }
+  };
+  await assert.rejects(run(age=>{
+    if (state().pending) ack();
+    if (age===33) throw Error('done');
+  }),{message:'done'});
+  assert.deepEqual(sent,[30]);
+  assert.equal(calls,0);
+});
+
+for (const [label,end,result] of [
+  ['s6d persist a deferred wake until idle','task_complete',0],
+  ['s7p abort overrides a quiet result','turn_aborted',3],
+  ['s7u abort bypasses an unfinished check and makes its result stale','turn_aborted',null]
+]) {
+  test(label,async t=>{
+    const {options,run,state,root,sent,ack}=fixture(t);
+    const {idle,record}=await coordinatorRollout(root);
+    options.idle=idle;
+    const check=pendingGate(options);
+    let key;
+    await assert.rejects(run(age=>{
+      if (age===31) {assert.ok(check.pending);record('task_started',age*minute);}
+      if (age===32) {
+        record(end,age*minute);
+        if (result!==null) check.release(result);
+      }
+      if (age===34) {
+        assert.deepEqual(sent,[]);
+        assert.equal(state().due,start+30*minute);
+        if (result===0) assert.equal(state().gateWake,state().due);
+      }
+      if (age===35) {
+        assert.deepEqual(sent,[34]);
+        key=state().pending;
+        assert.ok(key);
+        assert.equal(state().batch.safetyOnly,true);
+        if (result===null) check.release(3);
+      }
+      if (state().pending) ack();
+      if (age===37) throw Error('done');
+    }),{message:'done'});
+    assert.deepEqual(sent,[34]);
+    assert.equal(check.calls,1);
+    assert.equal(state().gateWake,0);
+    assert.equal(state().due,start+60*minute);
+    assert.equal(state().lastAck,key);
+  });
+}
+
+test('s8 the final lease hour always wakes on eligible timers',async t=>{
+  const {options,run,state,sent,ack}=fixture(t);
+  let calls=0;
+  options.gate=()=>{calls++;return 3;};
+  assert.match(await run(()=>{if (state().pending) ack();}),/^Three-hour limit reached/);
+  assert.deepEqual(sent,[120,150]);
+  assert.equal(calls,3);
+});
+
+test('s9 a quiet check held through the next deadline cannot skip that deadline',async t=>{
+  const {options,root,state,run,sent,ack}=fixture(t);
+  const {idle,record}=await coordinatorRollout(root);
+  options.idle=idle;
+  const checks=[];
+  let release;
+  options.gate=()=>{
+    checks.push({due:(state().due-start)/minute,age:(Date.now()-start)/minute});
+    return checks.length===1 ? new Promise(resolve=>{release=resolve;}) : 0;
+  };
+  await assert.rejects(run(age=>{
+    if (age===31) record('task_started',age*minute);
+    if (age===32) release(3);
+    if (age===62) record('task_complete',age*minute);
+    if (age===64) assert.equal(state().due,start+30*minute);
+    if (state().pending) ack();
+    if (age===68) throw Error('done');
+  }),{message:'done'});
+  assert.deepEqual(checks.map(check=>check.due),[30,60]);
+  assert.equal(checks[0].age,30);
+  assert.ok([64,65].includes(checks[1].age));
+  assert.deepEqual(sent,[checks[1].age+1]);
+  assert.equal(state().scheduled,start+60*minute);
+  assert.equal(state().due,start+90*minute);
+});
+
+test('s10 recovery wakes once if a gate recorded an alarm before the watcher consumed its exit',async t=>{
+  const {options,state,run,sent,ack}=fixture(t);
+  let calls=0, atLaunch, key;
+  options.gate=()=>{
+    if (++calls>1) return 3; // tick-watch would now recognize the fingerprint
+    atLaunch=state();
+    return 0;
+  };
+  await assert.rejects(run(age=>{
+    if (age===31) throw Error('interrupted');
+  }),{message:'interrupted'});
+  assert.deepEqual(sent,[]);
+  const interrupted=state();
+  options.recovery=true;
+  await assert.rejects(run(age=>{
+    if (state().pending) {
+      key=state().pending;
+      assert.equal(state().batch.safetyOnly,true);
+      ack();
+    }
+    if (age===34) throw Error('done');
+  }),{message:'done'});
+  assert.deepEqual(sent,[31]);
+  assert.equal(calls,1);
+  assert.equal(atLaunch.gateWake,start+30*minute);
+  assert.equal(interrupted.gateWake,atLaunch.gateWake);
+  assert.equal(state().gateWake,0);
+  assert.equal(state().lastAck,key);
+  assert.equal(state().due,start+60*minute);
+});
+
+function gateRoot() {
+  const root=mkdtempSync(join(tmpdir(),'acp-safety-gate-'));
+  mkdirSync(join(root,'.planning/codex'),{recursive:true});
+  writeFileSync(join(root,'.planning/codex/tick-wake-rules.json'),'{}');
+  return root;
+}
+
+test('g1 safetyGate uses the shared one-shot CLI and respects the missing-rules off switch',async()=>{
+  const root=gateRoot();
+  const script=join(root,'fake.mjs');
+  writeFileSync(script,"import {writeFileSync} from 'node:fs'; writeFileSync('argv.json',JSON.stringify(process.argv.slice(2))); process.exitCode=3;");
+  assert.equal(await wakeModule.safetyGate(root,{script}),3);
+  assert.deepEqual(JSON.parse(readFileSync(join(root,'argv.json'),'utf8')),['--once','--root',root,
+    '--cmd','"'+process.execPath+'" --no-warnings scripts/codex-acp/round-report.mjs',
+    '--state',join(root,'.deploy-temp/tick-watch/codex-safety.json'),
+    '--rules',join(root,'.planning/codex/tick-wake-rules.json'),'--timeout','150']);
+  const off=mkdtempSync(join(tmpdir(),'acp-safety-off-'));
+  assert.equal(await wakeModule.safetyGate(off,{script}),0);
+  assert.ok(!existsSync(join(off,'argv.json')));
+});
+
+test('g2 safetyGate kills its timed-out child and fails open on both kinds of spawn error',async()=>{
+  const root=gateRoot();
+  const script=join(root,'hang.mjs');
+  writeFileSync(script,"import {writeFileSync} from 'node:fs'; writeFileSync('pid',String(process.pid)); setInterval(()=>{},1000);");
+  assert.equal(await wakeModule.safetyGate(root,{script,timeoutMs:1500}),1);
+  const pid=Number(readFileSync(join(root,'pid'),'utf8'));
+  const deadline=Date.now()+3000;
+  for (;;) {
+    try { process.kill(pid,0); } catch (error) {assert.equal(error.code,'ESRCH');break;}
+    assert.ok(Date.now()<deadline,'timed-out child still running');
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  assert.equal(await wakeModule.safetyGate(root,{script,node:join(root,'missing.exe')}),1);
+  assert.equal(await wakeModule.safetyGate(root,{script,node:''}),1);
 });

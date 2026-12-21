@@ -1,0 +1,22 @@
+{
+  "wake": [
+    "^QUESTION FOR OWNER |^NIGHT \\S+ coordinator decides",
+    "check heavy-completions and logs now",
+    "\\| NO NEW WORK \\|",
+    "RESUME REQUIRED|RESUME CHECK unavailable",
+    "^DELIVERY 60m:? .*\\| ALARM:",
+    "^DELIVERY 60m: UNKNOWN",
+    "^ALARM ",
+    "^TRACKS: UNKNOWN",
+    "^CAPACITY \\S+ open decision",
+    "^LOAD .* \\| OLD PC IDLE — check waiting suites [0-9]{3,4}(?:,[0-9]{3,4})*$",
+    "^CTX 60m .* \\| REFILL NOW$",
+    "\\bland now\\b",
+    "^CONFLICTS ",
+    "Check unresolved inbox bindings"
+  ],
+  "ignore": [],
+  "seenHours": 0.75,
+  "maxQuietMinutes": 1440,
+  "everyMinutes": 30
+}

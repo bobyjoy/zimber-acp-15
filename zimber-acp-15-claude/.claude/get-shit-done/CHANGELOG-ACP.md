@@ -5,6 +5,29 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.35 (2026-12-21; public Zimber ACP 16.3)
+
+Codex's event-driven safety wake and quieter round reports. The Codex side is described in the Codex CHANGELOG under
+1.11.2-acp.35-codex; the version rule moves both markers together. The Claude half gains the peer monitor rules (`references/peer-monitor.md`).
+
+### Fixed
+- `scripts/framework/heavy-memory.test.cjs`: a test still listed the changed-files types a worker queues as a whole tsc; the
+  acp.34 preflight change had made the worker form the preflight (43/43 after the fix).
+
+### Added
+- `references/peer-monitor.md`: the peer monitor rules. While the other agent coordinates, this side runs a check loop:
+  status, measured cause, a teaching note that makes the coordinator dig and update its own ACP, a fix tracker, follow-up of
+  every agreed fix for its effect and its side effects, and a next-check file. It also covers the check areas, the six-part
+  teaching template, and how the monitor leaves no cost on the coordinator and keeps its own cost low. The template had been
+  cut to four headings in one project's notes and was lost at a compaction; it is now a rule. `coordinator.md` links it.
+  Project files: the "Peer monitor" block in `ACP-SETUP.example.md`.
+
+### Changed
+- Monitor kit v7 (`tools/codex-health/` in the public package): `fixwatch.mjs` (a fix tracker), `tokloops.mjs` (token loops),
+  `digest.sh` (the short digest tick) and `rules.json` (its wake rules), `dig/` (read-only investigation scripts), and the
+  monitor's rules in the README (self-improvement loop, teaching note, read-only rules, report rules, running it).
+- Tests: `heavy-memory.test.cjs`. Action: re-pull; nothing to do by hand.
+
 ## 1.11.2-acp.34 (2026-12-21; public Zimber ACP 16.2)
 
 Handover readiness: a review by the Codex side, each note judged against the code (15 adopted, 6 already done, 4
@@ -18,7 +41,7 @@ wrong). The rest of that review is planned for a later version.
   accepts the package version (the CHANGELOG entry names the source version it carries) and checks the source's long Codex
   guide only when a project keeps one.
 - `scripts/framework/heavy-run.cjs` preflight: the changed-files types a worker queues (`heavy-tsc-changes.cjs [--tests]`)
-  were planned as a whole tsc (about 14 GiB) and waited hours for a check of seconds. They now keep the light preflight key.
+  were planned as a whole tsc (about 14 GiB) and waited hours for a check of seconds. They now keep the light preflight key (`scripts/framework/heavy-memory.test.cjs` now asserts that the worker form is the preflight; it still listed it as a whole tsc, 43/43 after the fix).
 - `scripts/codex-acp/lane-admission.mjs`: a lane id shared by two branches resolved silently to one of them. Lanes are keyed
   by branch when the id is shared; the CLI takes a full branch name (any local ref) and refuses an ambiguous id; its line
   names the branch.

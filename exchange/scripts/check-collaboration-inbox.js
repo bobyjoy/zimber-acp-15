@@ -37,6 +37,9 @@ const roleName = String(process.argv[2] || '').toLowerCase()
 const verbose = process.argv.slice(3).includes('--verbose')
 const role = roles[roleName]
 const round = process.argv.slice(3).includes('--round')
+// A coordinator change needs affirmative evidence. The ordinary hook can
+// legitimately stay silent on both a clean and an incomplete scan.
+const shiftStatus = roleName === 'codex' && process.argv.length === 4 && process.argv[3] === '--shift-status'
 if (round && (roleName !== 'codex' || process.argv[3] !== '--round' || process.argv.length !== 5)) {
   console.error('Usage: node scripts/check-collaboration-inbox.js codex --round EXACT_DELIVERED_KEY')
   process.exit(1)
@@ -69,7 +72,7 @@ if (!round && !process.stdin.isTTY) {
 function recordInvocation(pendingCount, scannerState = 'ok') {
   // The background monitor polls frequently and owns a separate state-change log. Recording every
   // poll here would bury the lifecycle evidence this file is meant to preserve.
-  if (process.env.COLLABORATION_SCANNER_NO_AUDIT === '1') return
+  if (shiftStatus || process.env.COLLABORATION_SCANNER_NO_AUDIT === '1') return
   try {
     const codexHome = process.env.CODEX_HOME
       ? path.resolve(process.env.CODEX_HOME)
@@ -94,6 +97,7 @@ function recordInvocation(pendingCount, scannerState = 'ok') {
 }
 
 if (!fs.existsSync(incomingRoot)) {
+  if (shiftStatus) { console.log('INCOMPLETE'); process.exit(0) }
   recordInvocation(0, 'incoming-missing')
   if (round) console.error('HOLD. Missing collaboration inbox.')
   process.exit(round ? 1 : 0)
@@ -449,7 +453,7 @@ function modifiedPackets() {
     const out = require('child_process')
       .execFileSync('git', ['-C', root, 'diff', '--name-only', 'HEAD', '--', 'Claude out', 'Claude in', 'Codex out', 'Codex in'], {
         stdio: ['ignore', 'pipe', 'ignore'],
-        ...(round ? { timeout: 5000 } : {}),
+        ...(round || shiftStatus ? { timeout: 5000 } : {}),
       })
       .toString('utf8')
     return out.split('\n').map((l) => l.trim()).filter(Boolean)
@@ -660,7 +664,10 @@ const tombstoneDiagnosticLines =
         '',
       ]
 
-if (round && !pending.length && !incomplete && !rewritten.length && !tombstoneDiagnostics.length) {
+if (shiftStatus) {
+  console.log(incomplete ? 'INCOMPLETE' : rewritten.length || tombstoneDiagnostics.length ? 'GUARDED' :
+    pending.length ? 'PENDING' : 'CLEAR')
+} else if (round && !pending.length && !incomplete && !rewritten.length && !tombstoneDiagnostics.length) {
   console.log(`COLLABORATION INBOX: 0 pending Claude packet(s). ${retired.length} RETIRED, ${normalisedReceipts.length} RECEIPT_NORMALISED.`)
   // Installed next to scripts/codex-acp in the project; in this package the Codex scripts are a sibling folder.
   const wake = [path.join(__dirname, 'codex-acp', 'round-wake.mjs'),

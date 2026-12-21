@@ -1,0 +1,1 @@
+{"wake":["^ALARM","^ *ALARM ","LANDED","receipt .* ok (true|false)","memory free [0-7]\\.","Error:","fatal:","Cannot find module","command not found","^FIX-CHANGE"],"ignore":["^== ","^\\(speed check"],"seenHours":3,"maxQuietMinutes":30,"everyMinutes":30}

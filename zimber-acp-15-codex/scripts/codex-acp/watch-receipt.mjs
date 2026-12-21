@@ -93,17 +93,68 @@ function queue(thread, message) {
   if (result.error || result.status !== 0) throw Error('Queue delivery uncertain; check manually, do not resend');
 }
 
+// A previous term's handback stays in the checkout. Verify both documents
+// against the same dev commit. The watcher reads them every second, so reuse
+// a successful check only while the branch tip and both full texts match.
+function effectiveTime(text) {
+  const dates=text.match(/^Effective:.*$/gm) ?? [];
+  const words=text.match(/^Owner's word:.*$/gm) ?? [];
+  if (dates.length!==1 || !dates[0].startsWith('Effective: ') ||
+      words.length!==1 || !/^Owner's word: (?!\()\S.*\S$/.test(words[0])) return NaN;
+  const stamp=dates[0].slice('Effective: '.length);
+  if (!/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(stamp)) return NaN;
+  const day=stamp.slice(0,10), ms=Date.parse(day);
+  return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(day) ? Date.parse(stamp) : NaN;
+}
+
+let verifiedTerm;
+function committedTerm(root, handover, handback) {
+  const git=(...args)=>{
+    const r=spawnSync('git',args,{cwd:root,windowsHide:true,encoding:'utf8',timeout:5000});
+    if (r.status!==0) throw Error('Handback history unavailable');
+    return r.stdout;
+  };
+  const dir=join(root,'.git');
+  // Standalone receipt fixtures have no repository. The installed coordinator
+  // always requires dev, even on first start and with no local handback.
+  try { lstatSync(dir); }
+  catch (e) {
+    if (e.code!=='ENOENT') throw e;
+    return handback===null && resolve(root)!==resolve(dev) && verifiedTerm?.root!==root;
+  }
+  if (readFileSync(join(dir,'HEAD'),'utf8').trim()!=='ref: refs/heads/dev') return false;
+  let tip;
+  try { tip=readFileSync(join(dir,'refs','heads','dev'),'utf8').trim(); }
+  catch (e) {
+    if (e.code!=='ENOENT') throw e;
+    tip=git('rev-parse','--verify','refs/heads/dev').trim();
+  }
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)) return false;
+  if (verifiedTerm?.root===root && verifiedTerm.tip===tip &&
+      verifiedTerm.handover===handover && verifiedTerm.handback===handback) return true;
+  const transfer='.planning/HANDOVER-TO-CODEX.md', back='.planning/HANDBACK-TO-CLAUDE.md';
+  const last=path=>Number(git('log','-1','--format=%ct',tip,'--',path).trim());
+  if (git('show',tip+':'+transfer)!==handover ||
+      (handback===null ? git('ls-tree',tip,'--',back)!=='' : git('show',tip+':'+back)!==handback) ||
+      !(last(transfer)>last(back))) return false;
+  verifiedTerm={root,tip,handover,handback};
+  return true;
+}
+
 export function assertActiveHandover(root, start) {
   const plan = join(root, '.planning');
   const handover = readFileSync(join(plan, 'HANDOVER-TO-CODEX.md'), 'utf8');
-  const at = Date.parse(/^Effective: (.+)$/m.exec(handover)?.[1] ?? '');
+  const at = effectiveTime(handover);
   if (!Number.isFinite(start) || !(at <= start && start <= Date.now()) ||
       !/^Owner's word: From now on you are the developer and coordinator\b/m.test(handover))
     throw Error('Handover inactive');
-  try {
-    lstatSync(join(plan, 'HANDBACK-TO-CLAUDE.md'));
-    throw Error('Handback present');
-  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const file=join(plan,'HANDBACK-TO-CLAUDE.md');
+  const stat=lstatSync(file,{throwIfNoEntry:false});
+  if ((stat && !stat.isFile()) || !lstatSync(join(plan,'HANDOVER-TO-CODEX.md')).isFile())
+    throw Error('Handback or transfer is not a regular file');
+  const handback=stat ? readFileSync(file,'utf8') : null;
+  if ((stat && !(effectiveTime(handback)<at)) || !committedTerm(root,handover,handback))
+    throw Error('Handback present or transfer unverified');
 }
 
 const refill = 'Run capacity-watch.mjs --planning. Report delivery 60m and all three gates. Clear the first save or merge blocker before records. ' +

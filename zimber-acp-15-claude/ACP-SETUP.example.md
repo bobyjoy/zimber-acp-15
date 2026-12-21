@@ -144,3 +144,14 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
  "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],
  "ignore":["^== ","^-- ","^   [0-9a-f]{7,12} .* ago "],"seenHours":6,"maxQuietMinutes":240,"everyMinutes":30}
 ```
+
+## Peer monitor (references/peer-monitor.md)
+
+- The monitor's checker: `<REPO>/tools/codex-health/` (digest.sh, rules.json, tokloops.mjs, fixwatch.mjs, CHECKLIST.md, dig/).
+  Runtime state: `<REPO>/.deploy-temp/claude-codex-check/` (measures.json, fixwatch-state.json, NEXT-CHECK.md, the tick log).
+- The coordinator's thread: pass its id as an argument, or set `CODEX_COORDINATOR_THREAD` (the top-level thread whose user
+  messages start with "ACP wake"). Its data is in `<HOME>/.codex/state_5.sqlite` (threads) and the rollout files.
+- Targets (examples; set your own): weekly pace at most 1.4 points per hour, main chat at most 10M tokens per hour, a quiet
+  round of about 3 steps, helpers under 120k and starting under 60k, at most 4 reads of one file per chat in 30 minutes, a
+  restart size after compaction under 60k.
+- Disk floor: <DISK_FLOOR_GB> GB free on <DRIVE>. RAM: see "Memory and disk" above.

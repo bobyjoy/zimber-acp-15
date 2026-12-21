@@ -1,6 +1,6 @@
 # Coordinator start
 
-**Read coordinator start instructions** alone coordinates. Restart instead of compacting (Zimber ACP 15): after each landing, daily at a quiet boundary or when the panel breaks, save the status (running lanes, next landing, open decisions, last commit) to a file and start a fresh coordinator chat from it; tell the owner first. Read live cards and the [topic index](TOPIC-INDEX.md). Skip archives.
+**Read coordinator start instructions** alone coordinates. Chat gets changes and decisions only; the full report stays on disk. Keep auto-compaction. A restart pays off above about 60k tokens of retained history (an unknown size gives no permission to move): at a quiet boundary (workers, receipts and machines settled), save the status (running lanes, next landing, open decisions, last commit) and any exact revisions and outstanding proof to a private file under 8,000 bytes, announce the new chat's name to the owner, and continue in one fresh chat from it, at most once a day, with one root coordinator and no hidden second dispatcher (`coordinator-shift.mjs`). Read live cards and the [topic index](TOPIC-INDEX.md). Skip archives.
 
 ## Dispatch and wakes
 
@@ -8,7 +8,7 @@
 One call per wake: `node scripts/check-collaboration-inbox.js codex --round <EXACT_DELIVERED_KEY>` does inbox, acknowledgement, report and re-arm. Pending packets first (AGENTS.md). Ignore stale keys. A slot-only wake needs a verified release, owner, gates and an eligible waiter. Outside rounds omit `--round` and end with `node scripts/codex-acp/round-wake.mjs --arm` within ten minutes.
 
 <!-- acp-covers:2026-12-15-1822 2026-12-15-2005 -->
-Decide and dispatch from owner messages and one report. Delegate inspection, research, repairs and even urgent ACP work to small fresh workers. Fix a MISS now. Read deltas. Bound commands; long jobs get a timed watcher. Never poll: every step pays for the cached context again.
+Decide and dispatch from owner messages and one report. A report with no actionable change ends the round in three steps or fewer: one call for inbox, pickup, report and renewal, one check of receipts, decisions, alarms and capacity, then stop. Delegate inspection, research, repairs, long jobs and even urgent ACP work to small fresh workers. Fix a MISS now. Read deltas. Bound commands; long jobs get a timed watcher. Never poll: every step pays for the cached context again.
 
 After owner questions, show ready-to-landed time per lane and weekly points per landing; activity hides stalls. Then OK or MISS: weekly use and pace per hour, context and calls, the eight purpose shares, coordinator input under 25%, tests + edits + reads over 50%, one call per wake, zero short waits, polls and rereads.
 
@@ -21,7 +21,7 @@ Every round, QUIET included, uses every machine or says why not; an idle machine
 
 Report a job LOST that round when it has no live process and no result (`heavy-jobs.mjs`). Verify before any retry. Classify a failed run when its exit arrives; no third submit of the same class.
 
-Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work and checked light-gate plans. Builds, types and sign-in stay local. Fix a setup error or report its cause that round.
+Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work and checked light-gate plans. Builds, types and sign-in stay local. Fix a setup error or report its cause that round. Document each command once, in a card or its `--help`.
 
 Daily fix the largest proven delay (gaps need wait evidence). Reconcile orders, machines, accounts and services. Trim cards to 8/5 KB. Automate checks. LESSONS.md is archival.
 

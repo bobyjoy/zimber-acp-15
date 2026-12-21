@@ -7,12 +7,26 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
-import {asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
+import {readWake, asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
   render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines, arrivalFor} from './round-report.mjs';
 import {planningReport} from './capacity-watch.mjs';
 import {decode,readSnapshot} from './round-publish.mjs';
 import {parseLandingOrder} from './phase-progress.mjs';
 import {countActivity} from './round-efficiency.mjs';
+
+test('a live watcher with 45 KiB of cursors stays visible, malformed or oversized state does not',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'wake-size-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=join(root,'.deploy-temp','receipt-notices'),file=join(dir,'round-wake.json');
+  mkdirSync(dir,{recursive:true});
+  const row={pid:123,activity:{positions:'x'.repeat(45*1024)}};
+  writeFileSync(file,JSON.stringify(row));
+  assert.deepEqual(readWake(root),row);
+  for (const bad of ['{',JSON.stringify({data:'x'.repeat(65536)})]) {
+    writeFileSync(file,bad);
+    assert.equal(readWake(root),undefined);
+  }
+});
 
 test('decide on both exact-tip passes, retain first ready through fixes and measure local landing once',()=>{
   const head='a'.repeat(40), candidateSha='b'.repeat(40);

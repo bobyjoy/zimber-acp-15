@@ -1,10 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, writeFileSync, utimesSync, linkSync, existsSync, readFileSync, readdirSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, writeFileSync, utimesSync, linkSync, existsSync, readFileSync, readdirSync, renameSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {target, waitReceipt, notify, guardedSignal, ownerLane, pendingJobs, markHandled, setTreeLanes} from './watch-receipt.mjs';
+import {execFileSync} from 'node:child_process';
+import {target, waitReceipt, notify, guardedSignal, ownerLane, pendingJobs, markHandled, setTreeLanes, assertActiveHandover} from './watch-receipt.mjs';
 
 // Rule 5 re-take, WAS: the owners came from a fixed map in the module. They now come from the lane cards, so the
 // legs below keep their inputs and assertions by setting today's map through the test door.
@@ -26,6 +27,59 @@ function fixture(old = false) {
     file: join(root, old ? 'job.exit' : 'ACP-CASE-1-RESULT.md')};
   return {root,job,write: text => writeFileSync(job.file,text)};
 }
+test('only an unchanged, committed older handback permits a second term on dev', () => {
+  const {root}=fixture();
+  const file=join(root,'.planning/HANDBACK-TO-CLAUDE.md');
+  const prior="Effective: 2019-12-01T10:00:00+03:00\nOwner's word: Hand development back to Claude.";
+  const git=(date,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=test@example.invalid',
+    '-c','commit.gpgsign=false','-c','core.hooksPath=empty-hooks','-c','core.autocrlf=false',...args],{
+    cwd:root,windowsHide:true,env:{...process.env,GIT_AUTHOR_DATE:date,GIT_COMMITTER_DATE:date}
+  });
+  const first='2019-12-01T12:00:00Z', second='2020-01-01T12:00:00Z';
+  git(first,'init','--quiet','-b','dev');
+  const check=()=>assertActiveHandover(root,Date.now());
+  writeFileSync(file,prior);
+  assert.throws(check,/Handback/);
+  git(first,'add','--','.planning/HANDBACK-TO-CLAUDE.md');
+  git(first,'commit','-qm','handback');
+  assert.throws(check,/Handback/);
+  const missing=()=>{
+    renameSync(file,file+'.held');
+    try { assert.throws(check,/Handback/); }
+    finally { renameSync(file+'.held',file); }
+  };
+  missing();
+  git(second,'add','--','.planning/HANDOVER-TO-CODEX.md');
+  git(second,'commit','-qm','handover');
+  missing();
+  check();
+  check();
+  missing();
+  const transfer=join(root,'.planning/HANDOVER-TO-CODEX.md');
+  const original=readFileSync(transfer,'utf8');
+  writeFileSync(transfer,original+'\n'+original);
+  assert.throws(check,/Handover inactive/);
+  writeFileSync(transfer,original);
+  for (const invalid of ['done', prior.replace('2019','2023'), prior+'\nchanged']) {
+    writeFileSync(file,invalid);
+    assert.throws(check,/Handback/);
+  }
+  writeFileSync(file,prior);
+  check();
+  // Even an older effective date cannot override the latest commit, including a tie.
+  writeFileSync(file,prior+'\nrecommitted');
+  git(second,'commit','-qm','tied','--','.planning/HANDBACK-TO-CLAUDE.md');
+  assert.throws(check,/Handback/);
+  writeFileSync(file,prior);
+  git('2020-01-02T12:00:00Z','commit','-qm','new handback','--','.planning/HANDBACK-TO-CLAUDE.md');
+  assert.throws(check,/Handback/);
+  for (const invalid of [prior.replace('T10:00:00+03:00',''), prior.replace(': ',':X'),
+      prior+'\n'+prior, prior+'\nOwner\'s word: again']) {
+    writeFileSync(file,invalid);
+    git(first,'commit','-qm','malformed','--','.planning/HANDBACK-TO-CLAUDE.md');
+    assert.throws(check,/Handback/);
+  }
+});
 test('only exact lane and second PC receipt names, time and paths', () => {
   assert.match(target('510',id,since).file,/ACP-CASE-1-RESULT.md$/);
   assert.match(target('secondpc','20261212-205129-codex-626-02-m100-svg-2051',since).file,/2051.exit$/);

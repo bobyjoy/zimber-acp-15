@@ -10,6 +10,44 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.3 (21 December 2026)
+
+Two token loops fixed on the Codex side, plus the monitor kit v7. The Claude half moves to `1.11.2-acp.35` and the Codex half to
+`1.11.2-acp.35-codex` (its VERSION file holds the package version, 16.3). The two loops this release closes:
+
+1. **A false "WAKE NOT ARMED / missing heartbeat" line.** The round report read the watcher's state file with a 16 KiB limit.
+   Once that file passed 16 KB (a healthy watcher keeps many cursors) the report saw half a file and printed a false alarm
+   every round, and every round investigated it. The reader now takes the writer's 64 KiB.
+2. **Timed safety rounds that did full work.** Every 30-minute safety wake started a full coordinator round even when nothing
+   had changed. Now `round-wake.mjs` runs `tick-watch.mjs --once` on the round report first, with the wake rules in
+   `tick-wake-rules.json`; only a quiet result skips the model turn.
+
+Shipped in this package:
+
+- **Event-driven safety wake** (`round-wake.mjs`, `watch-receipt.mjs`, `tick-wake-rules.json`). The rules file sits at the root of
+  the Codex half; copy it to `.planning/codex/` next to the cards. Without it every timer wakes the coordinator, as before.
+  `round-wake.test.mjs` finds the rules and `tick-watch.mjs` in the project layout or in this package's layout.
+- **Quieter round reports** (`round-chat.mjs`, `round-publish.mjs`, with tests). The full report stays on disk; the chat gets
+  the path, what changed and what needs a decision; a standing warning repeats after 45 minutes.
+- **One visible coordinator** (`coordinator-shift.mjs`, with tests; `check-collaboration-inbox.js --shift-status` in
+  `exchange/scripts/`). A coordinator moves to a fresh chat only at a quiet boundary, at most once a day, through a card of
+  under 8,000 bytes and an accept code. The day boundary is UTC plus `ACP_DAY_OFFSET_HOURS` (default 3).
+- **Cards** (`COORDINATOR-START.md`, `WORKER-CARD.md`). A quiet round ends in three steps; the chat carries changes and
+  decisions only; a restart above about 60k tokens at a quiet boundary; each command documented once; small files read once
+  with a hand-off near 120k; a refused start keeps its valid passes.
+- **Test fix** (`heavy-memory.test.cjs`): the changed-files types preflight is asserted as the worker form.
+- **Peer monitor rules** (`references/peer-monitor.md`, linked from `coordinator.md`; a "Peer monitor" block in `ACP-SETUP.example.md`). While the other agent coordinates, this side is the monitor: the check loop (status, measured cause, a teaching note that makes the coordinator find the cause and write the lesson into its own ACP, a fix tracker, follow-up of every agreed fix for its effect and side effects, a next-check file), the check areas, the six-part teaching template, and the rule that the monitor leaves no cost on the coordinator and keeps its own cost low.
+- **Monitor kit v7** (`tools/codex-health/`). New: `fixwatch.mjs` (a tracker with one status per agreed fix: OPEN, IMPROVING,
+  DONE after two checks in a row, REGRESSED), `tokloops.mjs` (the TOKEN LOOPS block: rounds, report size in the chat, false
+  alarms, restart floor, purposes, helpers over 120k, re-reads, weekly pace), `digest.sh` and `rules.json` (a short digest tick
+  under `tick-watch.mjs`; quiet runs cost no model tokens), and `dig/` (read-only investigation scripts). The README gains the
+  monitor's rules: the self-improvement loop, the teaching note, the read-only rules and the report rules. Kept as they were:
+  `coord-health.cjs` (now with read-only git calls), `codex-eff.mjs`, `speed-check.mjs`, `tick.sh`, `merge-baseline.json`.
+
+Not shipped, the rules in words (the source project's track tools and long guides, left out as in 16.0): see the Codex
+CHANGELOG entry for 16.3: selecting track tests by their actual readers, the 45-minute admission wait, refused starts that
+keep valid passes, and the quiet-round and one-visible-coordinator rules.
+
 ## Version 16.2 (21 December 2026)
 
 Tools and rule text from the source project's acp.30 to acp.34. The Claude half moves to `1.11.2-acp.34` and the Codex half

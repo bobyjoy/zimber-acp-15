@@ -271,6 +271,11 @@ function jsonFile(path,limit=16384) {
   if (!stat.isFile()||stat.nlink!==1||stat.size>limit||realpathSync.native(path)!==path) throw Error('Invalid input');
   return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,''));
 }
+// Watcher cursors can exceed a lane card. Match round-wake's own bounded read.
+export function readWake(root) {
+  try { return jsonFile(join(root,'.deploy-temp/receipt-notices/round-wake.json'),65536); }
+  catch { return undefined; }
+}
 export function compileBoard(seed,read,now,holds,statuses,invalidLanes,ownerPreviews) {
   const lines=['# Dispatch board NOW | local dev','',
     'Generated from lane status files. Edit only your own lanes/<id>.json. Keep fields ≤'+fieldLimit+
@@ -836,7 +841,7 @@ async function main() {
   const data=await localSessions(previous.roots??[],from,now,probe,!previous.firstHour&&now>start+hour,root,previous.sessionCache);
   data.watchers=watchers();
   data.remote=oldComputer(join(homedir(),'.claude/second-pc-link'),Date.now());
-  try { data.wake=jsonFile(join(root,'.deploy-temp/receipt-notices/round-wake.json')); } catch {}
+  data.wake=readWake(root);
   data.wakeSampledAt=Date.now();
   try { data.loopObservation=jsonFile(join(root,'.deploy-temp/order18-loops.json'),1024); } catch {}
   let slots, notes;
