@@ -1,4 +1,4 @@
-# Coordinator rules (GSD-ACP acp.20)
+# Coordinator rules (GSD-ACP acp.33)
 
 The coordinating session (the one that lands lanes on the home branch and talks to the owner) reads this once per session.
 Numbers, paths and tool commands are the project's: `.planning/ACP-SETUP.md`. Each rule gives its reason in one clause.
@@ -6,16 +6,27 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
 
 ## The day
 
-1. Start fresh at each compaction or once a day: `/gsd:pause-work`, then `/clear` and `/gsd:resume-work`; the digest and the
-   progress cards carry the state, because a long context re-reads its own history on every turn.
+1. Each day at a quiet point, and at once past about 300k tokens or at a compaction, write the coordinator card
+   (`templates/coordinator-card.md`) to `COORDINATOR-CARD.md` beside the home digest, stop this session's watcher with TaskStop by the watcher's
+   background task id (never Git Bash kill, never taskkill /F; `tick-watch.mjs --status` says if it is alive), then `/gsd:pause-work`, `/clear` and `/gsd:resume-work` from the card and the digest;
+   the watcher state and the tick's files stay under `.deploy-temp/tick-watch/`, never a session scratchpad, because every
+   turn re-reads the whole session and coordination was 39% of tokens per plan in the source project.
 2. Read verdicts and paths, never raw evidence: inspection, research, long reads and repairs (a code or test edit, however
    small, and its reruns) go to helpers under a brief, because the coordinator's context is the most expensive one and a
    brief carries the run limits a direct rerun skips (seen in the source project: test repairs done by the coordinator broke the light-row limit
-   twice and raised its token share from 9% to 34%).
+   twice and raised its token share from 9% to 34%). One exception: the coordinator writes a fix plan itself when the
+   diagnosis is already written with file:line and the plan stays under about 100 lines; its one plan check stays, because two
+   planners spent 283k and 277k tokens on one 233-line fix plan in the source project.
 3. Finish started plans first: fewest plans left first, land before starting, no more open phases than the cap (ACP-SETUP),
    one new phase per landing, and plan a phase only when a lane is free to build it, because open work ages while new work
-   starts. A phase landed in parts stays open and counts against the cap; its leftover plans are its next lane, ahead of any
-   new phase, because leftovers nobody owns keep the count above the cap.
+   starts. The cap counts phases that wait for the main machine's heavy checks (its gate), because since tracks the shared
+   gate, not catching up with the home branch, is what one more phase slows; the lanes of one phase stacked on each other
+   count as one. Small work (one or two plans) on otherwise idle capacity (the second machine, or a free lane whose checks
+   are light) may start beyond the cap when it touches no file of an open phase, because such work catches up cheaply and
+   falls at most one daily landing behind. A phase landed in parts stays open and counts against the cap; its leftover plans
+   are its next lane, ahead of any new phase, because leftovers nobody owns keep the count above the cap. Before starting a
+   phase's next plan, read every lane card of that phase and its row in the plan tracker (ACP-SETUP names both), because in the
+   source project a plan was started that two lanes had already finished (111k tokens spent for nothing).
 4. Use every machine: light suites at an exact SHA go to the second machine (sweep-plan splits the sets), and when none are
    waiting, the next checked plan whose gates are light (the second machine counts as a free lane for rule 3, so such a plan
    is written ahead for it); builds, whole type checks and walks stay on the main one. The self tick prints every machine as
@@ -26,7 +37,12 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
    after, and the owner approves the change (an admin setting, folders in ACP-SETUP).
 5. Light work (planning, coding, reviews, reading) never waits for memory or the gate, because only heavy runs need them.
    A small test outside the gate follows the no-slot rules in ACP-SETUP word for word (standard-brief rule 1).
-6. The self tick (every 30 minutes) runs `node scripts/codex-acp/track-train.mjs --tick` and acts on its lines (Tracks and
+6. The self tick runs every 30 minutes under `scripts/framework/tick-watch.mjs`, as a Bash job with `run_in_background` whose exit
+   re-invokes the session (never detached: start, nohup or a scheduled task wakes nothing); it wakes the coordinator only on a
+   wake line (the setup file's Tick wake rules), a failed tick or after 4 quiet hours; on each watcher wake the coordinator
+   reports to the owner (good, wrong with its cause, do) and restarts it with the printed restart line, and on every wake of any
+   kind it runs `tick-watch.mjs --status` and restarts a dead watcher, because a wake re-reads the whole session (about 250k
+   tokens). The tick runs `node scripts/codex-acp/track-train.mjs --tick` and acts on its lines (Tracks and
    the daily landing, rule 2) and runs the worktree cleanup (Landing a lane, rule 8); once a day it also reads
    `track-train.mjs --measures` and the board (`.planning/TRACKS.md`), because a script decides when a track is ready and the
    measures show whether the track flow saves the heavy hours and tokens it should.
@@ -44,14 +60,14 @@ Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was ado
    never holds dev.
 3. A landing that touches a package with its own test command runs it, links matching evidence, or records why the package is
    unaffected, because the root sweep never runs those tests.
-4. From all-green (review and lane suites passed on one SHA) the lane lands within the target time, else the coordinator names
+4. From all-green (lane suites passed on one SHA, plus the review Reviews rule 3 requires, if any: at its ship plan or at the feature's first landing on the home branch, whichever comes first, over the diff that lands) the lane lands within the target time, else the coordinator names
    one blocker: the check, its owner, the time. An expired time needs a new decision. Ready work that waits is the largest
    cost measured.
 5. The next queue turn goes to the lane closest to landing (fewest before-landing checks left); the gate does this for heavy
    runs. A lane that fails the same check twice yields its turn, finds the cause (research when fixes keep failing) and comes
    back with a changed approach, so a stuck lane never holds a nearer one.
-6. A change to standalone test tooling (app inputs unchanged) lands after one review and its own proofs, because it cannot
-   change what users get.
+6. A change to standalone test tooling (app inputs unchanged) lands on its own proofs with no review, unless it changes a gate or
+   the self tick (then one review), because it cannot change what users get.
 7. After the landing record its ready-to-landed minutes and the weekly percent used on its digest line (landing-time), so the
    speed shows in every report. Speed comparisons count like with like (test rounds per landing, retried groups and their
    minutes), never batches or jobs. At the weekly threshold only the nearest merge continues; the other lanes save by path,
@@ -146,8 +162,10 @@ keeps the same steps.
 2. A new correction plan needs a failed real acceptance check AND a changed approach; otherwise the fix stays on the plan's
    progress card. When records outgrow code over a day (the ratio: ACP-SETUP), cut process first; record commits are
    batched per event (the card, the ledger and the todo in one commit), because the ratio counts commits.
-3. The phase verifier maps each requirement to evidence; an extra independent review only for core-output, money, data or
-   security changes.
+3. The phase verifier maps each requirement to evidence. A feature gets one independent code review, at its ship plan or at the feature's first landing on the home branch, whichever comes first, over
+   the diff that lands; a non-feature app-code fix keeps one review; docs-only and small tooling
+   changes get none (a gate or self-tick change keeps one, Landing 6); core-output, money, data or security changes keep their extra review, because reviews and helpers were 16% of
+   tokens per plan in the source project.
 4. Every reported gate carries its command, exit code, counts, log path and first failure verbatim, because summaries hid causes.
 5. A failed, refused or guard-stopped heavy run is classified (load, base, lane, tool or memory class) in the turn its exit
    arrives, before the rest of its batch finishes, and the self tick lists it until a later pass of the same label; the same

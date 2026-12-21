@@ -316,12 +316,21 @@ async function timedStage(type, execute, log = console.error) {
 // Check the original argument vector, never a 'tsc' substring, suite name or label alone.
 const nativePath = path => path.replaceAll('\\','/').replace(/^(?:\/c|c:)\//i,'C:/')
 // The changed-files preflight heavy-run prepends (launch); every other typescript stage is a whole tsc.
-const preflight = stage => stage.length === 3 && /(?:^|[\\/])heavy-tsc-changes\.cjs$/.test(stage[2])
+// acp.34: also the form a worker queues (node scripts/framework/heavy-tsc-changes.cjs [--tests], ACP-SETUP's changed-files
+// check), which planned as a whole tsc (typescript@whole, about 14 GiB) and waited hours for a seconds-long check.
+const preflight = stage => {
+  const at = stage.findIndex(arg => /(?:^|[\\/])heavy-tsc-changes\.cjs$/.test(arg))
+  if (at < 1 || at > 2 || !/(?:^|[\\/])node(?:\.exe)?$/i.test(stage[0])) return false
+  if (at === 2 && !/^--max-old-space-size=\d{3,5}$/.test(stage[1])) return false
+  const rest = stage.slice(at + 1)
+  return rest.length === 0 || (rest.length === 1 && rest[0] === '--tests')
+}
 // A stage's plan key options: a declared types run (cap, part), a whole tsc (its own key), a suite's worker
 // count (--maxWorkers=N, its own key), else none.
 const stageHeap = (type, stage) =>
   (type === 'build-types' && typesRun(stage)) || (type === 'typescript' && !preflight(stage) && {whole: true}) ||
-  (/^(?:test|npm-test):/.test(type) && workerCount(stage) && {workers: workerCount(stage)}) || {}
+  (/^(?:test|npm-test):/.test(type) && workerCount(stage) && {workers: workerCount(stage)}) ||
+  (/^vitest:/.test(type) && !workerCount(stage) && {dflt: true}) || {}
 
 function soloConfig(env = process.env) {
   if (!env.ACP_SOLO_LANES) return {}

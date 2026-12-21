@@ -109,3 +109,38 @@ The last three tools ship in `zimber-acp-15-codex/scripts/codex-acp/`; in a proj
   changes these tools directly, with their tests and one independent check, and sends the Codex side a notice packet
   (`exchange/PROTOCOL.md`), so the state is known at the next handover; while Codex coordinates, the same holds the other
   way round. Routing a change through the side that is not working only adds an owner relay and the other side's tokens.
+
+## Repo weight and scratch (acp.32)
+
+The weight guard refuses added files under the evidence folders and added files over the size limit, unless an allow-list glob
+matches (`node scripts/framework/check-sizes.mjs --added REF` before a lane's last commit; in the source project its track
+landing check refuses the same). Off switch: delete the json block below; the guard then prints "weight guard off: no setup
+block" and refuses nothing. Why 1 MiB (example): in the source project no code file passed it, only evidence media and test
+fixtures. Product assets (here `public/` and a service's sounds) are allow-listed, not evidence.
+
+```json
+{"evidenceFolders":[".review-artifacts/",".tmp-codex-review-*/"],"addedFileLimitBytes":1048576,
+ "allow":["**/test/fixtures/**","**/__fixtures__/**","e2e/fixtures/**","public/**","service-a/assets/sounds/**"]}
+```
+
+In the source project the same block also holds a `scratch` key (keepDays, never-delete names, copy rules) for its scratch
+cleanup tool (`worktree-cleanup.mjs --scratch`, not in this package); without that key such a tool refuses.
+
+## Tick wake rules (acp.33)
+
+The 30-minute self tick runs under `scripts/framework/tick-watch.mjs`; it wakes the model only when a tick line matches a `wake`
+pattern and was not reported in the last `seenHours`, when the tick command itself fails, or when `maxQuietMinutes` passed
+with no wake. Patterns are regular expressions matched per line; `ignore` beats `wake`. Never ignore "written N min ago":
+the agent lines print OVER and HANDOFF with that ending. The patterns below match the source project's tick lines (its
+track tool's tick, not in this package); write your own for your tick command.
+Off switch: delete the json block below; then every tick wakes the model, as before acp.33 (the watcher prints "wake rules
+off: no setup block"). The watcher state, its log and the tick's own files live under `.deploy-temp/tick-watch/` of the
+home checkout, never a session scratchpad, so a fresh coordinator session shares them.
+
+```json
+{"wake":["OVER ","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
+ "receipt .* ok (true|false)","LANDED","DROPPED","IDLE since .* give it work","memory free [0-7]\\.",
+ "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","BLOCKED","question",
+ "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],
+ "ignore":["^== ","^-- ","^   [0-9a-f]{7,12} .* ago "],"seenHours":6,"maxQuietMinutes":240,"everyMinutes":30}
+```

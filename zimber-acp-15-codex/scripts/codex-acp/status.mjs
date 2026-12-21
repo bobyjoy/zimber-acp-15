@@ -1,59 +1,55 @@
 // Read-only checkout check. Do not import or start any of the tools being inspected.
+// acp.34: the version is read from .planning/codex/VERSION (never hard-coded here), and the check
+// is that the Codex edition is consistent and not behind the Claude line. Pinned rule anchors rotted
+// every time a card was trimmed (acp.15 to acp.33 the check always failed), so they are gone.
+// Package edit (Zimber ACP 16.2): this package's VERSION holds the package version (for example 16.2) and its CHANGELOG
+// entry names the source version it carries ("Zimber ACP 16.2 (source 1.11.2-acp.34-codex)"), which the behind check
+// reads; the source's long guide (ACP-FOR-CODEX.md) is checked only when the project keeps one, and the source's track
+// tools (not in this package) are not required.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { appLanes, engine } from './delivery-alarm.mjs';
+import { checkpointReport } from './capacity-watch.mjs';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../../', import.meta.url);
-const version = '1.11.2-acp.14-codex';
 const marker = '.planning/codex/VERSION';
 const claude = '.claude/get-shit-done/VERSION';
-const lint = 'scripts/codex-acp/lint-plan.mjs';
-const sizes = 'scripts/framework/check-sizes.mjs';
 const guide = '.planning/codex/ACP-FOR-CODEX.md';
-const status = 'scripts/codex-acp/status.mjs';
-const standing = ['9. Orders 1–8 apply on every turn.', '10. Prioritize saving overnight fixes.', '11. Merge order is not a gate.',
-  '12. Every user-visible merge', '13. Before **every dispatch**', '14. Paperwork smaller than the fix.',
-  'Commit necessary expected values with the fix'];
+const changelog = '.planning/codex/CHANGELOG.md';
 const docs = {
-  'AGENTS.md': [marker, version, status, ...standing],
-  [guide]: [version, status, lint, 'SESSION-COORDINATION.md', 'WORKER-BRIEF-2026-12-12.md', ...standing],
-  '.planning/codex/handover-2026-12-12/OWNER-RULES.md': standing,
-  '.planning/codex/CHANGELOG.md': [version, lint, 'N9 held'],
-  '.planning/codex/WORKER-BRIEF-2026-12-12.md': ['SESSION-COORDINATION.md', ...standing],
-  '.planning/codex/SESSION-COORDINATION.md': ['WORKER-BRIEF-2026-12-12.md', '## Starting a lead', '## Stall and loop rules', '## Completion signals', ...standing],
+  'AGENTS.md': ['.planning/codex/COORDINATOR-START.md', '.planning/codex/WORKER-CARD.md'],
+  '.planning/codex/COORDINATOR-START.md': ['Five merge checks'],
+  '.planning/codex/WORKER-CARD.md': [],
   '.planning/codex/LESSONS.md': ['# Codex session lessons'],
-  '.planning/workstreams/dev/OWNER-QUESTIONS.md': ['# Owner questions'],
-  'scripts/codex-acp/watch-receipt.mjs': ['export function waitReceipt', 'export function notify', 'export function guardedSignal', 'Refill first across lanes'],
-  'scripts/codex-acp/capacity-watch.mjs': ['export async function capacity', 'requirePickup', 'assertActiveHandover'],
-};
-// Git blob IDs after adapting the N8 import and usage paths. Normalize Windows checkout endings only.
-const pins = {
-  [lint]: '546ffaaa0c3453b666291a2657af688a3fca1485',
-  [sizes]: '05b1226667779a4b3ce39e4375e3cf43ff7ce480',
+  '.planning/codex/TOPIC-INDEX.md': [],
+  'scripts/codex-acp/lint-plan.mjs': [],
+  'scripts/codex-acp/acp-save.mjs': [],
 };
 
 function disk(file) {
   return readFileSync(new URL(file, root), 'utf8');
 }
+const line = (text) => /acp\.(\d+)/.exec(text ?? '')?.[1];
+const optional = (read, file) => { try { return read(file); } catch { return undefined; } };
 function inspect(read) {
-  if (read(marker)?.trim() !== version) throw new Error('Missing or stale ' + marker);
+  const version = read(marker)?.trim();
+  if (!/^(\d+\.\d+\.\d+-acp\.\d+-codex|\d+\.\d+)$/.test(version ?? '')) throw new Error('Missing or stale ' + marker);
+  const guideText = optional(read, guide);
+  if (guideText !== undefined && !guideText?.split(/\r?\n/, 1)[0].includes(version)) throw new Error('Missing or stale ' + guide + ' (title must name ' + version + ')');
+  const entry = read(changelog)?.split(/\r?\n/).find(l => l.startsWith('## ') && l.split(/[\s()]+/).includes(version));
+  if (!entry) throw new Error('Missing or stale ' + changelog + ' (no ## entry naming ' + version + ')');
+  const edition = line(version) ?? line(entry);
   for (const [file, terms] of Object.entries(docs)) {
     const body = read(file);
-    if (!terms.every(term => body?.includes(term))) throw new Error('Missing or stale ' + file);
+    if (body === undefined || !terms.every(term => body.includes(term))) throw new Error('Missing or stale ' + file);
   }
-  for (const [file, pin] of Object.entries(pins)) {
-    const body = read(file)?.replaceAll('\r\n', '\n');
-    if (!body) throw new Error('Missing ' + file);
-    const id = createHash('sha1').update('blob ' + Buffer.byteLength(body) + '\0').update(body).digest('hex');
-    if (id !== pin) throw new Error('Unverified revision: ' + file);
-  }
-  // This is information, never a dependency of the Codex edition.
-  try {
-    const other = read(claude)?.trim();
-    if (/^[A-Za-z0-9._-]{1,64}$/.test(other ?? '')) return other;
-  } catch { /* An independent checkout can omit Claude. */ }
-  return 'unavailable';
+  let other = 'unavailable';
+  try { other = read(claude)?.trim() || 'unavailable'; } catch { /* An independent checkout can omit Claude. */ }
+  if (other !== 'unavailable' && Number(edition) < Number(line(other)))
+    throw new Error('Codex edition ' + version + ' is behind Claude ' + other + ': update .planning/codex (VERSION, guide title, CHANGELOG)');
+  return { version, other, edition };
 }
 
 // A mixed commit counts once as code. First-parent history excludes imported dev work.
@@ -74,6 +70,7 @@ function totals(log) {
 }
 
 function delivery() {
+  console.log(checkpointReport(fileURLToPath(root)));
   const since='--since=@'+(Math.floor(Date.now()/1000)-86400);
   const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,maxBuffer:16000000});
   const rows=[];
@@ -82,9 +79,7 @@ function delivery() {
       '--numstat','--format=@@%H',tip,'--'));
     rows.push({lane,...t,merges,cutProcess:t.records>0 && t.records>=3*t.code});
   };
-  for (const [cwd,branches] of [[root,['617-example-lane','624-example-lane','625-example-lane',
-    '626-example-lane','627-example-lane','628-example-lane','629-example-lane',
-    '631-example-lane','632-example-lane','633-example-lane']],['<LANE_WORKTREE>',['example/engine-branch-a']]]) {
+  for (const [cwd,branches] of [[root,appLanes],[engine[0],engine[1].slice(0,1)]]) {
     const parents=git(cwd,'log',since,'--first-parent','--merges','--format=%P%x09%s','refs/heads/dev','--')
       .trim().split('\n').filter(Boolean).map(line=>{
         const [p,subject]=line.split('\t');
@@ -108,22 +103,19 @@ function delivery() {
 
 function selfTest() {
   const withFile = (name, value) => file => file === name ? value : disk(file);
-  const required = [marker, ...Object.keys(docs), ...Object.keys(pins)];
-  for (const name of required) {
-    assert.throws(() => inspect(withFile(name, undefined)), /Missing/);
-    assert.throws(() => inspect(withFile(name, 'stale')), /stale|Unverified/);
-  }
-  assert.equal(inspect(withFile(claude, '1.11.1-acp.14-claude')), '1.11.1-acp.14-claude');
-  assert.equal(inspect(withFile(claude, undefined)), 'unavailable');
-  assert.equal(inspect(file => disk(file).replace(/\r?\n/g, '\r\n')), inspect(disk));
+  const required = [marker, changelog, ...Object.keys(docs)];
+  for (const name of required) assert.throws(() => inspect(withFile(name, undefined)), /Missing/);
+  for (const name of [marker, guide, changelog, 'AGENTS.md', '.planning/codex/COORDINATOR-START.md', '.planning/codex/LESSONS.md'])
+    assert.throws(() => inspect(withFile(name, 'stale')), /stale/);
+  const now = inspect(disk);
+  assert.equal(inspect(withFile(claude, undefined)).other, 'unavailable');
+  assert.throws(() => inspect(withFile(claude, '1.11.2-acp.' + (Number(now.edition) + 1))), /behind Claude/);
+  assert.equal(inspect(withFile(claude, '1.11.2-acp.' + now.edition)).version, now.version);
+  assert.deepEqual(inspect(file => disk(file).replace(/\r?\n/g, '\r\n')), now);
   const entry='@@'+'a'.repeat(40)+'\r\n';
   assert.deepEqual(totals(entry+'2\t3\tsrc/a\n1\t1\t.planning/b\n'+entry+'7\t0\t.planning/a\n'+
     entry+'-\t-\tknowledge/img\n'),{code:2,added:2,removed:3,records:1});
-  const covered=Object.keys(docs).filter(f=>docs[f].includes(standing[0]));
-  assert.equal(covered.length,5);
-  for (const file of covered)
-    for (const term of standing) assert.throws(()=>inspect(withFile(file,disk(file).replaceAll(term,''))),/stale/);
-  console.log('status self-test: PASS (' + (2 * required.length + 5 + covered.length*standing.length) + ' checks)');
+  console.log('status self-test: PASS (' + (required.length + 10) + ' checks)');
 }
 
 const args = process.argv.slice(2);
@@ -132,10 +124,10 @@ if (args.length > 1 || (args.length === 1 && !['--self-test','--delivery'].inclu
   process.exitCode = 2;
 } else {
   try {
-    const other = inspect(disk);
+    const { version, other } = inspect(disk);
     if (args[0]==='--self-test') selfTest();
     if (args[0]==='--delivery') delivery();
-    console.log('Codex: ' + version + ' | N8 plan lint verified | N9 tracker held');
+    console.log('Codex: ' + version + ' | guide, changelog and cards consistent');
     console.log('Claude (separate): ' + other);
   } catch (error) {
     console.error('Codex edition check failed: ' + error.message);

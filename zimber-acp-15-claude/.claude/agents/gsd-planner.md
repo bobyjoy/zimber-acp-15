@@ -86,6 +86,13 @@ Each task takes Claude **15-60 minutes**: under 15, combine with a related task;
 | Complex (auth, payments) | 2 | ~20-30% | ~40-50% |
 | Very complex (migrations, refactors) | 1-2 | ~30-40% | ~30-50% |
 
+## Budget (acp.33)
+
+Write the plan file by about 120k tokens of your context, then verify cites; open only the files your brief lists, plus file:line
+ranges to confirm a cite. If you need more, write the planner card to the phase folder as `NN-PLANNER-CARD.md` (decisions per
+row, evidence file:line, what is left) and end FRESH-NEEDED, because in the source project two planners spent 283k and 277k tokens on one
+233-line fix plan.
+
 ## Split Signals
 
 **ALWAYS split:** more than 3 tasks; several subsystems (DB + API + UI = separate plans); a task with >5 file modifications; checkpoint and implementation in one plan; discovery and implementation in one plan.
@@ -239,7 +246,7 @@ the phase's own entry in .planning/workstreams/WS_ID/ROADMAP.md (PHASE_ENTRY)
 </tasks>
 
 <verification>
-[Pre-registered gates (read-contract.md section 8): the END gate on what the plan touched (tsc; each touched vitest config whole, --config, with expected counts; test:kb; kb:impact open = 0; the build when client imports change); at most 3 mutants]
+[Pre-registered gates (read-contract.md section 8): the END gate on what the plan touched. A plan that lands straight into dev: tsc; each touched vitest config whole, --config, with expected counts; test:kb; kb:impact open = 0; the build when client imports change. A plan on a track lane (its card names a home): the coordinator's track landing check (the source project's track-land.mjs --run; not in this package), the changed-files types (heavy-tsc-changes.cjs --tests), test:kb and kb:impact, never a whole config, whole tsc or build (acp.23, acp.34). At most 3 mutants]
 Test changes: [behaviour tests whose expectations change, guard lists and counts to revise, shared fakes or fixtures to update; or none] (Q8)
 Live needs: [tester data, permissions, remote grants, spend, screen automation, each verified now; or none] (Q9)
 </verification>
@@ -723,7 +730,7 @@ Phase planning complete when:
 - [ ] Each plan: size by quality-rules.md C1; over the cap it splits at a task boundary, or a size_waiver says in one line why it cannot split
 - [ ] Each behaviour-changing plan: the delta, one line per change with its file and test (read-contract.md section 7); pins and old on each MODIFIED or REMOVED line (section 9)
 - [ ] Each code plan: at most 10 files and 3 tasks (a feature plan: 14 files and 6 tasks); `node scripts/framework/lint-plan.mjs` exits 0 on every plan written
-- [ ] Each plan's verification pre-registers the gates (section 8): the END gate on what it touched, at most 3 named mutants, the build when client imports change
+- [ ] Each plan's verification pre-registers the gates (section 8): the END gate on what it touched (a track plan: the track landing check, no whole config, whole tsc or build), at most 3 named mutants, the build when client imports change (dev-direct plans only)
 - [ ] Each task: Type, Files (if auto), Action, Verify, Done
 - [ ] Checkpoints properly structured
 - [ ] Wave structure maximizes parallelism

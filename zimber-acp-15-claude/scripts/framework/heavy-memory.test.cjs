@@ -33,7 +33,8 @@ test('direct Vitest sweep profiles keep generic suites separate and retain measu
     assert.equal(read().last.refusal.shortfall,1)
     assert.equal(await attempt(bytes+4*GiB,(sample,stop)=>{
       assert.equal(stop,4)
-      assert.equal(read().active.shared,false)
+      // acp.30 P1: a measured no-script config shares like a test:NAME suite.
+      assert.equal(read().active.shared,true)
       sample(bytes+100)
       return 125
     }),125)
@@ -162,9 +163,13 @@ test('a single config run directly shares the npm script key only when the scrip
       ['run','--config','vitest.kb.config.ts','--no-file-parallelism'],['run','--config','vitest.kb.config.ts','--maxWorkers=0'],
       ['run','--config','vitest.kb.config.ts','-t','x'],
       ['watch','--config','vitest.kb.config.ts'],['run','--config','./vitest.kb.config.ts'],['run','vitest.kb.config.ts'],
-      ['run','--config','vitest.silent.config.ts'],['run','--config','vitest.two.config.ts'],
-      ['run','--config','vitest.none.config.ts']])
+      ['run','--config','vitest.silent.config.ts','--maxWorkers=1']])
       assert.equal(jobType(false,[...launcher,...other],scripts),'suite',other.join(' '))
+    // acp.30 P1: a whole config with no single exact npm script keys as vitest:NAME (report flags allowed, no worker count).
+    for (const [other, type] of [[['run','--config','vitest.silent.config.ts'],'vitest:silent'],
+      [['run','--config','vitest.two.config.ts'],'vitest:two'],[['run','--config','vitest.none.config.ts',...report.slice(0,2)],'vitest:none'],
+      [['run','--config','vitest.blueprints-x.config.ts'],'vitest:blueprints-x']])
+      assert.equal(jobType(false,[...launcher,...other],scripts),type,other.join(' '))
   }
   assert.equal(jobType(false,['npm','run','test:kb','--','--reporter=json'],scripts),'test:kb')
   assert.equal(jobType(false,['npm.cmd','run','test:kb','--','--maxWorkers=1','--no-cache'],scripts),'test:kb')
@@ -176,7 +181,7 @@ test('a single config run directly shares the npm script key only when the scrip
   for (const other of [['npx','tsx','run','--config','vitest.kb.config.ts'],['node','vitest.mjs','run','--config','vitest.kb.config.ts'],
     ['bash','-c','npx vitest run --config vitest.kb.config.ts']])
     assert.equal(jobType(false,other,scripts),'suite',other.join(' '))
-  assert.equal(jobType(false,['npx','vitest','run','--config','vitest.kb.config.ts'],{}),'suite')
+  assert.equal(jobType(false,['npx','vitest','run','--config','vitest.kb.config.ts'],{}),'vitest:kb')
 })
 
 test('a worker count is its own peak key: it plans from the default run until measured and never moves it', async t => {
@@ -692,7 +697,9 @@ test('a whole tsc plans from and records under typescript@whole; the light prefl
   // The exact stage heavy-run prepends is the preflight; every other tsc is whole (a configured checkout's plain tsc, an env prefix).
   assert.equal(preflight([process.execPath,'--max-old-space-size=12288',join(__dirname,'heavy-tsc-changes.cjs')]), true)
   for (const stage of [['npx.cmd','--no-install','tsc','--noEmit'], ['env','NODE_OPTIONS=--max-old-space-size=9216','npx','tsc','--noEmit'],
-    ['node','x','heavy-tsc-changes.cjs.bak'], ['node','heavy-tsc-changes.cjs']]) assert.equal(preflight(stage), false, stage.join(' '))
+    ['node','x','heavy-tsc-changes.cjs.bak']]) assert.equal(preflight(stage), false, stage.join(' '))
+  // acp.34: the worker form (node, the script, no heap flag) is the light preflight too.
+  assert.equal(preflight(['node','heavy-tsc-changes.cjs']), true)
   // The withMemory call takes its key options from stageHeap.
   assert.deepEqual(stageHeap('typescript',[process.execPath,'--max-old-space-size=12288',join(__dirname,'heavy-tsc-changes.cjs')]), {})
   assert.deepEqual(stageHeap('typescript',['npx.cmd','--no-install','tsc','--noEmit']), {whole:true})
@@ -817,4 +824,306 @@ test('acp.26: a 4-digit landing lane (9900) types the owner-fixes and user-media
       assert.equal(jobType(false,[...args,'--outputFile.json=C:/lanes/acp-lane-'+lane+'/'+output]),'vitest:'+name,lane)
     }
   }
+})
+
+// acp.30 backfill. Two measured suites run (test:a, test:b, started now); the head ticket waits behind them; a ticket
+// behind the head may run beside them only when its own p90 ends before the head could start.
+const HEAD = '1797354600000000000-6060'
+let liveIds = []
+function putHead(root, kind = 'exclusive', ticket = HEAD, running = liveIds) {
+  fs.mkdirSync(waitingDir(root),{recursive:true})
+  fs.writeFileSync(join(waitingDir(root),ticket+'.head.json'),
+    JSON.stringify({ticket,label:'walk-build',type:'build',key:'build',kind,need:0,at:Date.now(),running}))
+}
+// Run times by key (three runs each), and peaks for the tickets behind the head; peers and the rest of the ledger stay.
+function seedRuns(root, runs, count = 3) {
+  const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const data = JSON.parse(fs.readFileSync(file,'utf8'))
+  data.runs = Object.fromEntries(Object.entries(runs).map(([key, ms]) =>
+    [key, Array.from({length:count}, () => ({ms, label:'seed', time:'2026-12-19T00:00:00.000Z'}))]))
+  Object.assign(data.peaks, {'test:c':{bytes:300}, 'test:d':{bytes:400}})
+  fs.writeFileSync(file, JSON.stringify(data))
+}
+async function beside(root, inner) {
+  const run = (type, fn) => withMemory(root,type,type,fn,ram,()=>'',undefined,{available:()=>floor+GiB})
+  assert.equal(await run('test:a', async () => {
+    assert.equal(await run('test:b', async () => {
+      // The running ids a head marker written now would hold; markers put before the jobs ran take them too.
+      const led = JSON.parse(fs.readFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),'utf8'))
+      liveIds = [led.active, ...led.peers].filter(Boolean).map(p => p.id)
+      for (const f of fs.existsSync(waitingDir(root)) ? fs.readdirSync(waitingDir(root)).filter(n => /\.head\.json$/.test(n)) : []) {
+        const p = join(waitingDir(root),f); fs.writeFileSync(p, JSON.stringify({...JSON.parse(fs.readFileSync(p,'utf8')), running: liveIds}))
+      }
+      await inner(); return 0
+    }), 0)
+    return 0
+  }), 0)
+}
+function behind(name = '1797354600000000001-6161', decisions = []) {
+  return {name, ready:()=>false, pass:()=>[HEAD], nearest:()=>undefined, enter(){}, decision:d=>decisions.push(d)}
+}
+const attempt = (root, type, execute = assert.fail, gate = behind(), free = ram) =>
+  withMemory(root,type.replace(/\W/g,'')+'-job',type,execute,free,()=>'',gate,{available:()=>floor+GiB})
+
+test('acp.30 (a): a measured suite whose p90 ends before both running jobs runs beside an exclusive head', async t => {
+  const {root,read} = ledger(t)
+  const lines = []
+  t.mock.method(console,'error',(...args) => lines.push(args.join(' ')))
+  seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000})
+  putHead(root)
+  const decisions = []
+  await beside(root, async () => {
+    assert.equal(await attempt(root,'test:c',async () => {
+      const row = read().peers.find(p => p.type === 'test:c')
+      assert.equal(row.backfilledBehind.ticket,HEAD)
+      return 0
+    },behind(undefined,decisions)),0)
+  })
+  const fill = decisions.find(d => d.admittedAt).backfilledBehind
+  assert.equal(fill.label,'walk-build')
+  assert.equal(fill.kind,'exclusive')
+  assert.equal(fill.p90Ms,300000)
+  assert.equal(fill.runs,3)
+  // The head's earliest start is test:b's (the later) expected end: about 900 s from now, 600 s after the ticket's end.
+  const gap = Date.parse(fill.headStart) - Date.parse(fill.expectedEnd)
+  assert.ok(gap > 590000 && gap <= 600000, String(gap))
+  assert.ok(lines.some(l => /^gate-slot: testc-job backfills beside the head walk-build \(exclusive wait\): expected end \S+ \(p90 300 s of 3 runs\), the head can start at \S+ at the earliest$/.test(l)), lines.join('\n'))
+  // Its own run time joins its key's history (the newest 20 are kept).
+  const runs = read().runs['test:c']
+  assert.equal(runs.length,4)
+  assert.equal(runs[3].label,'testc-job')
+})
+
+test('acp.30 (b): a ticket whose p90 ends after the head could start waits; a ram head starts at the first expected end', async t => {
+  const {root} = ledger(t)
+  putHead(root)
+  await beside(root, async () => {
+    // 1000 s ends after test:b's 900 s: the exclusive head could start first.
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':1000000})
+    assert.equal(await attempt(root,'test:c'),76)
+    // 800 s ends before test:b but after test:a: a head short of RAM could start when test:a ends.
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':800000})
+    putHead(root,'ram')
+    assert.equal(await attempt(root,'test:c'),76)
+    // The same ticket beside an exclusive head ends in time.
+    putHead(root)
+    assert.equal(await attempt(root,'test:c',async () => 0),0)
+  })
+})
+
+test('acp.30 (c): no run history for the ticket or for a running job, or fewer than three runs, is no backfill', async t => {
+  const {root} = ledger(t)
+  putHead(root)
+  await beside(root, async () => {
+    seedRuns(root, {'test:a':600000, 'test:b':900000})
+    assert.equal(await attempt(root,'test:c'),76)
+    seedRuns(root, {'test:a':600000, 'test:c':300000})
+    assert.equal(await attempt(root,'test:c'),76)
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000}, 2)
+    assert.equal(await attempt(root,'test:c'),76)
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000})
+    assert.equal(await attempt(root,'test:c',async () => 0),0)
+  })
+})
+
+test('acp.30 (d): an exclusive or unmeasured ticket behind the head never backfills', async t => {
+  const {root} = ledger(t)
+  putHead(root)
+  await beside(root, async () => {
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000, 'build':1000, 'test:e2e:x':1000, 'test:z':1000})
+    const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+    const data = JSON.parse(fs.readFileSync(file,'utf8'))
+    data.peaks['build'] = {bytes:300}
+    data.peaks['test:e2e:x'] = {bytes:300}
+    fs.writeFileSync(file, JSON.stringify(data))
+    assert.equal(await attempt(root,'build'),76)
+    assert.equal(await attempt(root,'test:e2e:x'),76)
+    assert.equal(await attempt(root,'test:z'),76)
+    assert.equal(await attempt(root,'test:c',async () => 0),0)
+  })
+})
+
+test('acp.30 (e): a second backfill beside the same head waits while the first runs, then may run', async t => {
+  const {root} = ledger(t)
+  putHead(root)
+  await beside(root, async () => {
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000, 'test:d':100000})
+    const second = behind('1797354600000000002-6262')
+    assert.equal(await attempt(root,'test:c',async () => {
+      assert.equal(await attempt(root,'test:d',assert.fail,second),76)
+      return 0
+    }),0)
+    assert.equal(await attempt(root,'test:d',async () => 0,second),0)
+  })
+})
+
+test('acp.30 (f): ACP_GATE_BACKFILL=0 backfills nothing and leaves no head marker', async t => {
+  const {root} = ledger(t)
+  const before = process.env.ACP_GATE_BACKFILL
+  t.after(() => { if (before === undefined) delete process.env.ACP_GATE_BACKFILL; else process.env.ACP_GATE_BACKFILL = before })
+  const head = {name:HEAD, ready:()=>true, enter(){}}
+  await beside(root, async () => {
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000})
+    process.env.ACP_GATE_BACKFILL = '0'
+    assert.equal(await attempt(root,'build',assert.fail,head),76)
+    assert.equal(fs.existsSync(join(waitingDir(root),HEAD+'.head.json')),false)
+    putHead(root)
+    assert.equal(await attempt(root,'test:c'),76)
+    delete process.env.ACP_GATE_BACKFILL
+    assert.equal(await attempt(root,'test:c',async () => 0),0)
+  })
+})
+
+test('acp.30: the head marks itself only while measured suites block it, and drops the mark when it starts', async t => {
+  const {root} = ledger(t)
+  const file = join(waitingDir(root),HEAD+'.head.json')
+  const head = {name:HEAD, ready:()=>true, enter(){}}
+  const mark = () => JSON.parse(fs.readFileSync(file,'utf8'))
+  await beside(root, async () => {
+    seedRuns(root, {})
+    // An exclusive head waits for the gate to empty.
+    assert.equal(await attempt(root,'build',assert.fail,head),76)
+    assert.equal(mark().kind,'exclusive')
+    assert.equal(mark().ticket,HEAD)
+    // A measured suite at the head that lacks memory beside them.
+    assert.equal(await attempt(root,'test:d',assert.fail,head,() => 4*GiB),76)
+    assert.equal(mark().kind,'ram')
+    assert.equal(mark().need,400)
+  })
+  // Nothing runs: the head starts and its mark goes.
+  assert.equal(await attempt(root,'build',async () => {
+    assert.equal(fs.existsSync(file),false)
+    return 0
+  },head),0)
+})
+
+test('acp.30 P1: a node:test row keys by its folder in the tree and its arguments; e2e, walk, build or watch rows do not', t => {
+  const { nodeTestKey } = require('./heavy-memory.cjs')
+  const tree = fs.mkdtempSync(join(tmpdir(), 'node-test-key-'))
+  t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git'))
+  fs.mkdirSync(join(tree,'service-a'))
+  fs.mkdirSync(join(tree,'service-b'))
+  const row = ['node','--test','test/*.test.mjs']
+  const keyA = jobType(false,row,{},join(tree,'service-a'))
+  assert.match(keyA,/^node-test:service-a#[0-9a-f]{10}$/)
+  // The same arguments in another folder are another row; a report flag is not part of the key; other arguments are.
+  assert.match(jobType(false,row,{},join(tree,'service-b')),/^node-test:service-b#/)
+  assert.equal(jobType(false,[...row,'--test-reporter=tap'],{},join(tree,'service-a')),keyA)
+  assert.notEqual(jobType(false,[...row,'--test-concurrency=1'],{},join(tree,'service-a')),keyA)
+  assert.match(jobType(false,['node','--test','--test-concurrency=1','scripts/framework/heavy-tsc-changes.test.cjs'],{},tree),
+    /^node-test:\.#[0-9a-f]{10}$/)
+  for (const other of [['node','--test','tests/e2e/a.test.mjs'],['node','--test','--watch','a.test.mjs'],
+    ['node','--test','landing-build.test.cjs'],['node','a.test.mjs'],['bash','-c','node --test a.test.mjs']])
+    assert.equal(nodeTestKey(other,tree),undefined,other.join(' '))
+})
+
+test('acp.30 P1: a measured vitest:NAME, npm-test:PKG or node:test row runs beside a running suite; unmeasured or e2e waits', async t => {
+  const {root,read} = ledger(t)
+  const node = 'node-test:service-a#0123456789'
+  const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const data = read()
+  Object.assign(data.peaks, {'vitest:evals':{bytes:GiB}, 'npm-test:service-a':{bytes:GiB}, [node]:{bytes:GiB},
+    'vitest:e2e-chat':{bytes:GiB}})
+  fs.writeFileSync(file, JSON.stringify(data))
+  const run = (type, fn, free = ram) => withMemory(root,type,type,fn,free,()=>'',undefined,{available:()=>floor+GiB})
+  assert.equal(await run('test:a', async () => {
+    for (const type of ['vitest:evals','npm-test:service-a',node])
+      assert.equal(await run(type, async () => {
+        assert.equal(read().peers.find(p => p.type === type).shared,true)
+        return 0
+      }),0,type)
+    // RAM must still fit: its need, the running suite's need and 4 GiB.
+    assert.equal(await run('vitest:evals',assert.fail,() => GiB+100+4*GiB-1),76)
+    // Unmeasured, or named e2e: exclusive, it waits for the running suite.
+    assert.equal(await run('vitest:drafts',assert.fail),76)
+    assert.equal(await run('vitest:e2e-chat',assert.fail),76)
+    return 0
+  }),0)
+})
+
+// acp.30 review fixes.
+test('acp.30 review 1: a no-worker-flag run of a no-script config keys vitest:NAME@default, runs exclusive once, and never reads or moves the one-worker sweep peak', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const { peakKey } = require('./heavy-memory.cjs')
+  const whole = ['npx','vitest','run','--config','vitest.evals.config.ts']
+  assert.deepEqual(stageHeap('vitest:evals',whole),{dflt:true})
+  assert.deepEqual(stageHeap('vitest:evals',[...whole,'--maxWorkers=1']),{})
+  assert.equal(peakKey('vitest:evals',{dflt:true}),'vitest:evals@default')
+  assert.equal(peakKey('vitest:evals'),'vitest:evals')
+  const {root,read} = ledger(t)
+  const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const data = read()
+  data.peaks['vitest:evals'] = {bytes:GiB}
+  fs.writeFileSync(file, JSON.stringify(data))
+  const run = (fn, heap = {dflt:true}) =>
+    withMemory(root,'evals','vitest:evals',fn,ram,()=>'',undefined,{available:()=>floor+GiB},heap)
+  // Beside a running suite the unmeasured default run waits; the sweep row (own measured key) still shares.
+  assert.equal(await withMemory(root,'a','test:a',async () => {
+    assert.equal(await run(assert.fail),76)
+    assert.equal(await run(async () => 0,{}),0)
+    return 0
+  },ram,()=>'',undefined,{available:()=>floor+GiB}),0)
+  // Alone it runs, exclusive (no need, not shared), and records its own key.
+  assert.equal(await run(async sample => {
+    const row = read().active
+    assert.equal(row.shared,false)
+    assert.equal(row.need,0)
+    assert.equal(row.peakKey,'vitest:evals@default')
+    sample(3*GiB)
+    return 0
+  }),0)
+  assert.equal(read().peaks['vitest:evals@default'].bytes,3*GiB)
+  assert.equal(read().peaks['vitest:evals'].bytes,GiB)
+})
+
+test('acp.30 review 2: a head marker that cannot be written or removed (EPERM, EBUSY) is no marker: the head waits normally and an admitted job runs', async t => {
+  const {root} = ledger(t)
+  const lines = []
+  t.mock.method(console,'error',(...args) => lines.push(args.join(' ')))
+  const head = {name:HEAD, ready:()=>true, enter(){}}
+  const rename = fs.renameSync, rm = fs.rmSync
+  t.mock.method(fs,'renameSync',(a,b,...r) => { if (/\.head\.json$/.test(String(b))) throw Object.assign(Error('perm'),{code:'EPERM'}); return rename(a,b,...r) })
+  await beside(root, async () => {
+    seedRuns(root, {})
+    assert.equal(await attempt(root,'build',assert.fail,head),76)
+  })
+  assert.ok(lines.some(l => /head marker not written \(EPERM\)/.test(l)), lines.join('\n'))
+  t.mock.method(fs,'rmSync',(p,...r) => { if (/\.head\.json$/.test(String(p))) throw Object.assign(Error('busy'),{code:'EBUSY'}); return rm(p,...r) })
+  let ran = false
+  assert.equal(await attempt(root,'build',async () => { ran = true; return 0 },head),0)
+  assert.equal(ran,true)
+  assert.ok(lines.some(l => /head marker not removed \(EBUSY\)/.test(l)), lines.join('\n'))
+})
+
+test('acp.30 review 3: a head marker names the jobs running when it was written; a different running set means no backfill before the head tries again', async t => {
+  const {root} = ledger(t)
+  const head = {name:HEAD, ready:()=>true, enter(){}}
+  await beside(root, async () => {
+    seedRuns(root, {'test:a':600000, 'test:b':900000, 'test:c':300000})
+    // The head itself writes the marker: it lists both running jobs.
+    assert.equal(await attempt(root,'build',assert.fail,head),76)
+    const file = join(waitingDir(root),HEAD+'.head.json')
+    const mark = JSON.parse(fs.readFileSync(file,'utf8'))
+    assert.equal(mark.running.length,2)
+    assert.equal(await attempt(root,'test:c',async () => 0),0)
+    // Job A ended since: the marker is stale for the set that runs now (one job).
+    fs.writeFileSync(file, JSON.stringify({...mark, running:[...mark.running, 'ended-job']}))
+    assert.equal(await attempt(root,'test:c'),76)
+    fs.writeFileSync(file, JSON.stringify({...mark, running:mark.running.slice(0,1)}))
+    assert.equal(await attempt(root,'test:c'),76)
+    const {running, ...old} = mark
+    fs.writeFileSync(file, JSON.stringify(old))
+    assert.equal(await attempt(root,'test:c'),76)
+  })
+})
+
+test('acp.30 review 4: only exit 0 runs join a key run-time history', async t => {
+  const {root,read} = ledger(t)
+  seedRuns(root, {'test:c':300000})
+  const run = code => withMemory(root,'c','test:c',async () => code,ram,()=>'',undefined,{available:()=>floor+GiB})
+  assert.equal(await run(1),1)
+  assert.equal(read().runs['test:c'].length,3)
+  assert.equal(await run(0),0)
+  assert.equal(read().runs['test:c'].length,4)
 })

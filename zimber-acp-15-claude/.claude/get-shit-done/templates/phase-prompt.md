@@ -130,9 +130,9 @@ the phase's own entry in .planning/workstreams/WS_ID/ROADMAP.md (PHASE_ENTRY)
 
 <verification>
 Pre-registered gates (read-contract.md section 8):
-- [ ] The END gate on what the plan touched: tsc; each touched vitest config whole ([config], expected [N] files / [M] tests, --config, each through the project's gate); test:kb; kb:impact open = 0; output to .deploy-temp/ (the full config sweep runs once at the phase merge, not here)
+- [ ] The END gate on what the plan touched. Dev-direct plan: tsc; each touched vitest config whole ([config], expected [N] files / [M] tests, --config, each through the project's gate); test:kb; kb:impact open = 0. Track plan (the lane card names a home): the coordinator's track landing check (the source project's track-land.mjs --run; not in this package), changed-files types (heavy-tsc-changes.cjs --tests), test:kb, kb:impact open = 0; no whole config, whole tsc or build (they run at the daily landing). Output to .deploy-temp/
 - [ ] The mutants (at most 3): [file], [mutation], [the test that must go red]
-- [ ] The build once at the end when client imports change (tsc and eslint once at the end unless a task's verify names them)
+- [ ] Dev-direct plans only: the build once at the end when client imports change (tsc and eslint once at the end unless a task's verify names them)
 - [ ] Other gates per task: [the targeted runs a task names]
 - Test changes: [behaviour tests whose expectations change, guard lists and counts, shared fakes or fixtures; or none] (Q8)
 - Live needs: [tester data, permissions, remote grants, spend, screen automation, each verified now; or none] (Q9)

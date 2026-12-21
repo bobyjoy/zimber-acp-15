@@ -400,5 +400,40 @@ relocate "$other/scripts/framework/gate-slot.sh" "$repo"
 ) > "$T/g27.log" 2>&1
 if [ $? -eq 0 ]; then ok "g27 another tree's copy hands over to the main checkout's copy once; a loop or no main gate is said"; else bad "g27 $(tail -n 20 "$T/g27.log")"; fi
 
+# g28 (acp.30): an exclusive head waiting for a running measured suite leaves a head marker; a measured suite behind it
+# whose recorded run time ends before that suite's runs beside it through Bash while the head waits; with
+# ACP_GATE_BACKFILL=0 a ticket behind never tries. The head runs once the suite ends; no marker or ticket is left.
+(
+  cd "$repo" || exit 1
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  printf '%s\n' '{"private":true,"scripts":{"test:f":"node slow.cjs","test:g":"node mark.cjs g"}}' > package.json
+  printf '%s\n' "const fs=require('node:fs');fs.writeFileSync('f.started','');setTimeout(()=>fs.writeFileSync('f.done',''),45000)" > slow.cjs
+  node -e 'const fs=require("node:fs"),f=".planning/workstreams/dev/HEAVY-PAUSES.json",d=JSON.parse(fs.readFileSync(f,"utf8"))
+    d.peaks["test:f"]={bytes:1000};d.peaks["test:g"]={bytes:1000}
+    const r=ms=>[1,2,3].map(()=>({ms,label:"seed",time:"2026-12-19T00:00:00.000Z"}))
+    d.runs={...d.runs,"test:f":r(120000),"test:g":r(1000)};fs.writeFileSync(f,JSON.stringify(d))' || exit 1
+  rm -f f.started f.done g.ran build.ran
+  # A head-marker temp file left by a killed writer (its ticket is gone) is swept by the next pass (acp.30 review).
+  mkdir -p .deploy-temp/managed-work/waiting && : > .deploy-temp/managed-work/waiting/1797000000000000000-1.head.json.0a1b2c3d-0000-4000-8000-000000000000
+  timeout 100 bash scripts/framework/gate-slot.sh g28-run npm run test:f & f=$!
+  for i in $(seq 1 30); do [ -f f.started ] && break; sleep 1; done
+  [ -f f.started ] || { kill $f; exit 1; }
+  timeout 100 bash scripts/framework/gate-slot.sh g28-head bash -c 'touch build.ran' & h=$!
+  for i in $(seq 1 30); do [ -n "$(ls .deploy-temp/managed-work/waiting/*.head.json 2>/dev/null)" ] && break; sleep 1; done
+  [ -n "$(ls .deploy-temp/managed-work/waiting/*.head.json 2>/dev/null)" ] || { echo 'no head marker'; kill $f $h; exit 1; }
+  (export ACP_GATE_BACKFILL=0; timeout 12 bash scripts/framework/gate-slot.sh g28-off npm run test:g)
+  [ ! -f g.ran ] || { echo 'backfilled while off'; kill $f $h; exit 1; }
+  gate_fixture g28-fill npm run test:g || { echo 'fill failed'; kill $f $h; exit 1; }
+  [ -f g.ran ] && [ ! -f f.done ] && [ ! -f build.ran ] || { echo 'not beside the suite'; kill $f $h; exit 1; }
+  wait $f && wait $h && [ -f build.ran ] && [ -z "$(ls test-slots/queue)" ] &&
+    [ -z "$(ls .deploy-temp/managed-work/waiting 2>/dev/null)" ] && node -e '
+      const fs = require("node:fs"), dir = ".deploy-temp/heavy-completions"
+      const rows = fs.readdirSync(dir).filter(n => n.endsWith(".gate.json")).map(n => JSON.parse(fs.readFileSync(dir + "/" + n, "utf8")))
+      const fill = rows.find(r => r.label === "g28-fill"), off = rows.find(r => r.label === "g28-off")
+      if (fill?.outcome !== "passed" || fill.backfilledBehind?.label !== "g28-head" || fill.backfilledBehind.kind !== "exclusive") process.exit(1)
+      if (off && off.admittedAt) process.exit(1)'
+) > "$T/g28.log" 2>&1
+if [ $? -eq 0 ]; then ok "g28 a measured suite backfills beside the suite an exclusive head waits for; off with ACP_GATE_BACKFILL=0"; else bad "g28 $(tail -n 20 "$T/g28.log")"; fi
+
 echo "gate-slot test: $pass passed, $fail failed"
 [ $fail -eq 0 ]

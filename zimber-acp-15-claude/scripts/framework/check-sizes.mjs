@@ -5,13 +5,16 @@
 // the state index, the roadmap index, every workstream digest and stream roadmap,
 // and, one file at a time, a plan or a summary written after adoption.
 // Existing oversized plans and summaries are never rewritten; there is no bulk mode.
-// Node 22 ESM, only node:fs, node:path, node:os and node:process. Not a git hook.
+// acp.32: --added REF also lists files added since REF (committed and staged) that the weight guard refuses
+// (.planning/ACP-SETUP.md, Repo weight and scratch); it reads git through node:child_process.
+// Node 22 ESM, only node:fs, node:path, node:os, node:process and node:child_process. Not a git hook.
 // Contract: .claude/get-shit-done/references/read-contract.md section 4.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 /** Caps: lines and bytes. A file is OVER when either is exceeded. */
 export const INDEX = { name: 'INDEX', glob: '.planning/STATE.md', lines: 40, bytes: 4000 };
@@ -28,7 +31,7 @@ export const NOT_ADOPTED =
   'not adopted yet (no .planning/workstreams/): see .planning/FRAMEWORK.md';
 
 const USAGE =
-  'usage: node scripts/framework/check-sizes.mjs [--file PATH [--cap N] | --digest WS_ID | --self-test | --help]';
+  'usage: node scripts/framework/check-sizes.mjs [--file PATH [--cap N] | --digest WS_ID | --added REF | --self-test | --help]';
 
 const HELP = `${USAGE}
 
@@ -46,6 +49,9 @@ Run from the repository root.
   --cap N             with --file: the line cap (required when the name gives none);
                       the byte cap stays the inferred one, or is unchecked
   --digest WS_ID      check .planning/workstreams/WS_ID/STATE.md
+  --added REF         list files added in REF...HEAD and in the index that the weight guard refuses
+                      (evidence folders, over the size limit; .planning/ACP-SETUP.md, Repo weight and scratch);
+                      exit 1 when any, 0 when none or when the guard is off (no setup block)
   --self-test         write fixtures to the OS temp dir, assert the verdicts, delete them
 
 Without .planning/workstreams/ the default and --digest modes print
@@ -122,6 +128,104 @@ export function formatVerdict(v) {
   return `${v.ok ? 'ok' : 'OVER'} ${v.path} ${v.lines}/${lc} ${v.bytes}/${bc}`;
 }
 
+// ---- acp.32 weight guard ----
+
+export const WEIGHT_SETUP_FILE = '.planning/ACP-SETUP.md';
+export const WEIGHT_WHERE = `${WEIGHT_SETUP_FILE}, Repo weight and scratch`;
+
+/** The setup object from the first json fence under the "## Repo weight" heading; null with no block; bad json throws. */
+export function weightSetup(text) {
+  const lines = text.split(/\r?\n/);
+  const h = lines.findIndex((l) => /^##\s+Repo weight/.test(l));
+  if (h < 0) return null;
+  let i = h + 1;
+  while (i < lines.length && !/^##\s/.test(lines[i]) && !/^```json\s*$/.test(lines[i])) i++;
+  if (i >= lines.length || !/^```json\s*$/.test(lines[i])) return null;
+  const body = [];
+  for (i++; i < lines.length && !/^```/.test(lines[i]); i++) body.push(lines[i]);
+  return JSON.parse(body.join('\n'));
+}
+
+/** A small glob: ** any depth (a leading ** then slash may match nothing), * no slash. */
+export function globToRegExp(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') { re += '(?:.*/)?'; i += 2; } else { re += '.*'; i += 1; }
+      } else re += '[^/]*';
+    } else re += c.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+/** Rows {path, bytes, status} -> the refused ones {path, why}; only status A counts. */
+export function addedWeight(rows, setup) {
+  const folders = (setup.evidenceFolders ?? []).map((f) => globToRegExp(`**/${f.endsWith('/') ? f + '**' : f}`));
+  const allow = (setup.allow ?? []).map(globToRegExp);
+  const limit = setup.addedFileLimitBytes;
+  const refused = [];
+  for (const r of rows) {
+    if (r.status !== 'A') continue;
+    const p = r.path;
+    if (folders.some((re) => re.test(p))) { refused.push({ path: p, why: 'under an evidence folder' }); continue; }
+    if (limit != null && r.bytes > limit && !allow.some((re) => re.test(p))) {
+      refused.push({ path: p, why: `${r.bytes} bytes, over the ${limit} limit and not allow-listed` });
+    }
+  }
+  return refused;
+}
+
+/** Added files (status A) from one raw diff: rows {path, sha, status}. */
+function rawAdded(cwd, args) {
+  const buf = execFileSync('git', ['diff', '--raw', '--no-abbrev', '--no-renames', '--diff-filter=A', '-z', ...args],
+    { cwd, maxBuffer: 1 << 28 });
+  const parts = buf.toString('utf8').split('\0');
+  const rows = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) (\w)/.exec(parts[i]);
+    if (m) rows.push({ path: parts[i + 1], sha: m[1], status: m[2] });
+  }
+  return rows;
+}
+
+/** Rows {path, bytes, status} added in a git range (REF...HEAD) and, unless cached is false, in the index; sizes by one cat-file --batch-check over stdin. */
+export function addedRows(cwd, range, { cached = true } = {}) {
+  const raw = [...rawAdded(cwd, [range]), ...(cached ? rawAdded(cwd, ['--cached']) : [])];
+  const seen = new Set();
+  const uniq = raw.filter((r) => (seen.has(r.path) ? false : (seen.add(r.path), true)));
+  if (uniq.length === 0) return [];
+  const sizes = new Map();
+  const res = spawnSync('git', ['cat-file', '--batch-check'], {
+    cwd, input: [...new Set(uniq.map((r) => r.sha))].join('\n') + '\n', encoding: 'utf8', maxBuffer: 1 << 28,
+  });
+  if (res.error || res.status !== 0) throw new Error(`git cat-file --batch-check failed: ${String(res.error?.message || res.stderr || `exit ${res.status}`).split('\n')[0]}`);
+  for (const l of (res.stdout || '').split('\n')) {
+    const m = /^([0-9a-f]+) \w+ (\d+)$/.exec(l);
+    if (m) sizes.set(m[1], Number(m[2]));
+  }
+  // Fail closed: a size that could not be read never counts as 0 (a missing object prints "<sha> missing").
+  const unknown = uniq.find((r) => !sizes.has(r.sha));
+  if (unknown) throw new Error(`git cat-file --batch-check gave no size for ${unknown.path}`);
+  return uniq.map((r) => ({ path: r.path, bytes: sizes.get(r.sha), status: r.status }));
+}
+
+function addedMode(root, ref, out, err) {
+  const file = path.join(root, WEIGHT_SETUP_FILE);
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  let setup;
+  try { setup = weightSetup(text); } catch { err(`weight guard: bad json in ${WEIGHT_SETUP_FILE}`); return 1; }
+  if (!setup) { out('weight guard off: no setup block'); return 0; }
+  let rows;
+  try { rows = addedRows(root, `${ref}...HEAD`); } catch (e) { err(`check-sizes: git failed for --added ${ref}: ${String(e.message).split('\n')[0]}`); return 2; }
+  const refused = addedWeight(rows, setup);
+  if (refused.length === 0) { out(`weight: 0 refused (${rows.length} added)`); return 0; }
+  for (const r of refused) out(`refused ${r.path}: ${r.why}`);
+  out(`${refused.length} refused; folders, limit and allow list: ${WEIGHT_WHERE}`);
+  return 1;
+}
+
 function parseArgs(argv) {
   const opts = { mode: 'default' };
   for (let i = 0; i < argv.length; i++) {
@@ -134,6 +238,7 @@ function parseArgs(argv) {
     else if (a === '--self-test') opts.mode = 'self-test';
     else if (a === '--file') { opts.mode = 'file'; opts.file = next(); }
     else if (a === '--digest') { opts.mode = 'digest'; opts.digest = next(); }
+    else if (a === '--added') { opts.mode = 'added'; opts.added = next(); }
     else if (a === '--cap') {
       const v = next();
       if (!/^\d+$/.test(v) || Number(v) < 1) throw new Error('--cap must be a positive integer');
@@ -163,6 +268,7 @@ export function main(argv, { root = process.cwd(), out = console.log, err = cons
   }
   if (opts.mode === 'help') { out(HELP); return 0; }
   if (opts.mode === 'self-test') return selfTest(out, err);
+  if (opts.mode === 'added') return addedMode(root, opts.added, out, err);
 
   const planning = path.join(root, '.planning');
   const wsRoot = path.join(planning, 'workstreams');

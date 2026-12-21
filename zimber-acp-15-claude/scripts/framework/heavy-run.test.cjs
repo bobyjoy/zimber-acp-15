@@ -640,6 +640,16 @@ test('only explicit walk preparation can omit types from a multi-stage reservati
   const { preflight, stageHeap } = require('./heavy-run.cjs')
   assert.equal(preflight(launch(app).stages[0]), true)
   assert.deepEqual(stageHeap('typescript', launch(app).stages[0]), {})
+  // acp.34: the form a worker queues, with or without --tests, is the same light preflight, never a whole tsc.
+  for (const tail of [[], ['--tests']]) {
+    const stage = launch([shell, 'node', 'scripts/framework/heavy-tsc-changes.cjs', ...tail]).stages[0]
+    assert.equal(jobType(false, stage), 'typescript')
+    assert.equal(preflight(stage), true, stage.join(' '))
+    assert.deepEqual(stageHeap('typescript', stage), {})
+  }
+  for (const other of [['node', 'scripts/framework/heavy-tsc-changes.cjs', '--other'], ['node', 'x.cjs', 'heavy-tsc-changes.cjs'],
+    ['npx', 'tsc', '--noEmit'], ['node', '--inspect', 'scripts/framework/heavy-tsc-changes.cjs']])
+    assert.deepEqual(stageHeap('typescript', other), {whole: true}, other.join(' '))
   const walk = [...command.slice(0,6), ...command.slice(9)]
   assert.throws(() => launch(walk), /requires compile/)
   walk.splice(2, 0, '--walk-build')

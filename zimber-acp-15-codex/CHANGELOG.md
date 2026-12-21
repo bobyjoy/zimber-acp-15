@@ -1,5 +1,18 @@
 # ACP for Codex
 
+## 2026-12-21 — Zimber ACP 16.2 (source 1.11.2-acp.34-codex)
+
+Tools and rule text (1.11.2-acp.30-codex to 1.11.2-acp.34-codex). For Codex first of all: `scripts/codex-acp/status.mjs` works
+again; it reads `.planning/codex/VERSION` (in this package the package version, with this entry naming the source version)
+and refuses when the Codex edition is behind the Claude line. Also: lane-admission takes a full branch name and refuses an
+ambiguous lane id; the gate backfills one measured suite beside the jobs a head waits for (`ACP_GATE_BACKFILL=0` switches it
+off) and gives no-script configs, package suites and node:test rows their own keys; the changed-files types keep their light
+gate key; `check-sizes.mjs --added` (standard-brief rule 19: evidence never into git); `tick-watch.mjs` and the coordinator
+card; planners stop at about 120k tokens; one review per feature at its ship plan; standard-brief rules 12, 16 and 18. The
+source's Codex guide (not in this package) adds a fresh Codex thread each day from the coordinator card and keeps the 30-minute safety
+wake. In the source project's track tools (not in this package; WHATS-NEW-IN-16.md, 16.2): the weight refusal at landing, the scratch
+prune, and --sync skipping a track that has the home branch's tree.
+
 ## 2026-12-20 — Zimber ACP 16.1 (source 1.11.2-acp.29-codex)
 
 Tool fixes only; no rule text changed (1.11.2-acp.25-codex to 1.11.2-acp.29-codex). In this package: the gate types the

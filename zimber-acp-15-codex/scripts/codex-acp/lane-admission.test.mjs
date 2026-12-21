@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname,resolve} from 'node:path';
-import {admission,inspectLane,laneReport,appVersion,appInput,isRecord} from './lane-admission.mjs';
+import {admission,inspectLane,laneReport,appVersion,appInput,isRecord,laneKeys,resolveLane} from './lane-admission.mjs';
 import {groupSummary} from './round-report.mjs';
 
 test('check zero pins the tested branch tip and dev, real conflicts are isolated from the source object store',t=>{
@@ -207,4 +207,14 @@ test('G1 assignments require active session and the matching fresh group card',(
   assert.match(groupSummary(team,key,200,201),/2\/4 active .*626,628/);
   assert.doesNotMatch(groupSummary(team,'',200,201),/626/);
   assert.doesNotMatch(groupSummary(team,key,200,3600200),/626/);
+});
+
+test('acp.34: a lane id shared by two branches is keyed by branch and an ambiguous id is refused',()=>{
+  const lanes=['633-example-lane','633-02-example-slot','744-example-lane'];
+  assert.deepEqual(laneKeys(lanes),[['633-example-lane','633-example-lane'],
+    ['633-02-example-slot','633-02-example-slot'],['744','744-example-lane']]);
+  assert.throws(()=>resolveLane('633',lanes),/Ambiguous lane 633: name the branch, one of 633-example-lane, 633-02-example-slot/);
+  assert.equal(resolveLane('633-02-example-slot',lanes),'633-02-example-slot');
+  assert.equal(resolveLane('744',lanes),'744-example-lane');
+  assert.equal(resolveLane('999',lanes),undefined);
 });

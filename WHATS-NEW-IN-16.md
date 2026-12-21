@@ -10,6 +10,50 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.2 (21 December 2026)
+
+Tools and rule text from the source project's acp.30 to acp.34. The Claude half moves to `1.11.2-acp.34` and the Codex half
+to `1.11.2-acp.34-codex` (its VERSION file holds the package version, 16.2). Shipped in this package:
+
+- **The gate backfills** (`heavy-memory.cjs`, `gate-slot.sh`). When the head of the queue waits for running suites to end,
+  or for memory beside them, one measured suite behind it may start now if its recorded run time says it ends before the
+  head could start. Run times are kept per gate key from this version on; backfill starts once a key has 3 runs.
+  `ACP_GATE_BACKFILL=0` switches it off.
+- **Own gate keys for more test rows** (`heavy-memory.cjs`). A whole vitest config with no npm script, a package's own suite
+  and a `node --test` row each get a key of their own and share the gate once measured, instead of emptying it as a generic
+  suite.
+- **Changed-files types stay light** (`heavy-run.cjs`). The changed-files type check a worker queues is no longer planned as
+  a whole type check, so it no longer waits hours behind big jobs.
+- **Evidence never enters git** (`check-sizes.mjs --added REF`, standard-brief rule 19). It lists added files under your
+  evidence folders or over the size limit. Switch it on with the "Repo weight" block (example in `ACP-SETUP.example.md`).
+- **The self tick wakes the model only when needed** (`tick-watch.mjs`, coordinator.md rule 6). It runs your tick command
+  every 30 minutes and wakes the session only on a new wake line, a failed tick or after 4 quiet hours; a quiet run costs
+  no tokens. Wake patterns: the "Tick wake rules" block (example in `ACP-SETUP.example.md`); without it every tick wakes.
+- **A fresh coordinator every day** (`templates/coordinator-card.md`, coordinator.md rule 1). Each day, and at once past
+  about 300k tokens, the coordinator writes its card and continues in a fresh session from it.
+- **Fewer reviews and cheaper planning** (coordinator.md, gsd-planner.md). One independent review per feature, at its ship
+  plan; a planner writes its plan by about 120k tokens of context or hands over through a planner card; the coordinator
+  writes a small fix plan itself when the diagnosis is already written.
+- **Track plans pre-register a light END** (gsd-planner.md, phase-prompt.md). Whole configs, whole type checks and builds
+  run at the daily landing, not in each track plan.
+- **Phase cap and reading rules** (coordinator.md rule 3; standard-brief rules 12, 16 and 18). The cap counts phases that
+  wait for the gate; small work on idle capacity may start beyond it; big files are read by range; a FRESH-NEEDED helper
+  passes its queued gate job on through its card.
+- **Codex status works again** (`status.mjs`, `lane-admission.mjs`). The status check reads the version instead of pinning
+  an old one (in this package it accepts the package version); lane admission takes a full branch name and refuses a lane
+  id that two branches share.
+
+Not shipped, the rules in words (the source project's track tools and its long Codex guide, left out as in 16.0):
+
+- **Scratch cleanup.** Old scratch folders are pruned only when idle past a set number of days and named by no lane card,
+  landing record, open plan card, gate slot or running process, and never when they hold a file git tracks; small text
+  files are copied first; other sessions' trees are never entered.
+- **Track landing.** The landing check refuses the same added files as the weight guard; a track sync whose result has the
+  home branch's own tree runs no check; a run with --base warns that a plan lane cannot land its receipt, while a track's
+  check before the daily landing uses --base on purpose.
+- **Codex side.** A fresh Codex thread each day from the coordinator card, the same planner budget and review rule, and the
+  30-minute safety wake unchanged.
+
 ## Version 16.1 (20 December 2026)
 
 Tool fixes only; no rule text changed. The Claude half moves to `1.11.2-acp.29` and the Codex half to `1.11.2-acp.29-codex` (the

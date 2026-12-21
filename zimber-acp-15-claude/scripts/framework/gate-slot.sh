@@ -16,6 +16,8 @@
 #   passes (exit 75 with the reason). A disk shortfall still ends at once (75). Without the flag a shortfall ends at once.
 #   While a waiter waits, a smaller measured job that fits may pass it; the nearest lane only while nothing measured runs
 #   and it cannot fit (acp.29; heavy-memory.cjs decides);
+#   a head that waits only for running measured suites leaves TICKET.head.json, and one measured suite behind it whose
+#   recorded run time ends before that head could start runs beside them (acp.30 backfill; ACP_GATE_BACKFILL=0 off);
 #   a ticket behind a waiter tries at most every 30 s.
 # Wrap ONLY heavy runs with it: one vitest config, a playwright run, next build, tsc, a render batch.
 # Light commands (git, grep, a single test file) need no slot. Never hold a slot while waiting for something else.
@@ -208,7 +210,7 @@ main() {
     fi
     # remove the slot only when it is still ours (its owner file holds our winpid)
     if [ -n "$mine" ] && grep -q " winpid=$mywin " "$mine/owner" 2>/dev/null; then rm -rf "$mine"; fi
-    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error"
+    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json"
     [ -n "$ticket" ] && rm -f "$ticket"
     return 0
   }
@@ -242,13 +244,14 @@ main() {
 
   waited=0
   # Not the head: try anyway when the head waits for memory (a smaller job that fits may pass it; heavy-memory.cjs
-  # decides under its lock), or when this ticket's own --wait-until has passed (its last check, then 75).
+  # decides under its lock), or, acp.30, when the head left a head marker (a backfill beside the jobs it waits for),
+  # or when this ticket's own --wait-until has passed (its last check, then 75).
   # A pass attempt starts node and takes the admission lock: at most once every 30 s per ticket
   # (GATE_PASS_EVERY overrides it, for tests); the first comes at once.
   pass_every=${GATE_PASS_EVERY:-30}; last_pass=""
   may_pass() {
     local now; now=$(date +%s)
-    if [ -n "$1" ] && [ -f "$waiting_dir/$1.json" ] && { [ -z "$last_pass" ] || [ $(( now - last_pass )) -ge "$pass_every" ]; }; then
+    if [ -n "$1" ] && { [ -f "$waiting_dir/$1.json" ] || { [ "${ACP_GATE_BACKFILL-}" != 0 ] && [ -f "$waiting_dir/$1.head.json" ]; }; } && { [ -z "$last_pass" ] || [ $(( now - last_pass )) -ge "$pass_every" ]; }; then
       last_pass=$now; return 0
     fi
     [ -n "$until_epoch" ] && [ "$now" -ge "$until_epoch" ]
@@ -276,7 +279,12 @@ main() {
     # A killed waiter leaves its marker (and logged pass error) behind: remove those whose ticket is gone.
     if [ "$MAX" = measured ] && [ -d "$waiting_dir" ]; then
       for m in "$waiting_dir"/*; do
-        [[ "${m##*/}" =~ ^([0-9]+-[0-9]+)\.(json|error)$ ]] || continue
+        [[ "${m##*/}" =~ ^([0-9]+-[0-9]+)\.(json|error|head\.json)$ ]] || continue
+        [ -e "$DIR/queue/${BASH_REMATCH[1]}" ] || rm -f "$m"
+      done
+      # A writer killed between its temp write and the rename leaves TICKET.head.json.UUID: remove those whose ticket is gone.
+      for m in "$waiting_dir"/*.head.json.*; do
+        [[ "${m##*/}" =~ ^([0-9]+-[0-9]+).head.json.[0-9a-f-]+$ ]] || continue
         [ -e "$DIR/queue/${BASH_REMATCH[1]}" ] || rm -f "$m"
       done
     fi

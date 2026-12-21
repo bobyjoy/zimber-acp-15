@@ -5,6 +5,163 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
 `git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.34 (2026-12-21; public Zimber ACP 16.2)
+
+Handover readiness: a review by the Codex side, each note judged against the code (15 adopted, 6 already done, 4
+wrong). The rest of that review is planned for a later version.
+
+### Fixed
+- `scripts/codex-acp/status.mjs` (Codex's first command) failed on every run since acp.15: it pinned an old version and rule
+  anchors that later card trims removed. It now reads the version file, checks that the Codex CHANGELOG names it, that
+  AGENTS.md links the start and worker cards, that the key cards and tools exist, and that the Codex edition is not behind
+  the Claude line. `--delivery` takes lanes from the lane cards and prints the capacity checkpoint. In this package it
+  accepts the package version (the CHANGELOG entry names the source version it carries) and checks the source's long Codex
+  guide only when a project keeps one.
+- `scripts/framework/heavy-run.cjs` preflight: the changed-files types a worker queues (`heavy-tsc-changes.cjs [--tests]`)
+  were planned as a whole tsc (about 14 GiB) and waited hours for a check of seconds. They now keep the light preflight key.
+- `scripts/codex-acp/lane-admission.mjs`: a lane id shared by two branches resolved silently to one of them. Lanes are keyed
+  by branch when the id is shared; the CLI takes a full branch name (any local ref) and refuses an ambiguous id; its line
+  names the branch.
+- The source project's scratch prune (`worktree-cleanup.mjs --scratch`, not in this package) never deletes a unit that holds a file
+  git tracks.
+
+### Changed
+- The source project's track tools (not in this package): `track-train.mjs --sync` runs no check when the merged track has the home
+  branch's own tree (right after its landing); `track-land.mjs --run --base` says at the start that the receipt is a
+  comparison a plan lane cannot land, while a track's check before the daily landing uses --base on purpose.
+- `agents/gsd-planner.md` and `templates/phase-prompt.md`: the verification template and checklist split the END gate: a
+  track plan pre-registers the track landing check, the changed-files types and the project's always-run checks, never a
+  whole config, whole tsc or build (they run at the daily landing).
+- `references/standard-brief.md`: rule 12, a FRESH-NEEDED helper hands its queued gate job to the fresh one through the
+  card; rule 16, a track's check before the daily landing takes in the home branch first, then runs the landing check with
+  --base at that HEAD; rule 18, a note or hand-back quotes the lines that decide.
+
+### Declined from the review
+- "Every full sweep runs alone": measured overlaps caused no memory stop.
+- "Enforce the coordinator hand-over at the decision point": the model cannot clear its own context.
+- Tests: `lane-admission.test.mjs`, `heavy-run.test.cjs`. Action: re-pull; nothing to do by hand.
+
+## 1.11.2-acp.33 (2026-12-20; public Zimber ACP 16.2)
+
+Four token trims, measured on a week of the source project (share of tokens per plan: coordination 39%, building
+32%, reviews and helpers 16%, planning 9%, plan checks 3%).
+
+### Added
+- `scripts/framework/tick-watch.mjs` (exports `wakeSetup`, `fingerprint`, `decide`): runs the tick command every N
+  minutes and exits, so the model is woken, only on a new wake line not reported in the last 6 hours, a failed tick
+  command, or 4 quiet hours; quiet runs append a heartbeat to its log. Run it as a background Bash job of the session
+  (`run_in_background`), whose exit re-invokes the session; never detached. Rules: the json block under "Tick wake rules
+  (acp.33)" in `.planning/ACP-SETUP.md` (example: `ACP-SETUP.example.md`). Off: delete the block; then every tick wakes,
+  as before ("wake rules off: no setup block").
+- `templates/coordinator-card.md`: the daily coordinator card (running agents, tracks and lanes, open owner questions and
+  approvals verbatim, what is owed, next steps, the watcher's restart line).
+
+### Changed
+- `references/coordinator.md`: rule 1 (a fresh session each day, and at once past about 300k tokens, from the coordinator
+  card; stop the watcher by its task id first), rule 2 (the coordinator writes a fix plan itself when the diagnosis is
+  written with file:line and the plan stays under about 100 lines), rule 6 (the tick runs under tick-watch; on every wake
+  check and restart a dead watcher), Landing 4 and 6 and Reviews 3 (one independent review per feature, at its ship plan or
+  first landing, over the diff that lands; standalone test tooling lands on its own proofs unless it changes a gate or the
+  tick).
+- `agents/gsd-planner.md`: Budget (acp.33): the plan file by about 120k tokens of context; else a planner card
+  (`NN-PLANNER-CARD.md`) and FRESH-NEEDED.
+- The source's Codex guide (not in this package): a fresh Codex thread each day from the coordinator card, the same planner budget and
+  review rule; the 30-minute safety wake is unchanged.
+- Tests: `tick-watch.test.mjs` (in this package it checks the example block of `ACP-SETUP.example.md`). Action: re-pull;
+  start the watcher (coordinator.md rule 6); write the coordinator card each day.
+
+## 1.11.2-acp.32 (2026-12-20; public Zimber ACP 16.2)
+
+Evidence never enters git. Why: the source repository had grown heavy with committed evidence.
+
+### Added
+- `scripts/framework/check-sizes.mjs --added REF` (exports `weightSetup`, `addedWeight`, `addedRows`): lists files added
+  in REF...HEAD and in the index that sit under an evidence folder or pass the size limit and match no allow-list glob.
+  Setup: the json block under "Repo weight" in `.planning/ACP-SETUP.md` (example: `ACP-SETUP.example.md`, Repo weight and
+  scratch). Off: delete the block; it then prints "weight guard off: no setup block", exit 0.
+- The source project's `track-land.mjs --run` (not in this package) refuses the same adds before its types preflight and gives no
+  receipt.
+- The source project's `worktree-cleanup.mjs --scratch` and `--untracked` (not in this package): old scratch units of the main checkout
+  and of every tree a card names are pruned when idle past keepDays and named by no lane card, landing record, open plan
+  card, gate slot or running process; small text files are copied first; other sessions' trees are never entered.
+
+### Changed
+- `references/standard-brief.md` rule 19: evidence (screenshots, logs, run outputs) goes to scratch or private storage, never
+  into git; run `check-sizes.mjs --added` before the last commit.
+- Why 1 MiB: in the source project no code file passed it, only evidence media and fixtures; product assets are
+  allow-listed.
+
+### Review fixes
+- `addedRows` fails closed when a size cannot be read, and a git error is reported as one. The rest are in the left-out
+  tools: a track sync counts only the adds the home branch lacks; the scratch prune skips trees named only by an untracked
+  card, locked and linked trees, keeps tool folders, repositories, dot names and names tracked files cite, and looks again
+  right before each delete.
+- Tests: `check-sizes.test.mjs` (c1 setup block, c2 addedWeight, c3 the CLI, c4 fail closed). Action: re-pull; add the
+  Repo weight block to your setup to switch the guard on.
+
+## 1.11.2-acp.31 (2026-12-20; public Zimber ACP 16.2)
+
+Rule text only, no tool change.
+
+### Changed
+- `references/coordinator.md` rule 3: the open-phase cap counts phases waiting for the main machine's heavy checks (its
+  gate); the stacked lanes of one phase count as one; small work (one or two plans) on idle capacity may start beyond the cap
+  when it touches no file of an open phase; before a phase's next plan starts, read its lane cards and its plan-tracker row
+  (in the source project a plan two lanes had finished was started again).
+- `references/standard-brief.md` rule 18: a file over about 150 lines is read by grep or line range, never whole; a log, a
+  generated file or a JSON result never whole.
+
+### Why the cap stays
+- The single gate is still the bottleneck (in the source project one job ran for 98% of busy minutes); tracks removed most
+  of the catch-up cost the cap was first set for.
+- Action: re-pull; nothing to do by hand.
+
+## 1.11.2-acp.30 (2026-12-20; public Zimber ACP 16.2)
+
+Two gate changes so free memory is used while jobs queue. Why: memory sat free while small checks waited behind an
+exclusive head.
+
+### Added
+- `scripts/framework/heavy-memory.cjs`, backfill: a head that cannot start only because measured suites run writes a head
+  marker (`waiting/TICKET.head.json`; kind exclusive: it waits for the gate to empty; kind ram: it lacks memory beside
+  them). A ticket behind it starts now only when all hold: it is a measured shared job; it fits in free RAM with its reserve
+  beside the running jobs, as admission judges; every running job is a measured shared job; its expected end (now + the p90
+  of its own plan key's completed runs) is no later than the head's earliest start (each running job's start + the p10 of
+  its key; for an exclusive head the latest of these, for a ram head the earliest); no other backfilled job runs behind the
+  same head. Fewer than 3 recorded runs for the ticket or any running job means no backfill. The admission logs one line
+  (the head, both times) and records `backfilledBehind` in the ledger job and the gate receipt. `ACP_GATE_BACKFILL=0`
+  switches it off (the head writes no marker; a ticket behind never tries).
+- Run times: every run that ends with exit 0 keeps its run time under its plan key (`runs[peakKey]` in HEAVY-PAUSES.json
+  beside `peaks`, the newest 20). Backfill begins once a key has 3 runs.
+- New keys: a whole config with no npm script of its own (`npx vitest run --config vitest.NAME.config.ts` with report flags
+  only) keys as `vitest:NAME` instead of the generic `suite`, and a `node --test` row keys as `node-test:FOLDER#HASH` (its
+  folder in the tree and a hash of its arguments without report flags; e2e, playwright, walk, build or watch rows stay
+  generic). `vitest:NAME`, `npm-test:PKG` and `node-test:` jobs share like `test:NAME` suites once measured and not named
+  e2e, playwright, walk, build or watch; unmeasured they stay exclusive.
+- `gate-slot.sh`: a ticket behind a head with a head marker makes a pass attempt (at most every 30 s, as behind a waiter);
+  the marker is removed with the ticket and as an orphan.
+
+### Review fixes
+- A run of a no-script config with no worker flag keys `vitest:NAME@default` (its own peak, exclusive once while
+  unmeasured); one-worker rows keep `vitest:NAME` and share once measured.
+- A head marker that cannot be written or removed (EPERM, EBUSY) counts as no marker, with one stderr line; it never throws
+  out of the lock. The marker lists the jobs running when it was written; a backfill needs the same running set, else the
+  head tries first. Only exit 0 runs join a key's run-time history. `gate-slot.sh` also sweeps temp marker files a killed
+  writer left.
+
+### Why the head is never delayed
+- The backfilled job is expected to end before the head could start: for an exclusive head every running job must end
+  first; for a ram head at least one must. The ticket's estimate is high (its p90), the running jobs' low (their p10). If
+  an estimate is wrong, the head waits at most for that one job's overrun: one backfill per head at a time, and a running
+  job past its p10 makes the head's earliest start now, so nothing new backfills beside it.
+- Measured in the source project (gate receipts of about a day and a half): memory was never the limit, the exclusive turns
+  were; the rule could have started 71 tickets earlier, about 12% less waiting (an estimate from the receipts).
+
+### Tests
+- `heavy-memory.test.cjs`: backfill (a) to (f), the head marker, the new keys and sharing; two older tests follow the new
+  key contract. `gate-slot.test.sh` g28 (backfill and the off switch through Bash). RED on the base: all new tests.
+- Action: re-pull; nothing to do by hand.
+
 ## 1.11.2-acp.29 (2026-12-20; public Zimber ACP 16.1)
 
 Two tool fixes: the gate's queue, and the source project's track tool.

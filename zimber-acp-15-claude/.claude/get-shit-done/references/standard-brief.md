@@ -45,6 +45,14 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    resume record, committed with the SUMMARY (gsd-executor final_commit).
 6. Commit messages carry no backticks and no dollar signs (the shell runs them) and end with the trailer the brief names.
 7. Edit files with the Edit or Write tool, never a shell heredoc holding backticks or dollar signs.
+18. Read a file over about 150 lines by grep or by line range, never whole; a log, a generated file or a JSON result never
+    whole, because in the source project a helper reached 221k tokens in ten minutes by reading big files whole and had to be replaced.
+    A note or hand-back quotes the few lines that decide (file:line), never a dump of a file or a log.
+19. Evidence (screenshots, media outputs, logs, run outputs) goes to the project's scratch folder or its private storage, never into git; only a listed test fixture is committed. Before your final
+    commit run `node scripts/framework/check-sizes.mjs --added <home branch>`: it refuses added files under the evidence folders
+    and added files over the size limit, and the track landing check refuses the same at landing (folders, limit and fixtures:
+    `.planning/ACP-SETUP.md`, Repo weight and scratch). Old scratch goes only by the project's scratch cleanup (in the source project
+    `worktree-cleanup.mjs --scratch`; not in this package), never by a recursive delete.
 
 ## Secrets and permissions
 
@@ -61,7 +69,9 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     are. Never an interim hand-back: it ends your run.
 12. FRESH-NEEDED: when the coordinator's message says FRESH-NEEDED (your context passed the hand-off threshold in
     `.planning/ACP-SETUP.md`, checked at a plan boundary), finish the current task, commit the card, and hand back with
-    FRESH-NEEDED as the first line; a fresh helper goes on from the card. Below the threshold you stay warm (rule 3). The
+    FRESH-NEEDED as the first line; a fresh helper goes on from the card. A gate job you queued or started is not yours to
+    wait for then: write its ticket or label and exit file into the card and hand back; the fresh helper waits for it.
+    Below the threshold you stay warm (rule 3). The
     coordinator measures it with `node scripts/framework/usage.mjs --context` on the helper's transcript or, for a
     background helper, its harness task-output file (`<id>.output`).
 
@@ -89,7 +99,10 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     home branch, and the plan lands into the track by the track landing check (in the source project, not in this package:
     `node scripts/codex-acp/track-land.mjs --run LANE SHA`), then
     `--land LANE SHA`, never by a merge into the home branch, because tracks reach it only by the coordinator's daily
-    landing. A brief that names no track lands as before.
+    landing. A brief that names no track lands as before. A track reaches the home branch only by the daily landing; its
+    check before that takes in the home branch first (in the source project, not in this package:
+    `node scripts/codex-acp/track-train.mjs --sync ID`), then runs `track-land --run ID HEAD --base REF`
+    at that tree's HEAD exactly, REF the last tip.json tip or a first-parent commit (without --base it refuses: home dev).
 
 ## This project's rules
 

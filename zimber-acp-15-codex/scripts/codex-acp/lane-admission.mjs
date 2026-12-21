@@ -11,7 +11,21 @@ import {appLanes,engine} from './delivery-alarm.mjs';
 const {cards,homeOf}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'));
 
 const script=fileURLToPath(import.meta.url), root=resolve(dirname(script),'../..');
-const sources=new Map(appLanes.map(branch=>[branch.split('-')[0],[root,branch]]));
+// acp.34: a lane id shared by two branches (633-example-lane, 633-02-example-slot) used to
+// resolve silently to the last one. Key each branch by its lane id only when that id is unique, else by
+// the full branch name; the CLI takes a lane id or a full branch name and refuses an ambiguous id.
+export function laneKeys(lanes) {
+  const count=new Map();
+  for (const b of lanes) count.set(b.split('-')[0],(count.get(b.split('-')[0])??0)+1);
+  return lanes.map(b=>[count.get(b.split('-')[0])>1?b:b.split('-')[0],b]);
+}
+export function resolveLane(arg,lanes=appLanes) {
+  if (lanes.includes(arg)) return arg;
+  const hits=lanes.filter(b=>b.split('-')[0]===arg);
+  if (hits.length>1) throw Error('Ambiguous lane '+arg+': name the branch, one of '+hits.join(', '));
+  return hits[0];
+}
+const sources=new Map(laneKeys(appLanes).map(([key,branch])=>[key,[root,branch]]));
 sources.set('9326',[engine[0],engine[1][0]]);
 const hash=/^[a-f0-9]{40}$/;
 function run(cwd,args,env=process.env) {
@@ -154,14 +168,20 @@ export function laneReport(mapping=sources,inspect=inspectLane) {
 if (process.argv[1]&&resolve(process.argv[1])===script) {
   try {
     const [lane,sha]=process.argv.slice(2);
-    if (process.argv.length!==4||!sources.has(lane)) throw Error('Usage');
-    const [cwd,branch]=sources.get(lane),home=laneHome(cwd,branch);
+    if (process.argv.length!==4) throw Error('Usage');
+    let pick;
+    // A full branch name with a local ref works even when no lane card lists it (a sub-plan branch).
+    const known=b=>{ try { return b?.includes('-')&&git(root,'rev-parse','--verify','--quiet','refs/heads/'+b)?b:undefined; } catch { return undefined; } };
+    try { pick=lane==='9326'?sources.get(lane):(b=>b&&[root,b])(resolveLane(lane)??known(lane)); }
+    catch (e) { console.error('HOLD check 0. '+e.message); process.exitCode=2; throw Object.assign(e,{shown:true}); }
+    if (!pick) throw Error('Usage');
+    const [cwd,branch]=pick,home=laneHome(cwd,branch);
     const {ok,head,dev,tested,behind}=admission(cwd,branch,sha,home);
-    console.log((ok?'PASS':'HOLD')+' check 0 lane '+lane+' tested='+tested.slice(0,10)+' tip='+head.slice(0,10)+
+    console.log((ok?'PASS':'HOLD')+' check 0 lane '+lane+(branch===lane?'':' ('+branch+')')+' tested='+tested.slice(0,10)+' tip='+head.slice(0,10)+
       ' '+home+'='+dev.slice(0,10)+' behind='+behind+(behind>150?' (>150)':'')+' · full gates and landing only');
     if (!ok) process.exitCode=1;
-  } catch {
-    console.error('HOLD check 0. Use node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA> with verified local refs.');
-    process.exitCode=2;
+  } catch (e) {
+    if (!e?.shown) console.error('HOLD check 0. Use node scripts/codex-acp/lane-admission.mjs <lane-or-branch> <tested-SHA> with verified local refs.');
+    process.exitCode=e?.shown?process.exitCode:2;
   }
 }
