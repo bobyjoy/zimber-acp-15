@@ -424,6 +424,104 @@ test('weekly stop observes the precise threshold once, without counting coordina
   assert.equal(activity.weeklyStopUntil,reset*1000);
 });
 
+function weeklyFeed(root) {
+  const base=join(root,'sessions'), dir=join(base,'2026/12/19');
+  mkdirSync(dir,{recursive:true});
+  const rows=new Map();
+  for (const id of ['worker','root']) {
+    const file=join(dir,'rollout-'+id+'.jsonl');
+    writeFileSync(file,'');
+    rows.set(id,{rollout_path:file,coordinator:id==='root'});
+  }
+  const add=(id,at,used_percent,resets_at,extra={})=>appendFileSync(rows.get(id).rollout_path,
+    JSON.stringify({timestamp:new Date(at).toISOString(),ordinal:1,type:'event_msg',
+      payload:{type:'token_count',rate_limits:{limit_id:'codex',
+        primary:{window_minutes:10080,used_percent,resets_at},...extra}}})+'\n');
+  const read=(state,now)=>completions(rows,base,state,now);
+  return {add,read,rows};
+}
+
+test('only a newer coordinator window releases a persisted weekly stop before its original reset',t=>{
+  const {root}=fixture(t), {add,read}=weeklyFeed(root);
+  const at=Date.parse('2026-12-19T21:42:32.607Z'), now=Date.parse('2026-12-21T19:00:00Z');
+  const old=1797895270, next=1798322715;
+  const activity={};
+  read(activity,at-1000);
+  add('root',at,100,old);
+  read(activity,at);
+  assert.equal(activity.weeklyStopUntil,old*1000);
+  const checkpoint=structuredClone(activity);
+  add('worker',now-1,15,next);
+  add('root',at-1,15,next);
+  add('root',now-6*minute,15,next);
+  add('root',now-2,15,old);
+  add('root',now-1,15,next,{limit_id:'other'});
+  add('root',now,15,next,{secondary:{window_minutes:10080,used_percent:99,resets_at:old}});
+  read(checkpoint,now);
+  assert.equal(checkpoint.weeklyStopUntil,old*1000);
+  add('root',now+1,15,next);
+  read(checkpoint,now+1);
+  assert.equal(checkpoint.weeklyStopUntil,undefined);
+  // Delayed worker history cannot re-latch an obsolete stop.
+  add('worker',now-1,100,old);
+  read(checkpoint,now+2);
+  assert.equal(checkpoint.weeklyStopUntil,undefined);
+  add('worker',now+3,95,next);
+  add('root',now+4,16,next);
+  read(checkpoint,now+4);
+  assert.equal(checkpoint.weeklyStopUntil,next*1000);
+});
+
+test('a later reset cannot override a newer or simultaneous stop, including across reads',t=>{
+  const {root}=fixture(t), {add,read}=weeklyFeed(root), state={};
+  const old=Math.floor(start/1000)+3600, next=old+86400;
+  read(state,start);
+  add('worker',start+3,95,old);
+  read(state,start+3);
+  for (const delta of [2,3]) {
+    add('root',start+delta,1,next);
+    read(state,start+4);
+    assert.equal(state.weeklyStopUntil,old*1000);
+  }
+  add('root',start+5,95,next);
+  read(state,start+5);
+  assert.equal(state.weeklyStopUntil,next*1000);
+});
+
+test('a stale 100 percent sample followed by a fresh 16 percent sample of the new window gives no stop',t=>{
+  const {root}=fixture(t), {add,read}=weeklyFeed(root), state={};
+  const at=Date.parse('2026-12-20T00:42:00Z'), now=Date.parse('2026-12-21T19:00:00Z');
+  const old=1797895270, next=1798322715;
+  read(state,at-1000);
+  add('root',at,100,old);
+  add('root',now-1000,16,next);
+  read(state,now);
+  assert.equal(state.weeklyStopUntil,undefined);
+  add('root',now+1000,16,next);
+  read(state,now+1000);
+  assert.equal(state.weeklyStopUntil,undefined);
+});
+
+test('a replaced window logged after the rollover does not stop again',t=>{
+  const {root}=fixture(t), {add,read}=weeklyFeed(root), state={};
+  const now=Date.parse('2026-12-21T19:00:00Z'), old=1797895270, next=1798322715;
+  read(state,now-5000);
+  add('root',now-1000,16,next);
+  read(state,now);
+  add('worker',now+1000,100,old);
+  read(state,now+1000);
+  assert.equal(state.weeklyStopUntil,undefined);
+});
+
+test('a fresh 96 percent coordinator sample stops until its own reset',t=>{
+  const {root}=fixture(t), {add,read}=weeklyFeed(root), state={};
+  const now=Date.parse('2026-12-21T19:00:00Z'), next=1798322715;
+  read(state,now-5000);
+  add('root',now-1000,96,next);
+  read(state,now);
+  assert.equal(state.weeklyStopUntil,next*1000);
+});
+
 test('finish requires the weekly stop and retires the watcher without renewal',async t=>{
   const {run,options,file,state,sent}=fixture(t);
   let release, result;
@@ -508,7 +606,7 @@ test('named open phases win in owner order, landed tips and explicit owner/relea
   const rows=['625','631','628','632','617','633','629','627'].map(id=>({id,head:'abcdef1234',
     plans:{left:1,started:['01'],deferred:id==='629'?['03 release']:[]}}));
   const statuses=Object.fromEntries(rows.map(({id})=>[id,{sha:'abcdef1',state:'',blocker:''}]));
-  // This scenario predates 629's landing. Do not depend on today's live order.
+  // This scenario predates that landing. Do not depend on today's live order.
   const inventory={rows,landed:['628'],queue:['629','627','633','617','632']};
   assert.equal(selectQueue(inventory,statuses).lane,'629');
   statuses['629'].blocker='Release only';
@@ -755,8 +853,14 @@ test('the 30-minute pickup distinguishes a quiet interval from a late handback',
   assert.ok(acknowledged);
 });
 
-test('one automatic safety pickup wins an exact key once, publishes once and confirms renewal',async t=>{
+test('one automatic safety pickup wins an exact key once and renews after a weekly rollover',async t=>{
   const {run,options,file,state}=fixture(t);
+  const {add,read}=weeklyFeed(options.root);
+  const reset=Math.floor(start/1000)+3600;
+  // A pre-upgrade checkpoint has only the stop deadline, no observation timestamp.
+  publish(file('round-wake.json'),{owner:createHash('sha256').update(thread).digest('hex'),
+    heartbeat:start-1,activity:{weeklyStopUntil:reset*1000}});
+  options.observe=(_r,_t,activity)=>({sample:()=>read(activity,Date.now()),close(){}});
   let release, result, key, reports=0;
   const pickup=key=>watchRounds(['--round',key],{
     ...options,foreground:true,sleep:()=>new Promise(resolve=>{release=resolve;}),
@@ -768,7 +872,12 @@ test('one automatic safety pickup wins an exact key once, publishes once and con
     }
   });
   await assert.rejects(run(async age=>{
+    if (age===1) {
+      assert.equal(state().activity.weeklyStopUntil,reset*1000);
+      add('root',Date.now(),16,reset+86400);
+    }
     if (age===31) {
+      assert.equal(state().activity.weeklyStopUntil,undefined);
       key=state().pending;
       assert.ok(state().batch.safetyOnly);
       const stale='ROUND-'+start+'-aaaaaaaaaaaa';
@@ -949,7 +1058,7 @@ const wakeSamples={
   W8: "ALARM T2 media met the landing rule 26 h ago and no landing started",
   W9: "TRACKS: UNKNOWN",
   W10: "CAPACITY [capacity:19] open decision | waiting 2 lanes 724,725 | RAM free 7.00 GiB | 0 main PC locks | secondPC unresolved≤12h=0 older=1 heartbeat=2m | Proposed change — Allow independent checks",
-  W11: "LOAD coord=1 group=1 lead=2 helper=0 merge=0 plan=0 watch=1 PID 5124 light=3 secondPC unresolved≤12h=1 older=1 beat=1m last=2026-12-13T14:00:00+03:00 test-idle=42m overdue=2 (check board) idle work=2 | OLD PC IDLE — check waiting suites 724,725",
+  W11: "LOAD coord=1 group=1 lead=2 helper=0 merge=0 plan=0 watch=1 PID 5124 light=3 secondPC unresolved≤12h=1 older=1 beat=1m last=2026-12-13T14:00:00+03:00 test-idle=42m overdue=2 (check board) idle work=2 | SECOND PC IDLE — check waiting suites 724,725",
   W12: "all-green→dev 2h 724 open 131m MISS 13:19:56→15:19:56 local time land now",
   W13: "CONFLICTS 717+725=catalog-index.json | 725+727+731=table-b.414.ts",
   W14: "CLAUDE Packet-SHA256: Claude out/a.md 0000 [body withheld], Check unresolved inbox bindings",

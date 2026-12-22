@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {capacityAlert,oldPcAlert} from './capacity-alert.mjs';
+import {capacityAlert,secondPcAlert} from './capacity-alert.mjs';
 
 const now=Date.parse('2026-12-13T10:00:00Z');
 const pc='secondPC unresolved≤12h=0 older=2 heartbeat=1m';
@@ -28,13 +28,13 @@ test('only explicit waiting light suites on open saved heads can raise an idle a
   const remote={online:true,running:[],idleSince:now-30*minute};
   const status={sha:head,mergeReady:false,next:'Offline Chat suite ready.',time:new Date(now-15*minute).toISOString()};
   const phases={rows:[{id:'617',head},{id:'625',head}]};
-  const check=(change={},data={},at=now-10*minute)=>oldPcAlert({
+  const check=(change={},data={},at=now-10*minute)=>secondPcAlert({
     remote,phases,statuses:{625:{...status,...change}},...data
   },now,{at});
   assert.match(check(),/SECOND PC IDLE.*625$/);
   assert.match(check({next:'Second-PC test:kb pending.'},{capacity:{slots:1}}),/625$/);
   for (const change of [{sha:'b'.repeat(40)},{mergeReady:true},{time:new Date(now-3*minute).toISOString()},
-    ...['Build and offline tests pending','Light tsc tests ready','Offline Blueprints suite ready',
+    ...['Build and offline tests pending','Light tsc tests ready','Offline Scenarios suite ready',
       'Signed-in UI tests queued','Full gates pending','Light work ready. Review.',
       'No offline tests ready','Offline tests ready after merge','Light suite passed'].map(next=>({next}))]) {
     assert.equal(check(change),undefined,JSON.stringify(change));

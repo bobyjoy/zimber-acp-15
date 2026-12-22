@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/framework/acp.mjs — GSD-ACP status and install (phase 189, plan 189-09, acp.5; --ref 189-11, acp.6).
+// scripts/framework/acp.mjs — GSD-ACP status and install (phase 12, plan 12-09, acp.5; --ref 12-11, acp.6).
 //
 // One command brings the worktree of the CURRENT directory to dev's GSD-ACP version:
 //   node "<REPO>/scripts/framework/acp.mjs" install
@@ -42,9 +42,12 @@ session's. The home of the framework is the branch dev.
   status              print the toplevel, branch, WS_ID, state (A digest, B no digest for WS_ID,
                       C no .planning/workstreams/), the local and dev VERSION, the index, the SHARED
                       dirty count and the plans in flight; exit 0
-  install             refuse (exit 1, the reason) on a detached HEAD, a branch with a slash and no
-                      config.json "workstream" override, no dev branch or a dev VERSION without -acp.N,
-                      a non-empty index, dirty SHARED paths (tracked or untracked) or a plan in flight;
+  install             refuse (exit 1, the reason) on a detached HEAD, a branch with a slash that has no
+                      config.json "workstream" override and not exactly one digest whose frontmatter
+                      branch: names it (that digest gives WS_ID), no dev branch or a dev VERSION without -acp.N,
+                      a non-empty index, dirty SHARED paths (tracked or untracked) or a plan in flight
+                      (a PROGRESS card with a PLAN and no SUMMARY; off dev, one committed here with the
+                      content of dev or of the merge-base is dev's open plan and does not count);
                       on dev change nothing (exit 0). Else: state C archives STATE.md and ROADMAP.md;
                       when behind dev, re-pull the six SHARED paths, run the checks (VERSION, check-sizes,
                       lint-plan, outline, wait-run and usage --self-test, the porcelain) and commit once by
@@ -58,7 +61,7 @@ session's. The home of the framework is the branch dev.
                       without -acp.N, state C, and the index, SHARED-dirty and in-flight guards. The
                       local VERSION equal to REF's: nothing to do. A later plain install returns to dev's.
   --trailer TEXT      with install: the commit trailer (default "${DEFAULT_TRAILER}")
-  --self-test         build a throwaway repo in the OS temp dir, run cases c1-c20, delete it
+  --self-test         build a throwaway repo in the OS temp dir, run cases c1-c29, delete it
 
 The six SHARED paths: ${SHARED.join(' ')}
 Exit 0 on success, 1 on a refusal or a failed step, 2 on bad arguments.`;
@@ -203,6 +206,39 @@ export function plansInFlight(top) {
   return found.sort();
 }
 
+/** The workstream folders whose STATE.md frontmatter "branch:" equals branch: [{ folder, wsId }], wsId its "workstream:" value or the folder name. */
+function digestsForBranch(top, branch) {
+  const root = path.join(top, '.planning', 'workstreams');
+  if (!fs.existsSync(root)) return [];
+  const found = [];
+  for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+    const file = path.join(root, d.name, 'STATE.md');
+    if (!d.isDirectory() || !fs.existsSync(file)) continue;
+    const front = fs.readFileSync(file, 'utf8').match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/);
+    if (!front) continue;
+    const value = (key) => front[1].match(new RegExp(`^${key}:[ \\t]*(.*?)[ \\t\\r]*$`, 'm'))?.[1].replace(/^(["'])(.*)\1$/, '$2') ?? '';
+    if (value('branch') === branch) found.push({ folder: d.name, wsId: value('workstream') || d.name });
+  }
+  return found.sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+/** The cards of plansInFlight split into { own, devOpen }: off dev, a card committed here with the same
+ *  content as on dev, or as at the merge-base (dev moved on, the lane never touched it), is dev's open plan.
+ *  On dev, or with no dev, all are own. */
+function splitInFlight(top, branch, devSha, cards) {
+  const own = [];
+  const devOpen = [];
+  const blob = (rev, p) => git(top, ['rev-parse', '--verify', '--quiet', `${rev}:${p}`], { allowFail: true }).stdout.trim();
+  const lane = branch !== HOME && !!devSha;
+  const base = lane ? git(top, ['merge-base', 'HEAD', devSha], { allowFail: true }).stdout.trim() : '';
+  for (const p of cards) {
+    const devs = lane ? [blob(devSha, p), base && blob(base, p)].filter(Boolean) : [];
+    const asDev = devs.length > 0 && porcelainRaw(top, [p]) === '' && devs.includes(blob('HEAD', p));
+    (asDev ? devOpen : own).push(p);
+  }
+  return { own, devOpen };
+}
+
 /** Everything status prints and install guards on; read-only. */
 function inspect(cwd) {
   const t = git(cwd, ['rev-parse', '--show-toplevel'], { allowFail: true });
@@ -217,7 +253,10 @@ function inspect(cwd) {
   } catch {
     // no config.json: no override
   }
-  const wsId = override || branch;
+  // A branch with a slash is no folder name: the one digest that names it gives WS_ID.
+  const digests = !override && branch.includes('/') ? digestsForBranch(top, branch) : [];
+  const fromDigest = digests.length === 1 ? digests[0].wsId : '';
+  const wsId = override || fromDigest || branch;
   const wsRoot = path.join(top, '.planning', 'workstreams');
   let state = null;
   if (wsId) state = fs.existsSync(path.join(wsRoot, wsId, 'STATE.md')) ? 'A' : fs.existsSync(wsRoot) ? 'B' : 'C';
@@ -233,8 +272,8 @@ function inspect(cwd) {
   const devN = acpN(devVersion);
   const staged = git(top, ['diff', '--cached', '--name-only']).stdout.split('\n').filter(Boolean);
   const sharedDirty = parsePorcelain(porcelainRaw(top, SHARED));
-  const inFlight = plansInFlight(top);
-  return { top, branch, override, wsId, state, local, localN, devSha, devVersion, devN, staged, sharedDirty, inFlight };
+  const { own: inFlight, devOpen } = splitInFlight(top, branch, devSha, plansInFlight(top));
+  return { top, branch, override, digests, fromDigest, wsId, state, local, localN, devSha, devVersion, devN, staged, sharedDirty, inFlight, devOpen };
 }
 
 function stateText(c) {
@@ -252,7 +291,7 @@ function status(cwd, out, err) {
   if (c.error) { err(`acp status: ${c.error}; ${SEE}`); return 1; }
   out(`toplevel: ${c.top}`);
   out(`branch: ${c.branch || '(detached HEAD)'}`);
-  out(`WS_ID: ${c.wsId || '(none: detached HEAD and no override)'}${c.override ? ' (the config.json workstream override)' : ''}`);
+  out(`WS_ID: ${c.wsId || '(none: detached HEAD and no override)'}${c.override ? ' (the config.json workstream override)' : c.fromDigest ? ` (from .planning/workstreams/${c.digests[0].folder}/STATE.md, whose branch: is this branch)` : ''}`);
   out(`state: ${c.state ?? '-'} (${stateText(c)})`);
   out(`local VERSION: ${c.local ?? 'none'}`);
   out(`dev VERSION: ${c.devVersion ?? 'none'}${c.devSha ? ` (dev at ${c.devSha.slice(0, 9)})` : ' (no branch dev)'}`);
@@ -260,6 +299,7 @@ function status(cwd, out, err) {
   out(`index: ${c.staged.length === 0 ? 'clean' : `${c.staged.length} staged`}`);
   out(`SHARED dirty: ${c.sharedDirty.length}`);
   out(`plans in flight: ${c.inFlight.length === 0 ? 'none' : c.inFlight.join(', ')}`);
+  if (c.devOpen.length > 0) out(`dev's open plans: ${c.devOpen.join(', ')}`);
   return 0;
 }
 
@@ -400,8 +440,9 @@ function install(cwd, opts, out, err) {
   const { top } = c;
   // The guards, in order (FRAMEWORK.md sections 5 and 7).
   if (!c.branch) return refuse(err, 'detached HEAD: install commits on a branch; check out your branch first');
-  if (c.branch.includes('/') && !c.override) {
-    return refuse(err, `the branch ${c.branch} has a slash and .planning/config.json sets no "workstream" override (read-contract section 2)`);
+  if (c.branch.includes('/') && !c.override && !c.fromDigest) {
+    const found = c.digests.length === 0 ? 'found none' : `found ${c.digests.length}: ${c.digests.map((d) => d.folder).join(', ')}`;
+    return refuse(err, `the branch ${c.branch} has a slash, .planning/config.json sets no "workstream" override (read-contract section 2) and no single .planning/workstreams/*/STATE.md has the frontmatter line "branch: ${c.branch}" (${found})`);
   }
   let src = null;
   if (opts.ref) {
@@ -596,7 +637,7 @@ export function main(argv, { cwd = process.cwd(), out = console.log, err = conso
 }
 
 // ---------------------------------------------------------------------------------------------
-// --self-test: a throwaway repo under os.tmpdir(), cases c1-c20
+// --self-test: a throwaway repo under os.tmpdir(), cases c1-c29
 
 function stubFramework(n) {
   return [
@@ -966,8 +1007,122 @@ function selfTest(out, err) {
     process.env.ACP_NODERUN_TIMEOUT_MS = '700';
     const t0 = Date.now();
     let r;
-    try { r = nodeRun(tmp, path.join(tmp, 'hang.mjs'), []); } finally { delete process.env.ACP_NODERUN_TIMEOUT_MS; }
+    try { r = nodeRun(tmp, path.join(tmp, 'hang.mjs'), []); } finally { delete process.env.ACP_NODERUN_TIMEOUT_MS; fs.rmSync(path.join(tmp, 'hang.mjs'), { force: true }); }
     expect(r.code === -1 && Date.now() - t0 < 10000, `code ${r.code} after ${Date.now() - t0} ms: ${r.text}`);
+  });
+
+  // Slash branches and dev's own open plans (c22-c29).
+  const slashDigest = (folder, branch, ws = folder) => [`.planning/workstreams/${folder}/STATE.md`,
+    `---\n${ws ? `workstream: ${ws}\n` : ''}branch: ${branch}\n---\n`];
+  const card = (nn, text = 'card\n') => [[`.planning/phases/900-x/${nn}-PLAN.md`, 'plan\n'], [`.planning/phases/900-x/${nn}-PROGRESS.md`, text]];
+  const rel900 = (nn) => `.planning/phases/900-x/${nn}-PROGRESS.md`;
+  /** dev = acp.3 plus its own open cards, and a behind lane holding the same cards (as after a merge of dev). */
+  const withDevCards = (lane, fn) => {
+    const devc = branchWith(`${lane}-devcards`, ids.dev3, [...card('900-01'), ...card('900-02')]);
+    g('branch', '-f', HOME, devc);
+    try {
+      branchWith(lane, ids.base, [digest(lane), ...card('900-01'), ...card('900-02')]);
+      fn();
+    } finally {
+      for (const [rel] of card('900-09')) fs.rmSync(path.join(tmp, rel), { force: true });
+      g('checkout', '-q', '-f', 'feat');
+      g('branch', '-f', HOME, ids.dev3);
+    }
+  };
+
+  test('c22', 'a slash branch takes WS_ID from the one digest with its branch: (workstream value, else folder name)', (expect) => {
+    branchWith('claude/lane-a', ids.dev3, [slashDigest('a-dir', 'claude/lane-a', 'a-stream'), slashDigest('a-stream', 'other')]);
+    let r = run(['status']);
+    expect(r.text.includes('WS_ID: a-stream') && r.text.includes('state: A'), `workstream value: ${r.text}`);
+    r = run(['install']);
+    expect(r.code === 0 && r.text.includes('WS_ID a-stream'), `install: exit ${r.code}: ${tail(r.text)}`);
+    branchWith('claude/lane-b', ids.dev3, [slashDigest('b-dir', 'claude/lane-b', null)]);
+    r = run(['install']);
+    expect(r.code === 0 && r.text.includes('WS_ID b-dir'), `folder name: exit ${r.code}: ${tail(r.text)}`);
+    expect(porcelain() === '', 'porcelain not empty');
+  });
+
+  test('c23', 'a slash branch with no matching digest: exit 1, the search named', (expect) => {
+    branchWith('claude/lane-none', ids.dev3, [slashDigest('near', 'claude/lane-none-2')]);
+    const before = head();
+    const r = run(['install']);
+    expect(r.code === 1 && r.text.includes('has a slash') && r.text.includes('.planning/workstreams/*/STATE.md')
+      && r.text.includes('"branch: claude/lane-none"') && r.text.includes('found none'), `exit ${r.code}: ${tail(r.text)}`);
+    expect(head() === before && porcelain() === '', 'HEAD or porcelain changed');
+  });
+
+  test('c24', 'a slash branch with two matching digests: exit 1, both named', (expect) => {
+    branchWith('claude/lane-two', ids.dev3, [slashDigest('two-a', 'claude/lane-two'), slashDigest('two-b', 'claude/lane-two')]);
+    const before = head();
+    const r = run(['install']);
+    expect(r.code === 1 && r.text.includes('found 2') && r.text.includes('two-a') && r.text.includes('two-b'), `exit ${r.code}: ${tail(r.text)}`);
+    expect(head() === before && porcelain() === '', 'HEAD or porcelain changed');
+  });
+
+  test('c25', 'the config.json workstream override wins over a matching digest', (expect) => {
+    branchWith('claude/lane-ovr', ids.dev3, [slashDigest('matched', 'claude/lane-ovr'), digest('forced'),
+      ['.planning/config.json', '{"workstream": "forced"}\n']]);
+    const r = run(['status']);
+    expect(r.text.includes('WS_ID: forced') && r.text.includes('override') && !r.text.includes('WS_ID: matched'), r.text);
+    expect(run(['install']).code === 0, 'install did not exit 0');
+  });
+
+  test('c26', "a lane holding only dev's open cards installs; status lists them apart; on dev they still block", (expect) => {
+    withDevCards('lane26', () => {
+      let r = run(['status']);
+      expect(r.text.includes('plans in flight: none') && r.text.includes(`dev's open plans: ${rel900('900-01')}, ${rel900('900-02')}`), r.text);
+      const before = head();
+      r = run(['install']);
+      expect(r.code === 0 && count(before) === '1', `install: exit ${r.code}: ${tail(r.text)}`);
+      g('checkout', '-q', HOME);
+      r = run(['install', '--ref', 'acp2']);
+      expect(r.code === 1 && r.text.includes('in flight') && r.text.includes(rel900('900-01')), `on dev: exit ${r.code}: ${tail(r.text)}`);
+    });
+  });
+
+  test('c27', "a lane's own card, uncommitted then committed, blocks; only it is listed", (expect) => {
+    withDevCards('lane27', () => {
+      for (const [rel, text] of card('900-09')) write(rel, text);
+      const before = head();
+      let r = run(['install']);
+      expect(r.code === 1 && r.text.includes('in flight') && r.text.includes(rel900('900-09')) && !r.text.includes(rel900('900-01')),
+        `uncommitted: exit ${r.code}: ${tail(r.text)}`);
+      expect(head() === before, 'uncommitted: a commit was made');
+      const own = commit('own card', card('900-09').map(([rel]) => rel));
+      r = run(['install']);
+      expect(r.code === 1 && r.text.includes(rel900('900-09')) && !r.text.includes(rel900('900-01')), `committed: exit ${r.code}: ${tail(r.text)}`);
+      expect(head() === own, 'committed: a commit was made');
+    });
+  });
+
+  test('c28', "dev's card changed in the lane, uncommitted then committed, blocks", (expect) => {
+    withDevCards('lane28', () => {
+      write(rel900('900-02'), 'card, task 2 done here\n');
+      let r = run(['install']);
+      expect(r.code === 1 && r.text.includes(rel900('900-02')) && !r.text.includes(rel900('900-01')), `uncommitted: exit ${r.code}: ${tail(r.text)}`);
+      const own = commit('card moved', [rel900('900-02')]);
+      r = run(['install']);
+      expect(r.code === 1 && r.text.includes(rel900('900-02')) && !r.text.includes(rel900('900-01')), `committed: exit ${r.code}: ${tail(r.text)}`);
+      expect(head() === own, 'committed: a commit was made');
+    });
+  });
+
+  test('c29', "dev moved its card after the lane took it in: the untouched copy does not block, a changed one does", (expect) => {
+    const taken = branchWith('dev29-old', ids.dev3, card('900-02'));
+    const moved = branchWith('dev29-new', taken, [[rel900('900-02'), 'card, task 5 done on dev\n']]);
+    g('branch', '-f', HOME, moved);
+    try {
+      branchWith('lane29', taken, [digest('lane29')]);
+      let r = run(['install']);
+      expect(r.code === 0, `untouched: exit ${r.code}: ${tail(r.text)}`);
+      write(rel900('900-02'), 'card, changed in the lane\n');
+      commit('card changed here', [rel900('900-02')]);
+      r = run(['install']);
+      expect(r.code === 1 && r.text.includes(rel900('900-02')), `changed: exit ${r.code}: ${tail(r.text)}`);
+    } finally {
+      g('checkout', '-q', '-f', 'feat');
+      g('branch', '-f', HOME, ids.dev3);
+    }
   });
 
   let passed = 0;

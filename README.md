@@ -8,7 +8,7 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 16.3** (21 December 2026), tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
+**Current version: 16.4** (23 December 2026), tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
 [WHATS-NEW-IN-16.md](WHATS-NEW-IN-16.md); versions 15.0 to 15.6 are in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The package
 name, the repository and the folders keep "15"; only the version number moved. The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
@@ -26,17 +26,18 @@ Going back to the old way: use tag `v15.6` of this repository.
 | Folder | What is in it |
 |---|---|
 | `zimber-acp-15-claude/.claude/` | GSD-ACP commands (`commands/gsd/`), agents (`agents/gsd-*.md`), workflows, templates, references (the coordinator rules `references/coordinator.md` are new in 15.5), changelog |
-| `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock with disk and memory admission, job tickets and nearest-lane queue order, detached build and walk supervisor, plan tracker, installer (`acp.mjs`), handover writer |
+| `zimber-acp-15-claude/scripts/framework/` | Plan lint, token usage and ledger, heavy-job lock with disk and memory admission, job tickets and nearest-lane queue order, detached build and walk supervisor, plan tracker, installer (`acp.mjs`), handover writer, efficiency audit (new in 16.4) |
 | `zimber-acp-15-claude/FRAMEWORK.md` | The adoption guide for the Claude side |
 | `zimber-acp-15-claude/ACP-SETUP.example.md` | An example of the project setup file the rules link to: one project's measured numbers, to copy to `.planning/ACP-SETUP.md` and replace with your own (new in 15.5) |
 | `zimber-acp-15-claude/hooks/` | A hook that wakes a Claude Code session after a usage limit resets, and its installer |
 | `zimber-acp-15-codex/` | `AGENTS.md`, coordinator card, worker card, test rules (new in 15.3; landing, catch-up and retry rules added in 15.4; lane-card rules in 15.6), topic index, lessons, changelog, version |
+| `zimber-acp-15-codex/checker/` | The Codex-side checker: Codex watches the Claude side on a half-hour timer (new in 16.4) |
 | `zimber-acp-15-codex/leads/` | One example lane charter |
 | `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools, landing timeline, step aside, test-group planning, rule saving, lost-job checks, isolated lane sweeps, catch-up sweeps after a dev merge (new in 15.4) |
 | `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
 | `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
 | `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
-| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1; the speed check `speed-check.mjs` is new in 15.2; the monitor kit v7 in 16.3: fix tracker, token loops, digest tick, dig scripts and the monitor's rules) |
+| `tools/codex-health/` | The 30-minute monitor: a Claude session checks the Codex coordinator and reports good, wrong and what to do (new in 15.1; the speed check `speed-check.mjs` is new in 15.2; the monitor kit v7 in 16.3: fix tracker, token loops, digest tick, dig scripts and the monitor's rules; the Claude self tick in `self-tick/` in 16.4) |
 | `tools/acp-overhead.mjs` | Where Codex input tokens went in a time window: coordinator and worker roles, split by purpose (read-only, new in 15.2) |
 | `tools/weekly-meter-fit.mjs` | Fits the weekly usage meter against fresh input, cached input and output tokens (read-only, new in 15.2) |
 | `docs/` | The research comparing popular Codex frameworks with this one |

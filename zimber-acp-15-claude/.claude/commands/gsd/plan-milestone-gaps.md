@@ -123,7 +123,7 @@ grep -m1 '^## Next free phase number:' .planning/STATE.md | grep -oE '[0-9]+$'
 ```
 
 New phases continue from there:
-- If the index says 190, gaps become Phase 190, 191, 192...; the index then says the next number
+- If the index says 13, gaps become Phase 13, 14, 15...; the index then says the next number
 
 ## 5. Present Gap Closure Plan
 

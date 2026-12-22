@@ -1,0 +1,10 @@
+{
+  "repo": "/path/to/your/main/checkout",
+  "homeBranch": "dev",
+  "claudeProjects": { "coordinator": "folder-name-under-.claude-projects" },
+  "tzOffsetHours": 0,
+  "taskName": "CodexClaudePeerMonitor",
+  "landingLane": "landing",
+  "landingPrefix": "landing-",
+  "limits": { "diskFloorGiB": 50, "hourlyInput": 10000000, "readsPerChat": 4, "restartTokens": 59999, "helperStartTokens": 59999, "helperPeakTokens": 200000 }
+}

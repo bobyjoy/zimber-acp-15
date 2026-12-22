@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
-const { withMemory, supervise, diskPlan, jobType, peakFor, needFor } = require('./heavy-memory.cjs')
+const { withMemory, supervise, diskPlan, jobType, peakFor, needFor, partOf, peakKey } = require('./heavy-memory.cjs')
 
 const MiB = 1024 ** 2, GiB = 1024 ** 3, floor = 50 * GiB
 const ram = () => 10 * GiB
@@ -18,10 +18,13 @@ test('direct Vitest sweep profiles keep generic suites separate and retain measu
     assert.equal(jobType(false,cmd),type)
     assert.equal(jobType(false,[...args,'--outputFile.json=C:/lanes/acp-lane-801/'+output]),type)
     assert.equal(jobType(true,cmd),'signed-in-walk')
-    for (const other of [args,['bash','-c',cmd.join(' ')],[...cmd,'src/a.test.ts'],
-      cmd.map(arg=>arg.replace('Workers=1','Workers=2')), cmd.map(arg=>arg.replace('vitest.'+name,'vitest.other')),
-      cmd.map(arg=>arg.replace('/'+name+'.json','/else.json')),cmd.map(arg=>arg.replace('vitest.mjs','fake.mjs'))])
+    for (const other of [['bash','-c',cmd.join(' ')],[...cmd,'src/a.test.ts'],
+      cmd.map(arg=>arg.replace('Workers=1','Workers=2')),cmd.map(arg=>arg.replace('vitest.mjs','fake.mjs'))])
       assert.equal(jobType(false,other),'suite')
+    // Was 'suite': a one-worker run of a config with no script is that config's own bare key, wherever its report goes.
+    assert.equal(jobType(false,args),type)
+    assert.equal(jobType(false,cmd.map(arg=>arg.replace('/'+name+'.json','/else.json'))),type)
+    assert.equal(jobType(false,cmd.map(arg=>arg.replace('vitest.'+name,'vitest.other'))),'vitest:other')
     const {root,read} = ledger(t)
     const data=read()
     data.peaks.suite={bytes:7434862592,label:'example-suite-0123456789-r1'}
@@ -145,7 +148,7 @@ test('the start-time probe (PowerShell) runs before the admission lock, never un
   assert.deepEqual(JSON.parse(r.stdout), {code:76, under:0, outside:1})
 })
 test('a single config run directly shares the npm script key only when the script is exactly that run', () => {
-  const scripts = {'test:kb':'vitest run --config vitest.kb.config.ts', 'test:blueprints:b':'vitest run --config vitest.blueprints-b.config.ts',
+  const scripts = {'test:kb':'vitest run --config vitest.kb.config.ts', 'test:scenarios:b':'vitest run --config vitest.scenarios-b.config.ts',
     'test:silent':'vitest run --config vitest.silent.config.ts --silent', 'test:two':'vitest run --config vitest.two.config.ts',
     'test:twin':'vitest run --config vitest.two.config.ts'}
   const report = ['--reporter=json','--outputFile=.deploy-temp/x-kb.json','--no-cache','--allowOnly=false','--maxWorkers=1',
@@ -153,7 +156,7 @@ test('a single config run directly shares the npm script key only when the scrip
   for (const launcher of [['npx','vitest'],['npx.cmd','vitest'],['npx','--no-install','vitest'],['node','node_modules/vitest/vitest.mjs']]) {
     assert.equal(jobType(false,[...launcher,'run','--config','vitest.kb.config.ts'],scripts),'test:kb')
     assert.equal(jobType(false,[...launcher,'run','--config','vitest.kb.config.ts',...report],scripts),'test:kb')
-    assert.equal(jobType(false,[...launcher,'run','--config','vitest.blueprints-b.config.ts'],scripts),'test:blueprints:b')
+    assert.equal(jobType(false,[...launcher,'run','--config','vitest.scenarios-b.config.ts'],scripts),'test:scenarios:b')
     // A worker count keeps the script's type; its peak key gets the count (heavy-run stageHeap, peakKey).
     assert.equal(jobType(false,[...launcher,'run','--config','vitest.kb.config.ts','--maxWorkers=4',...report.slice(0,2)],scripts),
       'test:kb')
@@ -163,12 +166,13 @@ test('a single config run directly shares the npm script key only when the scrip
       ['run','--config','vitest.kb.config.ts','--no-file-parallelism'],['run','--config','vitest.kb.config.ts','--maxWorkers=0'],
       ['run','--config','vitest.kb.config.ts','-t','x'],
       ['watch','--config','vitest.kb.config.ts'],['run','--config','./vitest.kb.config.ts'],['run','vitest.kb.config.ts'],
-      ['run','--config','vitest.silent.config.ts','--maxWorkers=1']])
+      ['run','--config','vitest.silent.config.ts','--maxWorkers=2']])
       assert.equal(jobType(false,[...launcher,...other],scripts),'suite',other.join(' '))
     // acp.30 P1: a whole config with no single exact npm script keys as vitest:NAME (report flags allowed, no worker count).
     for (const [other, type] of [[['run','--config','vitest.silent.config.ts'],'vitest:silent'],
+      [['run','--config','vitest.silent.config.ts','--maxWorkers=1'],'vitest:silent'], // Was 'suite'
       [['run','--config','vitest.two.config.ts'],'vitest:two'],[['run','--config','vitest.none.config.ts',...report.slice(0,2)],'vitest:none'],
-      [['run','--config','vitest.blueprints-x.config.ts'],'vitest:blueprints-x']])
+      [['run','--config','vitest.scenarios-x.config.ts'],'vitest:scenarios-x']])
       assert.equal(jobType(false,[...launcher,...other],scripts),type,other.join(' '))
   }
   assert.equal(jobType(false,['npm','run','test:kb','--','--reporter=json'],scripts),'test:kb')
@@ -485,12 +489,12 @@ test('a passer never pauses helpers and keeps the 4 GiB reserve; a late waiter p
     assert.equal(await withMemory(root,'P','test:a',assert.fail,free,()=>'',gate,available),76)
     assert.equal(h.active,true)
     assert.deepEqual(read().pauses,[])
-    // Full Blueprints (7,588,843,520 bytes) with 3 GiB beside it: the head runs at a 2 GiB reserve, a passer waits.
-    const solo = {...gate, capacity:'blueprints'}, need = 7588843520
-    assert.equal(await withMemory(root,'P','test:blueprints',assert.fail,()=>need+3*GiB,()=>'',solo,available),76)
+    // Full Scenarios (7,588,843,520 bytes) with 3 GiB beside it: the head runs at a 2 GiB reserve, a passer waits.
+    const solo = {...gate, capacity:'scenarios'}, need = 7588843520
+    assert.equal(await withMemory(root,'P','test:scenarios',assert.fail,()=>need+3*GiB,()=>'',solo,available),76)
     assert.equal(read().last,undefined)
     solo.ready = () => true
-    assert.equal(await withMemory(root,'P','test:blueprints',async (_,stop)=>{ assert.equal(stop,2); return 0 },
+    assert.equal(await withMemory(root,'P','test:scenarios',async (_,stop)=>{ assert.equal(stop,2); return 0 },
       ()=>need+3*GiB,()=>'',solo,available),0)
     // A kept gain of 0 holds a waiter's pauses back, but not at its deadline: its last check pauses and runs.
     const own = {name:'1797354600000000002-4949', ready:()=>true, enter(){}}
@@ -1126,4 +1130,78 @@ test('acp.30 review 4: only exit 0 runs join a key run-time history', async t =>
   assert.equal(read().runs['test:c'].length,3)
   assert.equal(await run(0),0)
   assert.equal(read().runs['test:c'].length,4)
+})
+
+test('some files of a config plan from its whole measured peak, never from whatever generic job ran last', async t => {
+  const scripts = { 'test:small': 'vitest run --config vitest.small.config.ts' }
+  const part = (...more) => ['npx.cmd','vitest','run','--config','vitest.drafts.config.ts','src/a.test.ts','src/b.test.tsx',...more]
+  assert.deepEqual(partOf(part('--reporter=json')), { name: 'drafts', keys: ['vitest:drafts@default'] })
+  assert.deepEqual(partOf(part('--maxWorkers=1').map(a => a.replace('drafts','small')), scripts).keys,
+    ['test:small@workers1','vitest:small@workers1','test:small','vitest:small@default'])
+  for (const other of [['npx.cmd','vitest','run','--config','vitest.drafts.config.ts'],part('--watch'),part('--pool=forks'),part('-t','x'),
+    ['node','scripts/x.mjs','src/a.test.ts'],['npx.cmd','vitest','run','src/a.test.ts']]) assert.equal(partOf(other), undefined, other.join(' '))
+  const within = partOf(part()), key = peakKey('suite', { within }); assert.equal(key, 'suite@of-drafts')
+  const go = async (peaks, free) => {
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let ran = 0, shared
+    const code = await withMemory(root,'part','suite',sample => { ran = 1; shared = read().active.shared; sample(GiB/2); return 0 },() => free,() => '',undefined,{available:() => floor+GiB},{within})
+    return { code, ran, shared, peaks: read().peaks }
+  }
+  const suite = { bytes: 5*GiB, label: 'the last generic job' }, whole = { bytes: GiB, label: 'whole drafts' }
+  const fits = await go({ suite, 'vitest:drafts@default': whole }, 6*GiB)
+  assert.equal(fits.ran, 1, 'planned as 1 GiB beside the reserve')
+  assert.equal(fits.peaks.suite.bytes, 5*GiB, 'the generic peak is not overwritten by a small part')
+  assert.equal(fits.shared, true, 'a measured part runs beside other measured jobs')
+  assert.equal((await go({ suite }, 9*GiB)).shared, false, 'an unmeasured config stays alone')
+  assert.equal((await go({ suite }, 6*GiB)).ran, 0, 'no whole peak: the generic one holds')
+  assert.equal((await go({ suite, 'vitest:drafts@default': whole }, 4.5*GiB)).ran, 0, 'the bound itself must fit')
+  const last = await go({ suite, 'suite@of-drafts': whole }, 6*GiB)
+  assert.deepEqual([last.ran, last.shared], [1, true], 'no whole peak: the last measured part of the same config stands in')
+  assert.equal(partOf(['npx.cmd','vitest','run','--config','vitest.config.ts','src/a.test.ts']).name, 'unit')
+})
+
+test('a measured changed-files type check shares the PC; a whole one, a landing one and an unmeasured one stay alone', async t => {
+  const go = async (peaks, gate, heap = {}) => {
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let shared
+    await withMemory(root,'types','typescript',() => { shared = read().active.shared; return 0 },() => 20*GiB,() => '',gate,{available:() => floor+GiB},heap)
+    return shared
+  }
+  const small = { bytes: 1.5*GiB, label: 'types' }
+  assert.equal(await go({ typescript: small }), true)
+  assert.equal(await go({}), false)
+  assert.equal(await go({ typescript: small, 'typescript@whole': { bytes: 9*GiB, label: 'whole' } }, undefined, { whole: true }), false)
+  assert.equal(await go({ typescript: small }, { fullTypes: true, ready: () => true, enter() {}, decision() {} }), false)
+})
+
+test('a node:test row may name a watch unit file; a new file list plans from its folder', () => {
+  const { nodeTestKey } = require('./heavy-memory.cjs')
+  const key = (...files) => nodeTestKey(['node','--test','--test-concurrency=1',...files])
+  assert.match(key('scripts/codex-acp/capacity-watch.test.mjs','scripts/framework/tick-watch.test.mjs'), /^node-test:/)
+  assert.equal(key('--watch','scripts/a.test.mjs'), undefined)
+  assert.equal(key('scripts/e2e/a-e2e.test.mjs'), undefined)
+  assert.equal(key('scripts/landing-build.test.cjs'), undefined)
+  const data = { peaks: { 'node-test:.#aaaaaaaaaa': { bytes: 500 }, 'node-test:.#bbbbbbbbbb': { bytes: 900 }, 'node-test:sub#cccccccccc': { bytes: 5000 } } }
+  assert.equal(needFor(peakFor(data,'node-test:.#dddddddddd')), 900)
+  assert.equal(needFor(peakFor(data,'node-test:.#aaaaaaaaaa')), 500)
+  assert.equal(needFor(peakFor(data,'node-test:other#dddddddddd')), 0)
+})
+
+test('files of one config are a suite whatever their names say', () => {
+  const run = (...rest) => jobType(false, ['npx.cmd','vitest','run','--config','vitest.assets.config.ts',...rest], {})
+  assert.equal(run('src/lib/graph/__tests__/build-graph.test.ts','src/a.test.ts'), 'suite')
+  assert.equal(run('src/lib/tsc/changed.test.ts'), 'suite')
+  assert.equal(jobType(false, ['npx','next','build'], {}), 'build')
+  assert.equal(jobType(false, ['bash','-c','next build && npx vitest run src/build-graph.test.ts'], {}), 'build')
+})
+
+test('a suite never plans the disk growth of other work beside it; a build or walk keeps its own record', () => {
+  const GiB = 1024 ** 3, data = {diskPeaks:{'test:scenarios':{bytes:10 * GiB},'build-compile':{bytes:3 * GiB},'test:kb:e2e':{bytes:3 * GiB},'test:kb':{bytes:200 * 1024 ** 2}}}
+  const growth = type => diskPlan('.', type, {data, peers:[], available:() => 60 * GiB, measuredMiB:undefined}).growth / 1.25
+  assert.equal(growth('test:scenarios'), GiB)
+  assert.equal(growth('test:kb'), 200 * 1024 ** 2)
+  assert.equal(growth('build-compile'), 3 * GiB)
+  assert.equal(growth('test:kb:e2e'), 3 * GiB)
 })

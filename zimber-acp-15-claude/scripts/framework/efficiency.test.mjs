@@ -1,0 +1,123 @@
+// efficiency.mjs tests. Light: node builtins, temp dirs, invented transcripts only. Run:
+//   node --test scripts/framework/efficiency.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULTS, METRICS, audit, findings, judge, lintLessons, measure, readTranscript, roleOf, testRows, wasteTrend } from './efficiency.mjs';
+
+const T0 = Date.parse('2030-01-01T00:00:00Z');
+const at = (min) => new Date(T0 + min * 60000).toISOString();
+const call = (id, min, read, write, content = [], model = 'claude-opus-x') => ({ type: 'assistant', timestamp: at(min), message: { id, model, content, usage: { input_tokens: 0, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 0 } } });
+const waitUse = (id) => ({ type: 'tool_use', id, name: 'Bash', input: { command: 'node scripts/framework/wait-run.mjs --file x' } });
+const result = (min) => ({ type: 'user', timestamp: at(min), message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x' }] } });
+const say = (min) => ({ type: 'user', timestamp: at(min), message: { content: 'go on' } });
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'eff-'));
+function write(dir, name, rows, meta) {
+  fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, `${name}.jsonl`);
+  fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n')); if (meta) fs.writeFileSync(path.join(dir, `${name}.meta.json`), JSON.stringify(meta)); return f;
+}
+
+test('a re-read names its cause: several waits, a pause, a model change; a compaction is not one', async () => {
+  const d = tmp();
+  const one = async (rows) => (await readTranscript(write(d, `t${Math.random()}`, rows, { description: 'Build x' }), T0, DEFAULTS)).cold.map((c) => c.cause);
+  assert.deepEqual(await one([call('m1', 0, 0, 100000, [waitUse('a'), waitUse('b')]), result(6), call('m2', 6, 0, 120000)]), ['2 waits in one step']);
+  assert.deepEqual(await one([call('m1', 0, 0, 100000, [waitUse('a')]), result(3), call('m2', 3, 100000, 500)]), []);
+  assert.deepEqual(await one([call('m1', 0, 0, 100000), say(30), call('m2', 30, 0, 120000)]), ['continued after a pause']);
+  assert.deepEqual(await one([call('m1', 0, 0, 100000), result(1), call('m2', 1, 0, 120000, [], 'claude-sonnet-x')]), ['the model was changed']);
+  assert.deepEqual(await one([call('m1', 0, 0, 100000), { isCompactSummary: true, type: 'user', timestamp: at(1), message: { content: 's' } }, call('m2', 1, 0, 120000)]), []);
+  fs.rmSync(d, { recursive: true });
+});
+
+test('waste counts a call once, the largest that applies, and stays under its three parts', async () => {
+  const d = tmp(); const cfg = { ...DEFAULTS, helperPeak: 50000 };
+  // the second call is both a cold re-read and above the helper size limit
+  const helper = await readTranscript(write(d, 'h', [call('m1', 0, 0, 10000), result(30), call('m2', 30, 0, 120000)], { description: 'Build x' }), T0, cfg);
+  assert.equal(helper.waste.toFixed(6), helper.over.toFixed(6)); assert.equal(helper.cold.length, 1);
+  // main session: a wake of one step that is also cold, then a turn of two steps with one cold re-read
+  const main = await readTranscript(write(d, 'm', [say(0), call('m1', 0, 0, 100000), say(30), call('m2', 30, 0, 120000), result(31), call('m3', 31, 120000, 100), say(60), call('m4', 60, 0, 130000)]), T0, cfg);
+  const idle = main.turns.filter((t) => t.steps === 1).reduce((a, t) => a + t.usd, 0);
+  const cold = main.cold.reduce((a, c) => a + c.usd, 0);
+  assert.equal(main.turns.length, 3); assert.equal(main.waste.toFixed(6), (idle + main.cold[0].usd).toFixed(6));
+  for (const list of [[helper], [main], [helper, main]]) {
+    const m = measure(list, []); const total = list.reduce((a, r) => a + r.usd, 0);
+    assert.ok(m.wasteShare <= 1);
+    assert.ok(m.wasteShare * total <= list.reduce((a, r) => a + r.over, 0) + (list.includes(main) ? idle + cold : 0) + (list.includes(helper) ? helper.cold[0].usd : 0) + 1e-9);
+    assert.ok(m.wasteShare * total < list.reduce((a, r) => a + r.over, 0) + (list.includes(main) ? idle + cold : 0) + (list.includes(helper) ? helper.cold[0].usd : 0), 'a call with two causes counts once');
+  }
+  fs.rmSync(d, { recursive: true });
+});
+
+test('the waste trend shows the last five recorded audits that have it; an old row without it changes nothing', () => {
+  const h = (...v) => v.map((x) => ({ metrics: x === null ? {} : { wasteShare: x } }));
+  assert.equal(wasteTrend(h(0.9, 0.31, 0.28, null, 0.3, 0.29, 0.27), 0.25), 'wasteShare trend: 31% 28% 30% 29% 27% now 25%');
+  assert.equal(wasteTrend(h(null, null), 0.25), ''); assert.equal(wasteTrend([], 0.25), ''); assert.equal(wasteTrend(h(0.3), null), '');
+  const m = Object.fromEntries(Object.keys(METRICS).map((k) => [k, null]));
+  assert.deepEqual(findings({ ...m, wasteShare: 0.5 }, [], h(null, null, null), DEFAULTS), []);
+});
+
+test('a call split over several records counts once', async () => {
+  const d = tmp(); const r = await readTranscript(write(d, 'x', [call('m1', 0, 1e6, 0), call('m1', 0, 1e6, 0)]), T0, DEFAULTS);
+  assert.equal(r.steps, 1); assert.equal(r.usd.toFixed(2), '0.20'); fs.rmSync(d, { recursive: true });
+});
+
+test('roles come from settings, not from task names', () => {
+  assert.equal(roleOf('gsd-planner', 'Anything', DEFAULTS.roles), 'planning');
+  assert.equal(roleOf('gsd-executor', 'Check and build the plan', DEFAULTS.roles), 'building');
+  assert.equal(roleOf('gsd-verifier', 'Look at it', DEFAULTS.roles), 'review');
+  assert.equal(roleOf('general-purpose', 'Build the plan', DEFAULTS.roles), 'building');
+  assert.equal(roleOf('general-purpose', 'Check the plan', DEFAULTS.roles), 'planning');
+  assert.equal(roleOf('painter', 'Sky', [['art', 'painter']]), 'art');
+});
+
+test('test rows: the same row at another commit is a repeat; short rows give the wait', () => {
+  const d = tmp(); const row = (label, q, c, e) => fs.writeFileSync(path.join(d, `${label}.gate.json`), JSON.stringify({ label, queuedAt: at(q), childAt: c === null ? null : at(c), endedAt: at(e) }));
+  row('suite-abcdef1234', 0, 0, 10); row('suite-1234abcdef', 10, 10, 20); row('quick', 0, 30, 31); row('refused', 0, null, 5);
+  const m = measure([], testRows(d, T0)); assert.equal(m.repeatedTestShare.toFixed(2), '0.48'); assert.equal(m.shortTestWait, 30);
+  assert.deepEqual(testRows(null, T0), []); fs.rmSync(d, { recursive: true });
+});
+
+test('findings: a set limit, the own usual value, and a helper far above its role', () => {
+  const m = Object.fromEntries(Object.keys(METRICS).map((k) => [k, null])); const hist = [1, 1, 1].map(() => ({ metrics: { idleWakeShare: 0.02 } }));
+  const h = (name, usd) => ({ name, usd, helper: true, role: 'building', peak: 1, cold: [] });
+  const out = findings({ ...m, planningShare: 0.5, idleWakeShare: 0.05 }, [h('a', 1), h('b', 1), h('c', 1), h('d', 1), h('big', 9)], hist, { ...DEFAULTS, limits: { planningShare: 0.4 } });
+  assert.equal(out.length, 3); assert.match(out[0], /over its limit/); assert.match(out[1], /unusual/); assert.match(out[2], /"big"/);
+  assert.equal(findings({ ...m, idleWakeShare: 0.05 }, [], hist.slice(1), DEFAULTS).length, 0);
+});
+
+test('a lesson is judged by later audits only', () => {
+  const l = { metric: 'planningShare', before: 0.6, target: 0.4, since: at(0) }; const h = (...v) => v.map((x, i) => ({ from: at(i), metrics: { planningShare: x } }));
+  assert.equal(judge(l, [{ from: at(-5), metrics: { planningShare: 0.1 } }], DEFAULTS), 'NOT MEASURED YET');
+  assert.equal(judge(l, h(0.3), DEFAULTS), 'WATCHING'); assert.equal(judge(l, h(0.3, 0.35), DEFAULTS), 'WORKS');
+  assert.equal(judge(l, h(0.3, 0.35, 0.7), DEFAULTS), 'CAME BACK'); assert.equal(judge(l, h(0.6, 0.58, 0.61), DEFAULTS), 'CHANGE THE FIX');
+  assert.equal(judge(l, h(0.5, 0.45, 0.44), DEFAULTS), 'WATCHING'); assert.equal(judge({ ...l, retired: 'why' }, h(0.9), DEFAULTS), 'RETIRED');
+});
+
+test('the lint refuses a principle tied to one task', () => {
+  const ok = { id: 'a', principle: 'Send one wait per step.', cause: 'c', layer: 'guard', where: 'w', since: at(0), metric: 'planningShare', before: 1, target: 0 };
+  assert.deepEqual(lintLessons([ok]), []);
+  for (const p of ['Do as in 120-02.', 'Since 2030-01-01 wait.', 'As in commit 0a1b2c3d4e.', 'It cost 5 USD.', 'See C:/x.']) assert.equal(lintLessons([{ ...ok, principle: p }]).length >= 1, true, p);
+  assert.equal(lintLessons([ok, ok]).length, 1); assert.equal(lintLessons([{ ...ok, metric: 'mood' }]).length, 1);
+});
+
+test('the audit runs on another project with no settings, records once, and the shipped lessons pass', async () => {
+  const home = tmp(); const root = path.join(home, 'my app'); fs.mkdirSync(root);
+  write(path.join(home, '.claude/projects', path.resolve(root).replace(/[^A-Za-z0-9]/g, '-')), 'main', [say(0), call('m1', 0, 1000, 60000)]);
+  const file = path.join(home, '.claude/projects', path.resolve(root).replace(/[^A-Za-z0-9]/g, '-'), 'main.jsonl'); fs.utimesSync(file, T0 / 1000 + 60, T0 / 1000 + 60);
+  const r = await audit({ root, home, since: T0, record: true }); assert.equal(r.helpers, 0); assert.equal(r.metrics.coordinationShare, 1);
+  assert.equal(fs.readFileSync(path.join(root, DEFAULTS.history), 'utf8').trim().split('\n').length, 1); fs.rmSync(home, { recursive: true });
+  const f = fileURLToPath(new URL('../../.planning/LESSONS.json', import.meta.url)); if (fs.existsSync(f)) assert.deepEqual(lintLessons(JSON.parse(fs.readFileSync(f, 'utf8')).lessons), []);
+});
+
+test('checkMinutes adds the rows of one check, repeats are named by group, and a silent meter with a limit is a finding', () => {
+  const row = (label, run) => ({ label, check: /^(.+-reach-[0-9a-f]+)-/.exec(label)?.[1] ?? null, key: label.replace(/[0-9a-f]{7,40}/g, ''), run, wait: 0, end: 1 });
+  const rows = [row('7-reach-aaaaaaaaaa-big', 30), row('7-reach-aaaaaaaaaa-small', 2), row('7-reach-bbbbbbbbbb-big', 28)];
+  const m = measure([], rows); assert.equal(m.checkMinutes, 32);
+  const cfg = { ...DEFAULTS, limits: { repeatedTestShare: 0.1, planningShare: 0.5 } };
+  const out = findings(m, [], [{ metrics: {} }, { metrics: {} }], cfg, rows);
+  assert.ok(out.some((l) => l.includes('repeats by group, 28 minutes: 7-reach--big 2 runs, 28 min again')), out.join('\n'));
+  assert.ok(out.some((l) => l.startsWith('planningShare has a limit but no data')), out.join('\n'));
+  assert.ok(!findings(m, [], [{ metrics: { planningShare: 0.2 } }, { metrics: {} }], cfg, rows).some((l) => l.includes('no data')));
+});

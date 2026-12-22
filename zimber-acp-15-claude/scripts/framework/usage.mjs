@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// scripts/framework/usage.mjs — GSD-ACP spend meter (phase 189, acp.6).
+// scripts/framework/usage.mjs — GSD-ACP spend meter (phase 12, acp.6).
 //
 // Prices one agent's run from its Claude Code transcript (.jsonl): model turns, input, cache read,
 // cache write (5m, 1h), output and list-price USD. Usage repeats on every content block of a message,
 // so each message.id counts once, with its largest output_tokens. The file is streamed in chunks (a
 // main transcript runs to hundreds of MB). The ledger: fragment is what the token-ledger fill rule
 // copies into a row's notes. Read only; message contents are never printed. Node 22 ESM, builtins only.
-// Evidence: .planning/phases/189-project-framework/189-ACP6-RESEARCH.md (Method, Pitfalls).
+// Evidence: .planning/phases/framework/12-ACP6-RESEARCH.md (Method, Pitfalls).
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +27,9 @@ export const PRICE_OUTPUT = 20;
  */
 export const MODEL_PRICES = {
   'claude-opus-5-5': [4, 0.2, 5, 8, 20],
+  // The 5.6 models have the 5.5 list prices.
+  'claude-opus-5-6': [4, 0.2, 5, 8, 20],
+  'claude-sonnet-5-6': [2, 0.1, 2.5, 4, 10],
   // to confirm on Anthropic's pricing page; sources conflicted 2026-10-16 ($2/$10 vs $3/$15)
   'claude-sonnet-5-5': [2, 0.1, 2.5, 4, 10],
   // N13 (acp.12 review): every claude-sonnet-* id is priced at the Sonnet rates, not the Opus fallback

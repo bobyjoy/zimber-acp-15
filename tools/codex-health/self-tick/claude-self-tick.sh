@@ -1,0 +1,28 @@
+#!/bin/bash
+# 30-minute self check of the coordinator side (read-only except the recorded efficiency audit). Prints a compact status.
+# Settings: ACP_MAIN_REPO (default: the current repository), ACP_HOME_BRANCH (default: dev), ACP_EXTRA_TREES (more checkouts,
+# comma-separated). Run it from anywhere inside the repository; tick-watch.mjs can run it and wake the model on new lines only.
+HERE=$(cd "$(dirname "$0")" && pwd)
+command -v cygpath >/dev/null 2>&1 && HERE=$(cygpath -m "$HERE")
+REPO=${ACP_MAIN_REPO:-$(git rev-parse --show-toplevel 2>/dev/null)}
+[ -n "$REPO" ] || { echo "self tick: set ACP_MAIN_REPO or run inside the repository"; exit 2; }
+export ACP_MAIN_REPO="$REPO"
+BASE=${ACP_HOME_BRANCH:-dev}
+quiet() { grep -v -E "UNDICI|trace-warn"; }
+echo "== $(date '+%H:%M') self tick"
+command -v powershell >/dev/null 2>&1 && powershell -NoProfile -Command "\$o=Get-CimInstance Win32_OperatingSystem; 'memory free {0:N1} GB' -f (\$o.FreePhysicalMemory/1MB)" 2>/dev/null
+df -h "$REPO" | tail -1 | awk '{print "disk free " $4}'
+echo "-- queued runs"
+IFS=, read -r -a TREES <<<"$REPO,${ACP_EXTRA_TREES:-}"
+for tree in "${TREES[@]}"; do for q in "$tree"/.deploy-temp/*/armed; do [ -f "$q/armed.jsonl" ] || continue
+  echo "   $(basename "$(dirname "$q")")"; tail -2 "$q/armed.jsonl" | cut -c1-230; for e in "$q"/*.exit; do [ -f "$e" ] && echo "   $(basename "$e"): $(head -c 80 "$e" | tr '\n' ' ')"; done
+done; done
+echo "-- gate"; for g in "$HOME"/.claude/gate-slots/slot-1/owner "$HOME"/.claude/gate-slots/queue/*; do [ -f "$g" ] && echo "   $(head -c 90 "$g")"; done
+echo "-- latest heavy completions"; ls -t "$REPO/.deploy-temp/heavy-completions" 2>/dev/null | head -3
+echo "-- agent contexts (HANDOFF at 170k, OVER past 200k: tell it to save its card and end FRESH-NEEDED)"; node "$HERE/agent-context.cjs" 2>&1 | quiet
+echo "-- worktrees (merged into $BASE and clean = cleanup candidates)"; git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^HEAD /{print w"|"$2}' | { n=0; m=0; while IFS="|" read -r w h; do n=$((n+1)); git -C "$REPO" merge-base --is-ancestor "$h" "$BASE" 2>/dev/null && [ -z "$(git -C "$w" status --porcelain 2>/dev/null | grep -v '^??')" ] && m=$((m+1)); done; echo "   $n worktrees, $m merged and clean"; }
+echo "-- $BASE"; git -C "$REPO" log -3 --format='   %h %cr %s' "$BASE" 2>/dev/null | cut -c1-140
+node "$HERE/stall-guard.mjs" 2>&1 | quiet
+node "$HERE/tick-extras.cjs" 2>&1 | quiet
+(cd "$REPO" && [ -f scripts/framework/efficiency.mjs ] && timeout 120 node scripts/framework/efficiency.mjs --due 6 --record 2>&1 | quiet)
+exit 0

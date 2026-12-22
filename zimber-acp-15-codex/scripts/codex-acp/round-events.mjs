@@ -4,7 +4,7 @@ import {closeSync,lstatSync,openSync,opendirSync,readFileSync,readSync,readdirSy
 import {homedir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {rolloutPath} from './round-report.mjs';
-import {sampleWeekly,weeklyStop} from './weekly-usage.mjs';
+import {weeklyWindows,weeklyStop} from './weekly-usage.mjs';
 import {direct,jobRecord,outstanding,terminalName} from './heavy-jobs.mjs';
 
 const hash = id => createHash('sha256').update(id).digest('hex').slice(0,24);
@@ -152,13 +152,47 @@ export function workers(db,root,registered) {
 }
 
 // Only token counters need more than the event envelope. Read numeric quota
-// metadata from the same stream and retain just the reset of a crossed limit.
+// metadata from the same stream and retain only timestamps and reset deadlines.
 const counter=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"token_count"/;
 const terminal=/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"(?:task_complete|turn_aborted)"/;
 export function completions(rows,base,state,now) {
   const initial=!state.positions;
   const positions=state.positions??={};
   state.since??=now;
+  // Legacy checkpoints only saved the deadline. Require fresh evidence after
+  // resuming rather than inferring when the old threshold was crossed.
+  if (state.weeklyStopUntil>now) state.weeklyStopAt??=now;
+  let rollover;
+  function quota(meta,at,coordinator) {
+    const windows=weeklyWindows(meta,at);
+    for (const point of windows) {
+      if (!point) continue;
+      const [,used,reset]=point;
+      if (used<weeklyStop || reset<=now) continue;
+      // History from a superseded window cannot re-latch it.
+      // A later line may still carry a cached old window. The hour of slack
+      // keeps small reset jitter from hiding a real stop.
+      const seen=state.weeklyWindow;
+      if (seen && reset<seen.reset && (at<seen.at || reset<seen.reset-3600000)) continue;
+      state.weeklyStopAt=Math.max(state.weeklyStopAt??0,at);
+      state.weeklyStopUntil=Math.max(state.weeklyStopUntil??0,reset);
+    }
+    if (!coordinator || !windows.length || at<(state.weeklyRootAt??0)) return;
+    const newer=at>(state.weeklyRootAt??0);
+    state.weeklyRootAt=at;
+    rollover=undefined;
+    // As in the report, over five minutes old is stale. Never grant a
+    // rollover on tied, conflicting, incomplete or implausible evidence.
+    if (!newer || windows.length!==1 || !windows[0] || now-at>5*60000) return;
+    const [,used,reset]=windows[0];
+    if (used>=weeklyStop || reset<=now || reset>at+10080*60000) return;
+    try {
+      const rates=JSON.parse(meta).payload.rate_limits;
+      const weekly=[rates.primary,rates.secondary].filter(w=>w?.window_minutes===10080);
+      if (rates.limit_id==='codex' && weekly.length===1 && weekly[0].used_percent===used &&
+          weekly[0].resets_at===reset/1000) rollover={at,reset};
+    } catch { /* A truncated token counter can only stop work. */ }
+  }
   let count=0;
   for (const [id,row] of rows) {
     let path, st;
@@ -190,13 +224,7 @@ export function completions(rows,base,state,now) {
             const match=terminal.exec(head.toString('latin1'));
             if (token) {
               const at=Date.parse(token[1]);
-              if (at>=state.since && at<=now) {
-                const points=new Map();
-                sampleWeekly(head.toString('latin1')+metadata,at,points);
-                for (const [,used,reset] of points.values())
-                  if (used>=weeklyStop && reset>now && reset>(state.weeklyStopUntil??0))
-                    state.weeklyStopUntil=reset;
-              }
+              if (at>=state.since && at<=now) quota(head.toString('latin1')+metadata,at,row.coordinator);
             }
             if (match && !row.coordinator) {
               const at=Date.parse(match[1]);
@@ -212,6 +240,14 @@ export function completions(rows,base,state,now) {
       finally { if (fd!==undefined) closeSync(fd); }
     }
     positions[id]=cursor;
+  }
+  // Resolve only after all workers, regardless of iteration order. A newer
+  // reading in the same window cannot lower a stop, even from the root.
+  if (rollover && rollover.at>(state.weeklyStopAt??0) &&
+      rollover.reset>(state.weeklyStopUntil??0) && rollover.reset>=(state.weeklyWindow?.reset??0)) {
+    state.weeklyWindow=rollover;
+    delete state.weeklyStopUntil;
+    delete state.weeklyStopAt;
   }
   return count;
 }

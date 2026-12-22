@@ -148,7 +148,7 @@ Codex checks at minimum:
 - state machines, approval semantics, concurrency, retries, idempotency, and billing;
 - provider capability/payload contracts and fail-closed behavior;
 - security, ownership, external-data boundaries, and destructive-operation risk;
-- UI reachability, Phase 60 invariants, accessibility, responsive behavior, and error states;
+- UI reachability, the project.s UI invariants, accessibility, responsive behavior, and error states;
 - plan size, dependencies, phase split, rollback, observability, and acceptance tests;
 - testability without unauthorized migrations, production mutations, or paid calls.
 

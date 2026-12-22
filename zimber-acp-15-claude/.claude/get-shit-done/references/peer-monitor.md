@@ -27,6 +27,12 @@ boards or trees.
    checks after agreement, or regresses, gets a new note that asks why the rule did not hold.
 6. **Next check.** End every check by writing the list of what the next one must verify into a file that survives compaction.
 
+**What is worth a note.** Only a major issue: it loses or delays finished work, burns a real share of tokens or hours, breaks a result, or risks
+data, money or production. Before writing, answer three questions with numbers: what does it cost now, what would the fix save, and is that more than
+the note, its reading and the fix cost together? One unclear answer means no note. No wording, no display details, no single odd case, nothing already
+answered, in work or declined. A check without a major issue writes only its trace; that is a good result, not an empty one. Judge cost by
+`self-improvement.md`, The goal: waste share first, never tokens per plan.
+
 ## 3. Check areas
 
 1. **Safety:** pushes, deploys, database writes, paid runs and the owner's programs.
@@ -95,7 +101,17 @@ Never mention a topic the coordinator has not heard of.
 - Batch the monitor's own commits into one per check.
 - Replace a running script by copying it to a temporary name and then renaming it; never overwrite it in place.
 
-## 7. The monitor's own cost
+## 7. A stalled coordinator
+
+The one case where the monitor acts first and reports second.
+- Stalled means: the other side coordinates, work is open, and its chat wrote nothing for longer than its safety wake plus 15 minutes.
+- Wake it at once by its documented path, with the measured cause if known. Check within 10 minutes that it really works.
+- If it does not wake, or refuses because of a limit, compare that limit with a fresh reading. A stale reading is the first suspect.
+- If it still does not work, notify the owner with one plain question: may this side take the work back? The monitor never takes it
+  back without the owner's word.
+- Never write "idle" in two checks in a row without a wake between them.
+
+## 8. The monitor's own cost
 
 The same rules apply to the monitor: cost = steps x chat size.
 - Wake on new lines only: a script outside the model checks, and quiet runs cost nothing (the tick-watch design, acp.33).

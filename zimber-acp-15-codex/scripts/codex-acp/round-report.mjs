@@ -13,7 +13,7 @@ import {homeArrival,landingSummary} from './landing-time.mjs';
 const {default:heavyPriority}=await import((await import('./layout.mjs')).frameworkUrl('heavy-priority.cjs'));
 import {acceptanceReport,readyEvidence} from './acceptance.mjs';
 import {outcomes} from './outcomes.mjs';
-import {capacityAlert,oldPcAlert} from './capacity-alert.mjs';
+import {capacityAlert,secondPcAlert} from './capacity-alert.mjs';
 import {latestRule,orderSnapshot} from './order-status.mjs';
 import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './phase-progress.mjs';
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
@@ -527,7 +527,7 @@ function loadSummary(data,counts,now,previous,landing) {
     return group?.length?['CTX '+status+' '+group.map(s=>
       (unique?short(s.name):s.name)+'='+(s.context??unknown)+'/'+(s.compactions??unknown)).join(' ')]:[];
   });
-  const alert=oldPcAlert(eligible,now,previous);
+  const alert=secondPcAlert(eligible,now,previous);
   const pc=(data.remote?.summary??data.secondPC)?.replace('heartbeat=','beat=')??('secondPC='+(counts.secondpc??unknown));
   return ['LOAD '+load.join(' ')+' light='+(counts.light??unknown)+' '+pc+
     ' idle work='+(counts.idle??unknown)+(alert?' | '+alert:''), staffing(data,now), workers,

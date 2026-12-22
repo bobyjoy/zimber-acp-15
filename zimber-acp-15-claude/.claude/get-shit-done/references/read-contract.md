@@ -1,14 +1,14 @@
 # Read contract (GSD-ACP)
 
 Every command, agent and plan in this project cites this file for what it reads. It names paths,
-caps and the workstream rule. Adopted in phase 189 (`.planning/phases/189-project-framework/`).
+caps and the workstream rule. Adopted in phase 12 (`.planning/phases/framework/`).
 Sections are cited by number: 1 Why, 2 Where state lives now, 3 Read contract by role, 4 Caps,
 5 Test output goes to files, 6 Context budget rules, 7 Describing behaviour changes, 8 Gate economy,
 9 Measure before planning, 10 Resuming and big files.
 
 ## Why
 
-- STATE.md had grown to 429 KB (about 107k tokens) and ROADMAP.md to 576 KB (about 144k); phase 187's
+- STATE.md had grown to 429 KB (about 107k tokens) and ROADMAP.md to 576 KB (about 144k); phase 10's
   42 plans total 966 KB, and the plan checker was handed every one of them.
 - The framework's own prompts are 2 to 6 percent of a spawn; inlining those files is 45 to 90 percent.
 - A delivered plan cost 1.1 to 1.7M tokens. The cure is to read less and check the same: each role

@@ -5,7 +5,7 @@ const tag=id=>'[capacity:'+id+']';
 
 // Keep this independent of main PC locks and owner-order questions. Report a
 // candidate for review, never a dispatch instruction or a new test obligation.
-export function oldPcAlert({remote,phases,statuses,claims},now,previous={}) {
+export function secondPcAlert({remote,phases,statuses,claims},now,previous={}) {
   // Full rounds are spaced at least five minutes apart. Use the actual
   // previous boundary when available, including a longer quiet interval.
   const cutoff=Math.min(now-5*60000,previous.at??now);
@@ -22,7 +22,7 @@ export function oldPcAlert({remote,phases,statuses,claims},now,previous={}) {
     const next=status.next??'';
     if (!/\b(?:light|offline|old[- ]?pc|second[- ]?pc)\b/i.test(next)||!/\b(?:tests?|suites?|vitest)\b/i.test(next)||
         !/\b(?:ready|pending|waiting|queued|owed|due)\b/i.test(next+' '+status.state)||
-        /\b(?:tsc|type[ -]?(?:script|check)|builds?|blueprints?|signed[- ]in|playwright|browser|ui|e2e|main PC[- ]only|owner[- ]only|held|blocked|after|until|not|no|done|passed|running)\b/i.test(next)) continue;
+        /\b(?:tsc|type[ -]?(?:script|check)|builds?|scenarios?|signed[- ]in|playwright|browser|ui|e2e|main PC[- ]only|owner[- ]only|held|blocked|after|until|not|no|done|passed|running)\b/i.test(next)) continue;
     waiting.push(id);
   }
   if (waiting.length) return 'SECOND PC IDLE — check waiting suites '+waiting.join(',');

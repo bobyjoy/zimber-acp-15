@@ -1,9 +1,45 @@
 # GSD-ACP changelog
 
-GSD-ACP is GSD 1.11.1 (get-shit-done-cc, installed in a31af2b4e and untouched until phase 189) as
+GSD-ACP is GSD 1.11.1 (get-shit-done-cc) as
 tailored for this project; `VERSION` carries the marker. Every change against 1.11.1, by file.
-Source: the Commits tables of 189-01 to 189-04 (`.planning/phases/189-project-framework/`); per file,
-`git log 929af601c^..HEAD -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
+Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
+`git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
+
+## 1.11.2-acp.36 (2026-12-23; public Zimber ACP 16.4)
+
+Both sides now measure their own waste, the self tick names a stuck queue and idle capacity, and both checkers ship.
+
+### Added
+- `references/self-improvement.md` and `scripts/framework/efficiency.mjs` (with tests): the self-improvement loop. Waste is
+  measured (cold re-reads, oversized helpers, one-step wakes, repeated tests, check minutes), a cause is found, a general lesson is
+  written and then proved by later audits. Example files: `LESSONS.example.json`, `acp-limits.example.json`. Cost is judged by
+  waste share and by size, never by tokens per plan.
+- The Claude-side self tick (`tools/codex-health/self-tick/`): `claude-self-tick.sh`, `stall-guard.mjs` (MONITOR SILENT, GATE
+  STUCK, CAPACITY FREE, CODEX STALLED; with tests), `tick-extras.cjs` (second PC busy or idle, failed heavy runs with no later
+  pass), `agent-context.cjs` (helpers near their context limit).
+- `standard-brief.md` rule 20: a helper asks for everything a step needs in one turn.
+
+### Changed
+- Gate (`heavy-memory.cjs`, `heavy-run.cjs`): a few test files of one config plan from that config's measured peak and share the
+  PC; a test file whose name says build or watch no longer makes its run an exclusive one; a suite's planned disk growth is
+  capped at 1 GiB; a quick changed-files type check shares the PC.
+- `heavy-detached.cjs`: `--wait-until` or `--wait-hours` waits for memory instead of failing; a gate receipt whose processes are
+  gone no longer makes a tree busy; refusals name the run and the next step.
+- `wait-run.mjs`: a second wait of the same step is skipped.
+- `acp.mjs install` no longer refuses a lane for the home branch's own open plans; `status` lists them apart.
+- `peer-monitor.md`: only major issues become notes, each with its measured cost; a stalled coordinator is woken first and
+  reported second. `coordinator.md`, `model-profiles.md` (always the newest model generation; a chat's helpers follow the chat's
+  version).
+- Test config names in the gate and its tests: the example browser suite is now called `scenarios`.
+
+### Words only (the source's track tools are not in this package)
+- The daily landing runs a test file or package only when something it reads changed since it last passed there, plus everything
+  it cannot judge; the first landing runs everything.
+- A track check runs what the change reaches and keeps earlier passes; a change to records or framework files keeps every product
+  pass; a group over ten minutes runs only the tests that use a changed file, the rest wait for the full sweep.
+- A git call that crashed or never ran is asked again and then raises; it is never read as "no".
+- A conflict in a record of judgments that two branches both wrote is joined by a script, and a row nobody judged goes to a person.
+- Action: re-pull; copy the example files into `.planning/` if you want the audit.
 
 ## 1.11.2-acp.35 (2026-12-21; public Zimber ACP 16.3)
 
@@ -822,30 +858,30 @@ Nothing to rewrite in the OWNED files. Plans in flight run as written. Older led
 
 ## 1.11.1-acp.6 (2026-09-27)
 
-(decision details omitted). Plans 189-10
-(the habits, docs only) and 189-11 (the tools); why and what: `.planning/phases/189-project-framework/189-ACP6-BASELINE.md`, the
-evidence `189-ACP6-RESEARCH.md` beside it. acp.5 stays reachable as the local tag `gsd-acp-1.11.1-acp.5`. Made on dev, main
+(decision details omitted). Plans 12-10
+(the habits, docs only) and 12-11 (the tools); why and what: `.planning/phases/framework/12-ACP6-BASELINE.md`, the
+evidence `12-ACP6-RESEARCH.md` beside it. acp.5 stays reachable as the local tag `gsd-acp-1.11.1-acp.5`. Made on dev, main
 checkout. Every bullet ends with its action for another session.
 
 ### Added
 
-- `scripts/framework/usage.mjs` (189-11): per transcript the model turns, input, cache read, cache write (5m, 1h), output and list-price USD from named Opus 5.5 constants, each message.id counted once with its largest output, `<synthetic>` stubs skipped, streamed in chunks (a 377 MB main transcript parses in seconds); a directory is its *.jsonl by name, with a total line; each line ends in the `ledger:` fragment the token-ledger fill rule copies; `--self-test` runs 7 cases in the OS temp dir. action: re-pull only; the orchestrator prices each agent with it for the ledger notes
+- `scripts/framework/usage.mjs` (12-11): per transcript the model turns, input, cache read, cache write (5m, 1h), output and list-price USD from named Opus 5.5 constants, each message.id counted once with its largest output, `<synthetic>` stubs skipped, streamed in chunks (a 377 MB main transcript parses in seconds); a directory is its *.jsonl by name, with a total line; each line ends in the `ledger:` fragment the token-ledger fill rule copies; `--self-test` runs 7 cases in the OS temp dir. action: re-pull only; the orchestrator prices each agent with it for the ledger notes
 
 ### Modified
 
-- `scripts/framework/lint-plan.mjs` (189-11): `--probe`, passed by plan-phase step 9b only. n-before re-counts each `(N before)` whose backticked command is grep -c (with -F -E -i -v -w -x) PATTERN FILE or wc -l / wc -c FILE, parsed without a shell: another count or a missing FILE is a FAIL. n-tests compares `(N tests before)` with the file's test( / it( lines and only WARNs, never the exit code (a line count is not the runner's); loop-made, t.test( and .each files are not probed; `(N after wave K)` never. It claims neither research blocker: 189-08 B1 was a grep -r count and 187-50 B1's 51 tests are loop-made, neither probed. Without --probe nothing changes. Self-test: 13 fixture, 6 probe and 4 usage checks. action: re-pull only; plans written after it state counts in the planner's claim forms
-- `scripts/framework/acp.mjs` (189-11): `install --ref REF` takes the six SHARED paths from a tag, branch or commit by `git checkout --no-overlay` (a file absent at REF is removed), runs the checks with REF's VERSION and commits once "GSD-ACP VER from REF" by the paths it took; it refuses an unknown ref, a REF VERSION without -acp.N and state C, runs on dev too, and says "already" at an equal VERSION. Plain install is unchanged. Self-test: 20 cases. action: re-pull only; to go back, FRAMEWORK.md How updates flow
-- `.claude/commands/gsd/plan-phase.md` 24433 to 24842 B (189-10, 189-11): gsd-planner spawned typed with no role-file read line; the planner and checker rows inlined; a revision continues by message only while warm or under about 150k; step 9b runs `lint-plan.mjs --probe`, its WARN lines to the checker after the plans block. action: re-pull only
-- `.claude/agents/gsd-planner.md` 30428 to 31018 B (189-10, 189-11): the Edit tool (flagged lines edited, a plan never re-Written whole); its row grepped when the prompt has none; the claim forms (N before), (N after wave K) and (N tests before). action: re-pull only
-- `.claude/agents/gsd-executor.md` 18682 to 18651 B (189-10): a gate over about 4 minutes runs in the background, each poll one call under 200 s; it reads its Read contract row, not the whole contract. action: re-pull only
-- `.claude/agents/gsd-plan-checker.md` 18649 to 18826 B (189-10): its row grepped when the prompt has none. action: re-pull only
-- `.claude/get-shit-done/workflows/execute-phase.md` 22336 to 23141 B (189-10): continue by message only while warm (last turn under about 4 minutes ago) or under about 150k inherited, never in a parallel wave, else a fresh agent from the progress card; EXECUTOR_ROW inlined; the digest and pause-work before an idle over an hour, a /clear at a large plan boundary. action: re-pull only
-- `.claude/get-shit-done/workflows/execute-plan.md` 11067 to 11155 B (189-10): gsd-executor.md is the executor's system prompt, never re-read. action: re-pull only
-- `.claude/commands/gsd/execute-phase.md` 17441 to 17820 B (189-10): the same continue rule, EXECUTOR_ROW and idle habits. action: re-pull only
-- `.claude/commands/gsd/research-phase.md` 7270 to 7094 B (189-10): gsd-phase-researcher spawned typed, no role-file read line. action: re-pull only
-- `.claude/get-shit-done/templates/phase-prompt.md` 20115 to 20179 B (189-10): the continue rule. action: re-pull only
-- `.claude/get-shit-done/references/read-contract.md` 12927 to 13153 B (189-10): section 10's continue rule; section 3, spawn prompts inline the role's row. action: re-pull only
-- `.claude/get-shit-done/templates/token-ledger.md` 3011 to 3270 B (189-10): the notes cell carries each role's usage.mjs spend line. action: re-pull only; the orchestrator fills it from acp.6 on
+- `scripts/framework/lint-plan.mjs` (12-11): `--probe`, passed by plan-phase step 9b only. n-before re-counts each `(N before)` whose backticked command is grep -c (with -F -E -i -v -w -x) PATTERN FILE or wc -l / wc -c FILE, parsed without a shell: another count or a missing FILE is a FAIL. n-tests compares `(N tests before)` with the file's test( / it( lines and only WARNs, never the exit code (a line count is not the runner's); loop-made, t.test( and .each files are not probed; `(N after wave K)` never. It claims neither research blocker: 12-08 B1 was a grep -r count and 10-50 B1's 51 tests are loop-made, neither probed. Without --probe nothing changes. Self-test: 13 fixture, 6 probe and 4 usage checks. action: re-pull only; plans written after it state counts in the planner's claim forms
+- `scripts/framework/acp.mjs` (12-11): `install --ref REF` takes the six SHARED paths from a tag, branch or commit by `git checkout --no-overlay` (a file absent at REF is removed), runs the checks with REF's VERSION and commits once "GSD-ACP VER from REF" by the paths it took; it refuses an unknown ref, a REF VERSION without -acp.N and state C, runs on dev too, and says "already" at an equal VERSION. Plain install is unchanged. Self-test: 20 cases. action: re-pull only; to go back, FRAMEWORK.md How updates flow
+- `.claude/commands/gsd/plan-phase.md` 24433 to 24842 B (12-10, 12-11): gsd-planner spawned typed with no role-file read line; the planner and checker rows inlined; a revision continues by message only while warm or under about 150k; step 9b runs `lint-plan.mjs --probe`, its WARN lines to the checker after the plans block. action: re-pull only
+- `.claude/agents/gsd-planner.md` 30428 to 31018 B (12-10, 12-11): the Edit tool (flagged lines edited, a plan never re-Written whole); its row grepped when the prompt has none; the claim forms (N before), (N after wave K) and (N tests before). action: re-pull only
+- `.claude/agents/gsd-executor.md` 18682 to 18651 B (12-10): a gate over about 4 minutes runs in the background, each poll one call under 200 s; it reads its Read contract row, not the whole contract. action: re-pull only
+- `.claude/agents/gsd-plan-checker.md` 18649 to 18826 B (12-10): its row grepped when the prompt has none. action: re-pull only
+- `.claude/get-shit-done/workflows/execute-phase.md` 22336 to 23141 B (12-10): continue by message only while warm (last turn under about 4 minutes ago) or under about 150k inherited, never in a parallel wave, else a fresh agent from the progress card; EXECUTOR_ROW inlined; the digest and pause-work before an idle over an hour, a /clear at a large plan boundary. action: re-pull only
+- `.claude/get-shit-done/workflows/execute-plan.md` 11067 to 11155 B (12-10): gsd-executor.md is the executor's system prompt, never re-read. action: re-pull only
+- `.claude/commands/gsd/execute-phase.md` 17441 to 17820 B (12-10): the same continue rule, EXECUTOR_ROW and idle habits. action: re-pull only
+- `.claude/commands/gsd/research-phase.md` 7270 to 7094 B (12-10): gsd-phase-researcher spawned typed, no role-file read line. action: re-pull only
+- `.claude/get-shit-done/templates/phase-prompt.md` 20115 to 20179 B (12-10): the continue rule. action: re-pull only
+- `.claude/get-shit-done/references/read-contract.md` 12927 to 13153 B (12-10): section 10's continue rule; section 3, spawn prompts inline the role's row. action: re-pull only
+- `.claude/get-shit-done/templates/token-ledger.md` 3011 to 3270 B (12-10): the notes cell carries each role's usage.mjs spend line. action: re-pull only; the orchestrator fills it from acp.6 on
 - `VERSION` 1.11.1-acp.5 to 1.11.1-acp.6. action: re-pull only
 - `.planning/FRAMEWORK.md` 22617 to 23670 B: the version line; line 33 names usage.mjs; How updates flow gains the downgrade line (install --ref gsd-acp-1.11.1-acp.5 in each worktree, dev last, dev forward again by git revert); For acp.6. action: re-pull only
 
@@ -862,13 +898,13 @@ context only; rows from acp.6 on add the usage.mjs spend line.
 
 ## 1.11.1-acp.5 (2026-09-26)
 
-(decision details omitted). Plan 189-09; why and what: `.planning/phases/189-project-framework/189-09-BASELINE.md`.
+(decision details omitted). Plan 12-09; why and what: `.planning/phases/framework/12-09-BASELINE.md`.
 No start hook and no automatic update: a session runs one command when asked. Made on dev, main checkout. Every bullet ends
 with its action for another session.
 
 ### Added
 
-- `scripts/framework/acp.mjs` (189-09): `status` and `install [--dry-run] [--trailer TEXT]` for the worktree of the current directory. Guards: a detached HEAD, a branch with a slash and no config.json override, no dev branch or a dev VERSION without -acp.N, a non-empty index, dirty SHARED paths (tracked or untracked), a plan in flight; on dev it changes nothing. Three states by WS_ID (A a digest, B no digest for WS_ID, C no `.planning/workstreams/`: STATE.md and ROADMAP.md archived first), the re-pull of the six SHARED paths, four checks (VERSION, check-sizes, the lint-plan and outline self-tests) and the porcelain, one pathspec commit, a restore of the six paths on any failure; it prints dev's For acp.N lines and the steps left; `--self-test` runs 15 cases. action: re-pull only; take later versions with node "<REPO>/scripts/framework/acp.mjs" install
+- `scripts/framework/acp.mjs` (12-09): `status` and `install [--dry-run] [--trailer TEXT]` for the worktree of the current directory. Guards: a detached HEAD, a branch with a slash and no config.json override, no dev branch or a dev VERSION without -acp.N, a non-empty index, dirty SHARED paths (tracked or untracked), a plan in flight; on dev it changes nothing. Three states by WS_ID (A a digest, B no digest for WS_ID, C no `.planning/workstreams/`: STATE.md and ROADMAP.md archived first), the re-pull of the six SHARED paths, four checks (VERSION, check-sizes, the lint-plan and outline self-tests) and the porcelain, one pathspec commit, a restore of the six paths on any failure; it prints dev's For acp.N lines and the steps left; `--self-test` runs 15 cases. action: re-pull only; take later versions with node "<REPO>/scripts/framework/acp.mjs" install
 
 ### Modified
 
@@ -883,32 +919,32 @@ prompts in FRAMEWORK.md sections 5 and 7 stay as the fallback.
 
 ## 1.11.1-acp.4 (2026-09-26)
 
-(decision details omitted). Plans 189-06 (the planning side), 189-07 (the running side) and
-189-08 (this version); why and what: `.planning/phases/189-project-framework/189-ACP4-BASELINE.md` (187-45 took four executor
+(decision details omitted). Plans 12-06 (the planning side), 12-07 (the running side) and
+12-08 (this version); why and what: `.planning/phases/framework/12-ACP4-BASELINE.md` (10-45 took four executor
 runs and 1.97M tokens). Made on dev, main checkout. Every bullet ends with its action for another session.
 
 ### Added
 
-- `scripts/framework/lint-plan.mjs` (189-06): the deterministic plan lint, 11 rules (fm, f-files, f-code, f-tasks, t-files, delta, d-pins, d-old, gates, c-card, size), exit 0/1/2, `--self-test`; plan-phase step 9b runs it before the checker. action: re-pull only
-- `templates/baseline-card.md` (189-06): written before the planner (plan-phase step 7b): base counts in this environment, every registered truth measured at base, the blast radius, the split. action: re-pull only
-- `scripts/framework/outline.mjs` (189-07): a file's functions, classes, exports, headings and banners with start-end lines; the top level tiles the file; `--self-test`. action: re-pull only; read a file over about 1,500 lines by its outline first
-- `templates/progress.md` (189-07): the executor's progress card, `{phase}-{plan}-PROGRESS.md` beside the plan, updated after every task and gate, read by a continuation, deleted in the metadata commit. action: re-pull only
+- `scripts/framework/lint-plan.mjs` (12-06): the deterministic plan lint, 11 rules (fm, f-files, f-code, f-tasks, t-files, delta, d-pins, d-old, gates, c-card, size), exit 0/1/2, `--self-test`; plan-phase step 9b runs it before the checker. action: re-pull only
+- `templates/baseline-card.md` (12-06): written before the planner (plan-phase step 7b): base counts in this environment, every registered truth measured at base, the blast radius, the split. action: re-pull only
+- `scripts/framework/outline.mjs` (12-07): a file's functions, classes, exports, headings and banners with start-end lines; the top level tiles the file; `--self-test`. action: re-pull only; read a file over about 1,500 lines by its outline first
+- `templates/progress.md` (12-07): the executor's progress card, `{phase}-{plan}-PROGRESS.md` beside the plan, updated after every task and gate, read by a continuation, deleted in the metadata commit. action: re-pull only
 
 ### Modified
 
 - `references/model-profiles.md` 3035 to 3433 B (commit 41cfcd1dc, outside a plan, the owner's correction) and this plan's rows in `commands/gsd/plan-phase.md`:67 and `workflows/verify-work.md`:37: the plan checker runs on Opus, the quality column names it; no phase role (planner, checker, executor, verifier) uses Sonnet or Fable. action: re-pull only; spawn gsd-plan-checker with model opus
 - The owner-added lint rules d-old (a MODIFIED or REMOVED line carries old:, and the lint searches the tests still holding the old value outside its pins) and f-tasks (a code plan above 3 tasks fails), and `references/read-contract.md` section 7's one added bullet (MODIFIED and REMOVED lines also carry pins: and old:). action: rewrite nothing already in flight; plans written after the re-pull carry pins: and old: and pass the lint
-- A crash while linting one plan (the 189-06 deviation) prints FAIL PATH internal: message and exits 1, never a stack trace. action: re-pull only
-- `commands/gsd/plan-phase.md` 22607 to 24433 B (189-06, 189-08): step 7b, the baseline card before the planner; step 9b, the lint after every PLANNING COMPLETE and revision, a FAIL goes back to the planner without the checker; the checker row above. action: re-pull only
-- `agents/gsd-planner.md` 28945 to 30428 B and `agents/gsd-plan-checker.md` 17492 to 18649 B (189-06): both read the card; pins: and old: on every MODIFIED and REMOVED line; Dimension 5's 15+ files never waived, a code plan blocks above 10 files or 3 tasks. action: re-pull only
-- `references/read-contract.md` 10983 to 12927 B: section 9, measure before planning (189-06); section 10, resuming and big files (189-07); the Planner, Plan checker and Executor rows of section 3 read a big file's outline first, the Executor the progress card. action: re-pull only
-- `templates/phase-prompt.md` 19350 to 20115 B: the delta example carries pins: and old: (189-06); the checkpoint behaviour follows execute-phase step 6, a parallel wave restarts from NN-PROGRESS.md (189-08). action: re-pull only
-- `agents/gsd-executor.md` 16994 to 18682 B (189-07): RULE 5, stale pin (only this plan's old: literal or a card pin; the new value read from the test's failure, the old kept as a _BEFORE_ const; the stops stay); patterns B and C; a continuation reads the card only; final_commit deletes it. action: re-pull only
-- `workflows/execute-plan.md` 10699 to 11067 B (189-07): RULE 1 to 5; the checkpoint answered by message or by a continuation; the metadata commit deletes the card. action: re-pull only
-- `workflows/execute-phase.md` 21363 to 22336 B and `commands/gsd/execute-phase.md` 17204 to 17441 B (189-07): checkpoint_handling step 6, a one-line decision back to the same executor by SendMessage while its context is under about 400k tokens, in a single-plan wave or a sequential run; otherwise a fresh continuation reading the card. action: re-pull only; answer a one-line decision by message where step 6 allows
-- `templates/token-ledger.md` 2758 to 3011 B (189-07): the notes cell carries the model calls when the notification or log shows them; the token columns stay each agent's final context. action: re-pull only
+- A crash while linting one plan (the 12-06 deviation) prints FAIL PATH internal: message and exits 1, never a stack trace. action: re-pull only
+- `commands/gsd/plan-phase.md` 22607 to 24433 B (12-06, 12-08): step 7b, the baseline card before the planner; step 9b, the lint after every PLANNING COMPLETE and revision, a FAIL goes back to the planner without the checker; the checker row above. action: re-pull only
+- `agents/gsd-planner.md` 28945 to 30428 B and `agents/gsd-plan-checker.md` 17492 to 18649 B (12-06): both read the card; pins: and old: on every MODIFIED and REMOVED line; Dimension 5's 15+ files never waived, a code plan blocks above 10 files or 3 tasks. action: re-pull only
+- `references/read-contract.md` 10983 to 12927 B: section 9, measure before planning (12-06); section 10, resuming and big files (12-07); the Planner, Plan checker and Executor rows of section 3 read a big file's outline first, the Executor the progress card. action: re-pull only
+- `templates/phase-prompt.md` 19350 to 20115 B: the delta example carries pins: and old: (12-06); the checkpoint behaviour follows execute-phase step 6, a parallel wave restarts from NN-PROGRESS.md (12-08). action: re-pull only
+- `agents/gsd-executor.md` 16994 to 18682 B (12-07): RULE 5, stale pin (only this plan's old: literal or a card pin; the new value read from the test's failure, the old kept as a _BEFORE_ const; the stops stay); patterns B and C; a continuation reads the card only; final_commit deletes it. action: re-pull only
+- `workflows/execute-plan.md` 10699 to 11067 B (12-07): RULE 1 to 5; the checkpoint answered by message or by a continuation; the metadata commit deletes the card. action: re-pull only
+- `workflows/execute-phase.md` 21363 to 22336 B and `commands/gsd/execute-phase.md` 17204 to 17441 B (12-07): checkpoint_handling step 6, a one-line decision back to the same executor by SendMessage while its context is under about 400k tokens, in a single-plan wave or a sequential run; otherwise a fresh continuation reading the card. action: re-pull only; answer a one-line decision by message where step 6 allows
+- `templates/token-ledger.md` 2758 to 3011 B (12-07): the notes cell carries the model calls when the notification or log shows them; the token columns stay each agent's final context. action: re-pull only
 - `VERSION` 1.11.1-acp.3 to 1.11.1-acp.4. action: re-pull only
-- `.planning/FRAMEWORK.md` 20746 to 21523 B: the version line; section 3's table equals read-contract's again (189-06, 189-07); section 7's For acp.4 line; the update prompt unchanged. action: re-pull only
+- `.planning/FRAMEWORK.md` 20746 to 21523 B: the version line; section 3's table equals read-contract's again (12-06, 12-07); section 7's For acp.4 line; the update prompt unchanged. action: re-pull only
 
 ### Not in this version
 
@@ -944,7 +980,7 @@ planner on Fable. This file and model-profiles.md are the source.
 
 ## 1.11.1-acp.2 (2026-09-25)
 
-Plan 189-05, option D finished. Every bullet ends with its action for another session: none, re-pull only, or rewrite WHAT.
+Plan 12-05, option D finished. Every bullet ends with its action for another session: none, re-pull only, or rewrite WHAT.
 
 ### Added
 
@@ -993,7 +1029,7 @@ templates are unchanged.
 - `.claude/get-shit-done/CHANGELOG-ACP.md`: this file.
 - `scripts/framework/check-sizes.mjs`: the caps; --file, --digest, --cap, --self-test; "not adopted yet" and exit 0 without `.planning/workstreams/`.
 - `scripts/framework/split-roadmap.mjs`: a ROADMAP.md into index, stream and milestone with a summing accounting line; --dry-run; refuses to overwrite without --force.
-  (189-04) An OUT of `/dev/null` or `nul` is discarded before the path is resolved; before, it wrote a file named `nul`.
+  (12-04) An OUT of `/dev/null` or `nul` is discarded before the path is resolved; before, it wrote a file named `nul`.
 - `.planning/FRAMEWORK.md`: the adoption kit: layout, SHARED / OWNED / SHARED-APPEND, the first merge, the paste prompt, how updates flow.
 
 ### Modified: agents
@@ -1005,7 +1041,7 @@ templates are unchanged.
 - `gsd-phase-researcher.md`: states its read contract.
 - `gsd-integration-checker.md`: reads the summaries of the phases under check only.
 - `gsd-roadmapper.md`: writes phase entries to the stream roadmap and the digest's Now.
-- `gsd-debugger.md` (189-04): the fix commit stages and commits by explicit pathspec.
+- `gsd-debugger.md` (12-04): the fix commit stages and commits by explicit pathspec.
 
 ### Modified: commands (`.claude/commands/gsd/`)
 
@@ -1029,7 +1065,7 @@ templates are unchanged.
 - `progress.md`: reads the index, the digest and the stream roadmap.
 - `quick.md`: passes the digest to its planner and executor; pathspec staging.
 - `help.md`: points at the digest and the stream roadmap.
-- `update.md` (189-04): a first step refuses on an -acp version and points at `.planning/FRAMEWORK.md`.
+- `update.md` (12-04): a first step refuses on an -acp version and points at `.planning/FRAMEWORK.md`.
 
 ### Modified: workflows (`.claude/get-shit-done/workflows/`)
 
@@ -1046,14 +1082,14 @@ templates are unchanged.
 ### Modified: references, templates, the rest
 
 - `references/continuation-format.md`: phase context from the stream roadmap.
-- `references/git-integration.md`: the plan-close commit stages the SUMMARY, the digest and the stream roadmap by pathspec; (189-04) the initialization commit names its five files.
+- `references/git-integration.md`: the plan-close commit stages the SUMMARY, the digest and the stream roadmap by pathspec; (12-04) the initialization commit names its five files.
 - `references/planning-config.md`: the workstream and notes keys; the commit_docs example commits the digest by pathspec.
 - `references/tdd.md`: the TDD plan example drops the ROADMAP.md include.
 - `templates/phase-prompt.md`: a plan's context names the digest and PHASE_ENTRY.
 - `templates/planner-subagent-prompt.md`: names the digest and the phase entry.
 - `templates/summary.md`: rewritten to the 120-line skeleton ending in the Digest block (246 to 150 lines).
-- `VERSION` (189-04): 1.11.1 to 1.11.1-acp.1.
-- `.claude/hooks/gsd-check-update.js` (189-04): on an -acp version writes update_available false and skips npm; the upstream child is byte-unchanged.
+- `VERSION` (12-04): 1.11.1 to 1.11.1-acp.1.
+- `.claude/hooks/gsd-check-update.js` (12-04): on an -acp version writes update_available false and skips npm; the upstream child is byte-unchanged.
 - `.planning/config.json`: the notes key (the model split); no workstream key on dev.
 - `CLAUDE.md`: Context Management points at the index, the digest, the contract and FRAMEWORK.md.
 
@@ -1072,7 +1108,7 @@ templates are unchanged.
   a brand-new project starts from them, then adopts the workstream layout (`.planning/FRAMEWORK.md` section 5).
 - `.claude/settings.json`, `.claude/settings.local.json`, `hooks/check-codex-reviews.js`, `hooks/gsd-statusline.js`.
 - The roles, the checker's dimensions 1-7, the verifier's levels, the teeth and build gates.
-- Project data migrated by 189-02 (the indexes, the dev digest and stream roadmap, the archives, the ledger) is dev's,
+- Project data migrated by 12-02 (the indexes, the dev digest and stream roadmap, the archives, the ledger) is dev's,
   not the framework's; it is not re-pulled by other sessions.
 
 ## How to bump

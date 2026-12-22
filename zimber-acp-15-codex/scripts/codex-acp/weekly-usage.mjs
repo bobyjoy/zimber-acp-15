@@ -28,17 +28,26 @@ export function contextLine({sum,count}={}) {
 }
 
 // Called only for a token_count envelope. A weekly window can be the primary
-// or the secondary limit. Keep the latest numeric observation per minute.
-export function sampleWeekly(meta,at,points) {
+// or the secondary limit. Keep conflicting windows visible to the stop guard.
+export function weeklyWindows(meta,at) {
   const rates=meta.split('"rate_limits":{')[1];
-  if (!rates || !/"limit_id":"codex"/.test(rates)) return;
+  if (!rates || !/"limit_id":"codex"/.test(rates)) return [];
+  const windows=[];
   for (const [,window] of rates.matchAll(/"(?:primary|secondary)":\{([^{}]*)\}/g)) {
     if (!/"window_minutes":10080(?:,|$)/.test(window)) continue;
     const used=Number(/"used_percent":(\d+(?:\.\d+)?)(?:,|$)/.exec(window)?.[1]);
     const reset=1000*Number(/"resets_at":(\d+)(?:,|$)/.exec(window)?.[1]);
-    if (!(used<=100 && Number.isSafeInteger(reset) && reset>at)) continue;
+    windows.push(used<=100 && Number.isSafeInteger(reset) && reset>at ? [at,used,reset] : null);
+  }
+  return windows;
+}
+
+// Keep the latest numeric observation per minute.
+export function sampleWeekly(meta,at,points) {
+  for (const point of weeklyWindows(meta,at)) {
+    if (!point) continue;
     const slot=Math.floor(at/minute);
-    if (!points.has(slot)||at>points.get(slot)[0]) points.set(slot,[at,used,reset]);
+    if (!points.has(slot)||at>points.get(slot)[0]) points.set(slot,point);
   }
 }
 

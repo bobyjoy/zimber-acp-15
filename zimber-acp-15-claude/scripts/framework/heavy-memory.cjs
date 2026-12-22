@@ -211,7 +211,8 @@ function wholeConfig(args) {
   const at = npx ? (args[1] === '--no-install' ? 2 : 1) : 0
   if (npx ? args[at] !== 'vitest' : !(args[0] === 'node' && args[1] === 'node_modules/vitest/vitest.mjs')) return
   const [run, flag, config, ...rest] = args.slice(npx ? at + 1 : 2)
-  const name = /^vitest\.([\w.-]+)\.config\.ts$/.exec(config ?? '')?.[1]
+  // The plain vitest.config.ts has no NAME: it is unit.
+  const name = config === 'vitest.config.ts' ? 'unit' : /^vitest\.([\w.-]+)\.config\.ts$/.exec(config ?? '')?.[1]
   const workers = tailWorkers(rest)
   if (run === 'run' && flag === '--config' && name && workers !== undefined) return { config, name, workers }
 }
@@ -222,6 +223,17 @@ function scriptFor(args, scripts) {
   const names = Object.keys(scripts || {}).filter(name =>
     /^test:[\w:-]+$/.test(name) && scripts[name] === 'vitest run --config ' + config)
   if (names.length === 1) return names[0]
+}
+// Some files of one vitest config (npx vitest run --config vitest.NAME.config.ts a.test.ts ...; report flags and a worker count
+// allowed): never more than the whole config, so the whole one's measured peak bounds it. The generic key held the peak of whatever
+// ran last. Returns the peak keys to try, else undefined.
+function partOf(args, scripts) {
+  const files = args.filter(arg => /^[^-].*\.test\.tsx?$/.test(arg))
+  const whole = files.length && wholeConfig(args.filter(arg => !files.includes(arg)))
+  if (!whole) return
+  const script = scriptFor(args.filter(arg => !files.includes(arg)), scripts)
+  const bases = [script && [script, script], ['vitest:' + whole.name, 'vitest:' + whole.name + '@default']].filter(Boolean)
+  return { name: whole.name, keys: [...(whole.workers ? bases.map(([type]) => type + '@workers' + whole.workers) : []), ...bases.map(([, key]) => key)] }
 }
 // node --test ...: node-test:FOLDER#HASH, FOLDER the run's folder in its tree (its .git parent; . at the root), HASH ten hex
 // of the folder and the arguments but report flags, so one row's peak is its own. Undefined for any other command.
@@ -236,7 +248,9 @@ function treeRoot(dir) {
   }
 }
 function nodeTestKey(args, cwd = process.cwd()) {
-  if (args[0] !== 'node' || args[1] !== '--test' || EXCLUSIVE_WORDS.test(args.join(' '))) return
+  // watch is a flag; in a unit test's file name it says nothing. The other words still count in a file name.
+  const words = args.map(arg => /\.test\.[cm]?js$/.test(arg) ? arg.replace(/\bwatch\b/gi, '') : arg).join(' ')
+  if (args[0] !== 'node' || args[1] !== '--test' || EXCLUSIVE_WORDS.test(words)) return
   const kept = args.slice(2).filter(arg => !/^--test-reporter(?:-destination)?=/.test(arg))
   const folder = relative(treeRoot(cwd), resolve(cwd)).replaceAll('\\', '/') || '.'
   if (!/^[\w./-]+$/.test(folder)) return
@@ -271,12 +285,15 @@ function jobType(walk, args, scripts, cwd = process.cwd()) {
   }
   // acp.30 P1: a whole config with no npm script of its own (evals, drafts, owner-fixes in a track check) keys as
   // vitest:NAME, so it shares once measured; as the generic suite each such row emptied the gate first (review).
-  // A worker count keeps it generic: one key never mixes a default run with a one-worker run.
+  // One key never mixes a default run (stageHeap adds @default) with a one-worker run (the bare key, as in a sweep);
+  // another worker count stays generic.
   const whole = wholeConfig(args)
-  if (whole && whole.workers === 0) return 'vitest:' + whole.name
+  if (whole && whole.workers <= 1) return 'vitest:' + whole.name
   // acp.30 P1: a node:test row keys by its folder in the tree and a hash of its arguments (no e2e, walk, build or watch).
   const node = nodeTestKey(args, cwd)
   if (node) return node
+  // Some files of one config are a suite whatever their names say.
+  if (partOf(args, scripts)) return 'suite'
   const words = args.join(' ')
   const mode = /--experimental-build-mode (compile|generate)\b/.exec(words)
   if (mode) return 'build-' + mode[1]
@@ -319,8 +336,8 @@ function typesRun(args) {
 // A whole tsc (every typescript stage but the changed-files preflight, heavy-tsc-changes.cjs) keeps typescript@whole,
 // so its ~10 GB never becomes the light preflight's need.
 // A suite run with a worker count (--maxWorkers=N) keeps its own key, test:x@workersN, beside the default run's test:x.
-const peakKey = (type, { capMiB, part, whole, workers, dflt } = {}) =>
-  type + (whole ? '@whole' : '') + (part ? '@part' + part.replace('/', 'of') : '') + (capMiB ? '@cap' + capMiB : '') +
+const peakKey = (type, { capMiB, part, whole, workers, dflt, within } = {}) =>
+  type + (within ? '@of-' + within.name : '') + (whole ? '@whole' : '') + (part ? '@part' + part.replace('/', 'of') : '') + (capMiB ? '@cap' + capMiB : '') +
   (workers ? '@workers' + workers : '') + (dflt ? '@default' : '')
 
 // Example baselines: the largest comparable completed whole configs the source project measured (bytes).
@@ -328,14 +345,18 @@ const peakKey = (type, { capMiB, part, whole, workers, dflt } = {}) =>
 const sweepBaselines = {
   'vitest:owner-fixes': {bytes:1653366784, stopped:false, label:'example-owner-fixes-0123456789-r1', time:'2026-12-16T00:00:00.000Z'},
   'vitest:user-media': {bytes:1357430784, stopped:false, label:'example-user-media-0123456789-r2', time:'2026-12-17T00:00:00.000Z'},
-  'test:blueprints': {bytes:7588843520, stopped:false, label:'example-blueprints-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
+  'test:scenarios': {bytes:7588843520, stopped:false, label:'example-scenarios-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
   // That run was a sweep (--maxWorkers=1): its own key since the worker count joined the key.
-  'test:blueprints@workers1': {bytes:7588843520, stopped:false, label:'example-blueprints-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
+  'test:scenarios@workers1': {bytes:7588843520, stopped:false, label:'example-scenarios-0123456789-r3', time:'2026-12-17T00:00:00.000Z'},
   // The last complete whole tsc of a large checkout, the measurement the typescript key held before it was split.
   'typescript@whole': {bytes:10472169472, stopped:false, label:'example-tsc-0123456789-r4', time:'2026-12-15T00:00:00.000Z'},
 }
 function peakFor(data,type) {
-  const measured = data.peaks[type]
+  // A node:test row's key hashes its file list, so one new test file makes a new, unmeasured key: plan it from the largest
+  // measured row of the same folder. The live monitor still guards the reserve.
+  const measured = data.peaks[type] ?? (/^node-test:/.test(type) ? Object.keys(data.peaks)
+    .filter(key => key.startsWith(type.slice(0, type.indexOf('#') + 1))).map(key => data.peaks[key])
+    .sort((a, b) => needFor(b) - needFor(a))[0] : undefined)
   const baseline = sweepBaselines[type]
   return needFor(baseline) > needFor(measured) ? baseline : measured
 }
@@ -351,6 +372,7 @@ function baselineMiB(type) {
   if (/^test:/.test(type)) return 16
   return 512 // production compile/build or an unclassified exclusive command
 }
+const SUITE_DISK = /^(?:test|vitest|npm-test|node-test):/, SUITE_DISK_MIB = 1024
 function diskFree(root) {
   const {bavail,bsize} = fs.statfsSync(root)
   return bavail * bsize
@@ -361,7 +383,9 @@ function diskPlan(root, type, {data = state(root), peers = running(data), availa
   following = [], measuredMiB = process.env.ACP_DISK_GROWTH_MIB} = {}) {
   function estimate(stage) {
     const prior = data.diskPeaks?.[stage]?.bytes
-    return Math.max(baselineMiB(stage) * MiB, Number.isSafeInteger(prior) ? prior : 0)
+    // The recorded growth is the whole disk's, so an install or a new worktree beside a suite counted as the suite's own. A suite writes reports and logs, some MiB.
+    const learned = !Number.isSafeInteger(prior) ? 0 : SUITE_DISK.test(stage) && !EXCLUSIVE_WORDS.test(stage) ? Math.min(prior, SUITE_DISK_MIB * MiB) : prior
+    return Math.max(baselineMiB(stage) * MiB, learned)
   }
   const margin = bytes => Math.ceil(bytes * 1.25)
   const growth = measuredMiB === undefined
@@ -534,7 +558,7 @@ function backfill(data, job, key, peers, head, now = Date.now()) {
 async function withMemory(root, label, type, execute, free = freemem, programs = ownerCandidates, gate, disk = {}, heap = {},
   wait = {}) {
   const full = gate?.fullTypes === true && (type === 'build-types' || type === 'typescript')
-  const solo = (gate?.capacity === 'blueprints' && type === 'test:blueprints') ||
+  const solo = (gate?.capacity === 'scenarios' && type === 'test:scenarios') ||
     (gate?.capacity === 'walk-build' && ['typescript','build-compile','build-generate'].includes(type))
   let stopGiB = full || type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   // The reserve this job is admitted with when nothing measured runs (a solo job drops to 2 GiB then), kept in its
@@ -570,9 +594,12 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       // before that from the whole check or the default run (a cap, if lower).
       const own = key !== type && needFor(peakFor(data,key)) ? peakFor(data,key) : undefined
       // A default run of a no-script config (no worker flag) never plans from the one-worker sweep rows' peak of the same type.
-      const peak = heap.dflt ? own : own ?? peakFor(data,type)
+      // Some files of a config: the first measured whole run bounds them; none measured: the generic suite's peak.
+      // A config that only ever runs in part has no whole peak: its last measured part stands in, and the live floor guards it.
+      const bound = heap.within && [...heap.within.keys, peakKey(type, { within: heap.within })].map(k => peakFor(data, k)).find(needFor)
+      const peak = heap.within ? bound ?? peakFor(data, type) : heap.dflt ? own : own ?? peakFor(data,type)
       // A plan from a baseline, not a measurement under the planning key, prints and records it (the whole tsc's seed too).
-      if (own ? own !== data.peaks[key] : peak !== data.peaks[type]) job.baseline = peak
+      if (heap.within ? bound : own ? own !== data.peaks[key] : peak !== data.peaks[type]) job.baseline = peak
       job.need = needFor(peak)
       if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
       if (heap.workers && !own) console.error('gate-slot: ' + key + ' plans from ' + type + ' until it has its own peak')
@@ -588,7 +615,11 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       }
       // acp.30 P1: a measured no-script config (vitest:NAME), package suite (npm-test:PKG) or node:test row shares like a
       // test:NAME suite; unmeasured, or named e2e, playwright, walk, build or watch, it stays exclusive.
-      job.shared = !solo && SHARED_TYPE.test(type) && !EXCLUSIVE_WORDS.test(type) && job.need > 0
+      // The changed-files type check (key typescript, never a whole or a landing one) is one small process: 1.4 GiB, under 30 s
+      // in 16 runs. As an exclusive head it held the whole queue behind a one-hour suite.
+      const light = type === 'typescript' && key === 'typescript' && !full && needFor(data.peaks[type]) > 0
+      // Some files of one config (partOf) share too once that config is measured: its whole peak bounds them.
+      job.shared = !solo && (SHARED_TYPE.test(type) || !!bound || light) && !EXCLUSIVE_WORDS.test(type + ' ' + (heap.within?.name ?? '')) && job.need > 0
       const held = peers.reduce((sum, p) => sum + (p.need || 0), 0)
       const short = (extra = 0) => job.need + held + stopGiB * GiB + extra - free()
       const more = bytes => 'needs ' + (Math.ceil(bytes / GiB * 100) / 100).toFixed(2) + ' GiB more'
@@ -631,7 +662,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       // A smaller job that fits may pass tickets that wait for memory, never a ticket that is not a waiter, and
       // never the nearest lane (by queueOrder) while a measured job runs or while that lane's waiter would fit
       // (fitsAlone). acp.29: on an idle gate a nearest waiter that cannot fit keeps its place and the next chance,
-      // and the next smaller job that fits runs (20 Dec: a 15.5 GiB head held the whole queue for 20 minutes).
+      // and the next smaller job that fits runs.
       let passing = false, takeBack = 0, fill
       if (!head) {
         const rows = (ahead || []).map(ticket => waiter(root, ticket))
@@ -866,4 +897,4 @@ async function supervise(root, label, distance, start) {
 
 module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
   typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
-  WAIT_UNTIL_MAX_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, nodeTestKey }
+  WAIT_UNTIL_MAX_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, nodeTestKey, partOf }

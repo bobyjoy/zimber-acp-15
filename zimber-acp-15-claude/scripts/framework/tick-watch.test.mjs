@@ -44,7 +44,7 @@ const RULES = { wake: ['OVER '], ignore: ['^== '], seenHours: 6, maxQuietMinutes
 test('w1 wakeSetup: real block, no block, bad json, --rules and flag precedence', () => {
   const { wakeSetup } = need()
   const real = wakeSetup(REAL_SETUP)
-  assert.ok(real.wake.length >= 15 && real.ignore.length === 3)
+  assert.ok(real.wake.length >= 15 && real.ignore.length >= 3) // Was === 3; the project may add a line (703f21c062 did)
   assert.equal(real.seenHours, 6); assert.equal(real.maxQuietMinutes, 240); assert.equal(real.everyMinutes, 30)
   assert.equal(wakeSetup('# nothing here\n'), null)
   assert.throws(() => wakeSetup('## Tick wake rules (acp.33)\n\n```json\n{bad\n```\n'), (e) => !/\n/.test(e.message))

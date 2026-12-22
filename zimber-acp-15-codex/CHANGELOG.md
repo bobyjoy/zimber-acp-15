@@ -1,5 +1,23 @@
 # ACP for Codex
 
+## 2026-12-23 — Zimber ACP 16.4 (source 1.11.2-acp.36-codex)
+
+The source moves from 1.11.2-acp.35-codex to 1.11.2-acp.36-codex.
+
+- **Codex-side checker** (new folder `checker/`). Codex watches the Claude side on a half-hour timer. One script measures; a
+  model is called only when a finding clears the major-issue rule. Project values are in `settings.json`. Saves: no model tokens
+  on a quiet check.
+- **A stale weekly-usage sample no longer stops the watcher** (`weekly-usage.mjs`, `round-events.mjs`). A reading of a window that
+  has ended is not a limit, and an old cached sample logged after the rollover does not stop again. This had kept one
+  coordinator idle for a whole night.
+- **Stricter reach for test reuse** (`sweep-readers.mjs`): a strict mode counts a child process anywhere in a test's imports.
+- **Jobs a second PC sent long ago** are no longer counted as running. The wake rule for an idle second PC now matches the line the capacity watch prints.
+- As a monitor, send only major issues, each with its measured cost; the coordinator decides after checking the facts and
+  declines by default.
+- Rules in words, tools not included: the landing runs only tests whose inputs changed; dead gate receipts no longer block;
+  refusals name the next step; heavy jobs can wait for memory; an unanswered git call is asked again instead of read as "no";
+  cost is judged by waste and by size, not per plan.
+
 ## 2026-12-21 — Zimber ACP 16.3 (source 1.11.2-acp.35-codex)
 
 Two token loops fixed, one new tool set. The source moves from 1.11.2-acp.34-codex to 1.11.2-acp.35-codex.

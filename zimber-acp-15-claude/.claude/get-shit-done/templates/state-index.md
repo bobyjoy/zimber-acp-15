@@ -19,7 +19,7 @@ state is its digest (`templates/workstream-state.md`). Read contract:
 
 | id | branch | worktree | digest | roadmap | current phase | last activity |
 |----|--------|----------|--------|---------|---------------|---------------|
-| dev | dev | <REPO> | `.planning/workstreams/dev/STATE.md` | `.planning/workstreams/dev/ROADMAP.md` | 189 | YYYY-MM-DD 189-01 done |
+| dev | dev | <REPO> | `.planning/workstreams/dev/STATE.md` | `.planning/workstreams/dev/ROADMAP.md` | 12 | YYYY-MM-DD 12-01 done |
 | other-feature | other-feature | C:\other-worktree | not adopted yet: see FRAMEWORK.md | not adopted yet: see FRAMEWORK.md | 182 | YYYY-MM-DD subject |
 
 ## Shared rules

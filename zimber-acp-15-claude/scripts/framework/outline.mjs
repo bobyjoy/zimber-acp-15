@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/framework/outline.mjs — a file's outline with line ranges (phase 189, acp.4).
+// scripts/framework/outline.mjs — a file's outline with line ranges (phase 12, acp.4).
 //
 // Prints one line per entry, "start-end  level  kind  name", so a big file is read by its outline
 // first and then by narrow ranges (read-contract section 10). Kinds: preamble, function, class,

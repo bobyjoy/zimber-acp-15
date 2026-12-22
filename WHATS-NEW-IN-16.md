@@ -10,6 +10,31 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.4 (23 December 2026)
+
+Both AIs now check their own waste and each other, and the gate keeps the computer busier. The Claude half moves to
+`1.11.2-acp.36` and the Codex half to `1.11.2-acp.36-codex` (its VERSION file holds the package version, 16.4). Words used here:
+a *coordinator* is the AI session that hands out work; a *helper* is a sub-agent it starts; the *gate* is the queue that lets
+heavy test and build jobs run without running out of memory.
+
+| Change | What it does | What it saves |
+|---|---|---|
+| Self-improvement loop (`efficiency.mjs`, `self-improvement.md`, example lessons and limits) | Reads the session logs, measures waste, records a general lesson and checks later whether it worked | Finds token and time waste that nobody would look for; a fix that did not work shows up |
+| Self tick (`tools/codex-health/self-tick/`) | Every half hour: warns when the queue is stuck, when memory is free but little is running, when the other AI or its monitor is silent | Hours of an idle computer that a person would otherwise have to notice |
+| Codex-side checker (`zimber-acp-15-codex/checker/`) | Codex watches the Claude side and writes a short note only for a major problem | A quiet check costs no model tokens; minor notes, which cost more than they bring, are not sent |
+| Peer monitor rules | A note must name its measured cost; the receiver declines by default; a stalled partner is woken first | Time spent reading and polishing minor findings |
+| Gate | A few test files share the computer instead of waiting for an empty one; names like "build" in a test file no longer block the queue; planned disk use is capped | Waits of 15 to 70 minutes for checks of a minute or two |
+| Detached runs | Can wait for memory instead of failing; a dead job no longer marks a folder busy; a refusal says what to do next | Reruns and stuck folders |
+| `wait-run.mjs` | Skips a second wait sent in the same step | A full re-read of a long session |
+| Weekly usage | An outdated usage reading no longer counts as a reached limit | A night of an idle coordinator |
+| Briefing rule 20 and newest-model rule | Helpers ask for everything in one turn; the newest model generation is always used | Extra turns, each of which pays for the whole context again |
+| Installer | No longer refuses a branch because of plans that are open on the main development branch | A blocked update |
+
+Not shipped, the rules in words (the source's track tools and its knowledge-base merge script are bound to that project): the
+daily landing runs only tests whose inputs changed (in the source project 90 to 120 minutes less per landing in a replay of
+four landings); a track check runs what a change reaches and keeps earlier passes; a git call that crashed is asked again,
+never read as "no". The test configuration example formerly named for one project's browser suite is now `scenarios`.
+
 ## Version 16.3 (21 December 2026)
 
 Two token loops fixed on the Codex side, plus the monitor kit v7. The Claude half moves to `1.11.2-acp.35` and the Codex half to
@@ -181,7 +206,7 @@ branch names and in the parsing of its token ledger, its personal checkout's num
 modelled on its real lanes, tracks and trees. Making them neutral meant rewriting them, not cleaning them. Their rules are
 written out in [TEST-RULES.md, Tracks](zimber-acp-15-codex/TEST-RULES.md#tracks) and in `references/coordinator.md`, so a
 project can follow them by hand or build its own tools. The rule texts still name the source's commands, marked as not
-included. Also left out: the second-PC share sender (`oldpc-share.mjs`), bound to that project's real test files and job
+included. Also left out: the second-PC share sender (`second PC sender`), bound to that project's real test files and job
 ids.
 
 Package-only: the source's nine changelog entries (acp.16 to acp.24) are condensed into one in

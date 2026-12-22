@@ -12,7 +12,7 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    gate when it has one (`.planning/ACP-SETUP.md`): it admits a run by its measured memory peak plus a reserve, lets suites
    overlap, runs builds, walks and the slowest full browser-test configs alone, and gives the next turn to the lane closest
    to landing, so fixed memory floors and first-come order no longer apply. Never hold a slot while waiting for something else. Light work
-   (reading, editing, reviewing) never waits for memory or the gate. A small diagnostic test outside the gate (one file, or a
+   (reading, editing, reviewing) never waits for memory or the gate. A quick check never queues behind a long one. A small diagnostic test outside the gate (one file, or a
    light row of at most three) follows the project's no-slot rules (`.planning/ACP-SETUP.md`) word for word, because a
    worker ran three-file checks beside an admitted build. A test-name filter passed through the gate (vitest `-t`) holds no
    `|`, no space and no `[`, `*` or `?`, because the gate's shell globs such an argument and strips its backslashes (a
@@ -27,7 +27,8 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    `node scripts/framework/wait-run.mjs --file <exit-file>` with a Bash timeout of 180000, again after each `running:` line,
    until it prints `finished:` (the exit code); then read the log's counts. Each call blocks up to 170 s (the default
    `--max`; never a longer one) and prints one line; it keeps your context warm, which costs less than a cold restart.
-   Never a sleep, never any other check of the run.
+   Never a sleep, never any other check of the run. One wait per step, alone: waits sent together run one after another, outlive
+   the cache, and the whole context is paid for again (the script skips the second one).
 
 ## Git and files
 
@@ -71,7 +72,8 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     `.planning/ACP-SETUP.md`, checked at a plan boundary), finish the current task, commit the card, and hand back with
     FRESH-NEEDED as the first line; a fresh helper goes on from the card. A gate job you queued or started is not yours to
     wait for then: write its ticket or label and exit file into the card and hand back; the fresh helper waits for it.
-    Below the threshold you stay warm (rule 3). The
+    Below the threshold you stay warm (rule 3). A planner or checker follows the same limit without being told, and names a
+    long test run for the executor or the coordinator instead of waiting for it. The
     coordinator measures it with `node scripts/framework/usage.mjs --context` on the helper's transcript or, for a
     background helper, its harness task-output file (`<id>.output`).
 
@@ -103,6 +105,10 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     check before that takes in the home branch first (in the source project, not in this package:
     `node scripts/codex-acp/track-train.mjs --sync ID`), then runs `track-land --run ID HEAD --base REF`
     at that tree's HEAD exactly, REF the last tip.json tip or a first-parent commit (without --base it refuses: home dev).
+
+20. Few, full turns. Before a step, list what you need to know, then ask it all in one turn: several commands in one shell call,
+    independent calls side by side, exact line ranges. Every extra turn pays for your whole context again. Measured on four
+    180k executors: 50 to 60k tokens were tool results, about 80k was thinking and overhead spread over 129 to 232 small calls.
 
 ## This project's rules
 

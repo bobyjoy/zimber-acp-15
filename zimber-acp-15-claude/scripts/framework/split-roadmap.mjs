@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/framework/split-roadmap.mjs — GSD-ACP roadmap split (phase 189).
+// scripts/framework/split-roadmap.mjs — GSD-ACP roadmap split (phase 12).
 //
 // Partitions a ROADMAP.md at every H2 into three files:
 //   the roadmap INDEX (preamble, milestone one-liners, Current milestone, the Notes bullets),
@@ -255,7 +255,7 @@ export function splitRoadmap(text, { liveSet, maxLine = DEFAULT_MAX_LINE, frontm
 }
 
 // The discard test runs on the raw argument, before path.resolve: resolved, "nul" becomes
-// C:\...\nul (a real file on Windows) and "/dev/null" becomes C:\dev\null (189-04 found both).
+// C:\...\nul (a real file on Windows) and "/dev/null" becomes C:\dev\null (12-04 found both).
 function writeOut(p, arr, eol, cwd) {
   if (isDiscard(p)) return;
   const abs = path.resolve(cwd, p);

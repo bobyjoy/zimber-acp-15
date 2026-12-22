@@ -76,3 +76,19 @@ test('b4: a test importing a changed service-a file is reached; one that does no
     assert.equal(reachMeets(m.get('src/b/y.test.ts').paths,idx),'')
   } finally { r.done() }
 })
+
+test('s1: a child process in a runtime import is lenient by default and cannot-judge with strict',()=>{
+  const r=repo({'src/a/x.test.ts':"import './run'",'src/a/run.ts':"import {spawn} from 'node:child_process'\nvoid spawn",
+    'src/a/y.test.ts':"import './z'",'src/a/z.ts':'export {}'})
+  try {
+    const tests=['src/a/x.test.ts','src/a/y.test.ts'], ctx=()=>{ const c=reachContext(r.root); c.cache=join(r.root,'.cache'); return c }
+    const plain=fileReaches(r.root,tests,ctx())
+    assert.equal(plain.get('src/a/x.test.ts').always,false)
+    assert.deepEqual(plain,fileReaches(r.root,tests,ctx(),{}))
+    const strict=fileReaches(r.root,tests,ctx(),{strict:true})
+    assert.equal(strict.get('src/a/x.test.ts').always,true)
+    assert.equal(strict.get('src/a/x.test.ts').why,'child_process in src/a/run.ts')
+    assert.deepEqual(strict.get('src/a/x.test.ts').files.sort(),['src/a/run.ts','src/a/x.test.ts'])
+    assert.equal(strict.get('src/a/y.test.ts').always,false)
+  } finally { r.done() }
+})

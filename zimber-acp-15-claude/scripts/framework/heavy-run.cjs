@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
+const { partOf, withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
   require('./heavy-memory.cjs')
 const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
@@ -302,7 +302,7 @@ async function timedStage(type, execute, log = console.error) {
 }
 
 // Exclusive jobs with a smaller memory reserve. A configured lane's exact full type check runs alone with a 2 GiB
-// reserve. Its exact whole sweep of the slowest suite (`test:blueprints` in the source project) or its detached walk
+// reserve. Its exact whole sweep of the slowest suite (`test:scenarios` in the source project) or its detached walk
 // build runs alone and drops to 2 GiB only when 4 GiB will not fit. Configure lanes in ACP_SOLO_LANES, a JSON object.
 // The default grants nothing:
 //   {"fullTypes":["<lane>"],"landing":true,"suite":["<lane>"],"walkBuild":["<lane>"] or true,
@@ -330,7 +330,8 @@ const preflight = stage => {
 const stageHeap = (type, stage) =>
   (type === 'build-types' && typesRun(stage)) || (type === 'typescript' && !preflight(stage) && {whole: true}) ||
   (/^(?:test|npm-test):/.test(type) && workerCount(stage) && {workers: workerCount(stage)}) ||
-  (/^vitest:/.test(type) && !workerCount(stage) && {dflt: true}) || {}
+  (/^vitest:/.test(type) && !workerCount(stage) && {dflt: true}) ||
+  (type === 'suite' && partOf(stage) && {within: partOf(stage)}) || {}
 
 function soloConfig(env = process.env) {
   if (!env.ACP_SOLO_LANES) return {}
@@ -394,17 +395,17 @@ function soloCapacity(ticket,args,cwd=process.cwd(),scripts,trees,config=soloCon
     return
   }
   if (!lanes.suite.includes(lane)) return
-  const group = /^(\d{3,4})-blueprints-([a-f0-9]{10}-[a-z0-9]+)$/.exec(label)
+  const group = /^(\d{3,4})-scenarios-([a-f0-9]{10}-[a-z0-9]+)$/.exec(label)
   if (group?.[1] !== lane || args[1] !== 'npm.cmd' || args[2] !== 'run' ||
-      args[3] !== 'test:blueprints' || args[4] !== '--') return
+      args[3] !== 'test:scenarios' || args[4] !== '--') return
   const isolated = here !== assigned
   if (isolated && (here.slice(0,-2) !== assigned+'/.deploy-temp/sweep-'+group[2].slice(0,10) ||
       !/[a-f0-9]{2}$/.test(here))) return
-  const output = (isolated ? assigned+'/' : '') + '.deploy-temp/'+lane+'-batch-'+group[2]+'/blueprints.json'
+  const output = (isolated ? assigned+'/' : '') + '.deploy-temp/'+lane+'-batch-'+group[2]+'/scenarios.json'
   if (sweepOutput(args.slice(5)) !== output) return
   scripts ??= JSON.parse(readFileSync(join(cwd,'package.json'),'utf8')).scripts
-  if (scripts['test:blueprints'] === 'vitest run --config vitest.blueprints.config.ts' &&
-      !scripts['pretest:blueprints'] && !scripts['posttest:blueprints']) return 'blueprints'
+  if (scripts['test:scenarios'] === 'vitest run --config vitest.scenarios.config.ts' &&
+      !scripts['pretest:scenarios'] && !scripts['posttest:scenarios']) return 'scenarios'
 }
 
 async function main(args, onChild, decision, ticket) {

@@ -1,0 +1,101 @@
+{
+  "about": "Example lessons of the self-improvement loop (.claude/get-shit-done/references/self-improvement.md). Copy to .planning/LESSONS.json, keep what applies, and replace cause, evidence, before, target and since with your own measurements. The numbers here are placeholders. Status is computed by scripts/framework/efficiency.mjs, never written here.",
+  "lessons": [
+    {
+      "id": "process-fits-risk",
+      "principle": "Size the planning by risk, not by habit. Work that touches money, data, shared contracts or rendered output earns a full plan and check; anything else gets the shortest plan its builder needs and one check, and the checker writes its own findings into the plan.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "planningShare",
+      "before": 0.6,
+      "target": 0.45,
+      "layer": "rule",
+      "where": "references/coordinator.md, Reviews and evidence",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "one-wait-per-step",
+      "principle": "Waits sent together run one after another. Their sum outlives the prompt cache, and the whole context is paid for again. Send one wait, alone, per step.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "coldRereadShare",
+      "before": 0.05,
+      "target": 0.01,
+      "layer": "guard",
+      "where": "scripts/framework/wait-run.mjs",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "hand-over-before-heavy",
+      "principle": "A helper's every step pays for all it has read. When it passes the size limit, saving its card and starting fresh is cheaper than going on. Planners and checkers name long test runs for others and do not wait for them.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "oversizeShare",
+      "before": 0.1,
+      "target": 0.05,
+      "layer": "rule",
+      "where": "references/standard-brief.md",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "freeze-what-is-tested",
+      "principle": "A test result belongs to one exact input. Do not move the input while its check runs; collect changes and take them in once, before the next check.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "repeatedTestShare",
+      "before": 0.3,
+      "target": 0.1,
+      "layer": "rule",
+      "where": "references/coordinator.md, Catching up with the home",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "long-sessions-travel-light",
+      "principle": "What a long-running session loads once, it carries in every later step, even through compactions. Load large instructions in a helper, and move the coordinator to a fresh session at a quiet point when the old load is a large part of its context.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "carriedShare",
+      "before": 0.3,
+      "target": 0.15,
+      "layer": "rule",
+      "where": "references/coordinator.md, The day",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "short-work-never-queues-behind-long",
+      "principle": "A quick check that waits behind a long one stops a whole lane for almost no work. Run quick, small checks outside the heavy queue, and give the queue only what really needs it.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "shortTestWait",
+      "before": 15,
+      "target": 5,
+      "layer": "guard",
+      "where": "scripts/framework/heavy-memory.cjs; references/standard-brief.md, rule 1",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "promise-needs-a-meter",
+      "principle": "A rule that promises a result is only true while something measures it. The script that carries the rule out can pass its own tests and still do the opposite, so measure the promise on real runs, treat an empty meter as a fault, and keep looking until the causes found explain most of the number.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "checkMinutes",
+      "before": 60,
+      "target": 25,
+      "layer": "guard",
+      "where": "scripts/framework/efficiency.mjs (findings)",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "old-copies-hand-over",
+      "principle": "When a tool is replaced, its old copy hands over to the new one or refuses to run. A written rule that names the right copy does not stop anyone from using the wrong one.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "shortTestWait",
+      "before": 15,
+      "target": 5,
+      "layer": "guard",
+      "where": "the tool that was replaced",
+      "since": "2030-01-01T00:00:00Z"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"type":"object","additionalProperties":false,"properties":{"lesson":{"type":"string"},"want":{"type":"string"},"verified":{"type":"boolean"}},"required":["lesson","want","verified"]}

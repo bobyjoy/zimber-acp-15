@@ -325,13 +325,13 @@ const JOB = '0b0b0b0b-0000-4000-8000-000000000001'
 function hold(root, pid, startedAt, {job = true, slot = true} = {}) {
   const ledger = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
   mkdirSync(dirname(ledger),{recursive:true})
-  writeFileSync(ledger,JSON.stringify({peaks:{},pauses:[],peers:[],active:job ? {id:JOB,pid,label:'9999-blueprints',
-    type:'test:blueprints',startedAt,slot:'slot-1'} : null}))
+  writeFileSync(ledger,JSON.stringify({peaks:{},pauses:[],peers:[],active:job ? {id:JOB,pid,label:'9999-scenarios',
+    type:'test:scenarios',startedAt,slot:'slot-1'} : null}))
   rmSync(join(root,'slot-1'),{recursive:true,force:true})
   if (!slot) return
   mkdirSync(join(root,'slot-1'))
-  writeFileSync(join(root,'slot-1/owner'),'9999-blueprints pid=4242 winpid='+pid+' start='+startedAt+
-    ' cwd=/c/x cmd=npx vitest run --config vitest.blueprints.config.ts job='+JOB+'\n')
+  writeFileSync(join(root,'slot-1/owner'),'9999-scenarios pid=4242 winpid='+pid+' start='+startedAt+
+    ' cwd=/c/x cmd=npx vitest run --config vitest.scenarios.config.ts job='+JOB+'\n')
 }
 const iso = ms => new Date(ms).toISOString()
 const status = root => JSON.parse(readFileSync(join(root,'.deploy-temp',STATUS),'utf8'))
@@ -359,7 +359,7 @@ test('a live holder of the slot for 70 minutes never trips the breaker, by its j
   at(70)
   assert.deepEqual(order(),[second,first])
   slots.push(status(root).slot)
-  assert.deepEqual(slots,[...Array(3).fill('held by job 9999-blueprints ('+JOB+')'),'held by slot-1 9999-blueprints'])
+  assert.deepEqual(slots,[...Array(3).fill('held by job 9999-scenarios ('+JOB+')'),'held by slot-1 9999-scenarios'])
   assert.equal(JSON.parse(readFileSync(join(root,'.deploy-temp',HELD),'utf8')).heldAt,Date.now())
 })
 
@@ -403,7 +403,7 @@ test('a holder that died frees the slot from its death: its process exited',asyn
   hold(root,child.pid,stamp)
   const at=clock(t)
   at(60); assert.deepEqual(order(),[second,first]) // an hour behind a live job: priority stands
-  assert.match(status(root).slot,/^held by job 9999-blueprints \(/)
+  assert.match(status(root).slot,/^held by job 9999-scenarios \(/)
   const gone=once(child,'exit')
   child.kill()
   await gone

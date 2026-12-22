@@ -288,7 +288,7 @@ PADDED_PHASE=$(printf "%02d" ${PHASE})
 PHASE_DIR=$(ls -d .planning/phases/${PADDED_PHASE}-* .planning/phases/${PHASE}-* 2>/dev/null | head -1)
 if [ -z "$PHASE_DIR" ]; then
   # Create from the PHASE_ENTRY heading: the text after the em dash, without the trailing
-  # parenthesis, lower-kebab ("## 📋 PHASE 186 — CHAT WITH AI (...)" -> "chat-with-ai")
+  # parenthesis, lower-kebab ("## 📋 PHASE 9 — USER PROFILES (...)" -> "user-profiles")
   PHASE_NAME=$(printf '%s\n' "$PHASE_ENTRY" | sed '1!d; s/ — /\n/; s/^.*\n//; s/ (.*$//' | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]\{1,\}/-/g; s/^-//; s/-$//')
   mkdir -p ".planning/phases/${PADDED_PHASE}-${PHASE_NAME}"
   PHASE_DIR=".planning/phases/${PADDED_PHASE}-${PHASE_NAME}"

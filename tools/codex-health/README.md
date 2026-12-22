@@ -157,6 +157,14 @@ Start the tick from the monitoring session as a background command:
 bash tools/codex-health/tick.sh 1800
 ```
 
+## The Claude self tick (self-tick/)
+
+`claude-self-tick.sh` is the coordinator side's own half-hour check: memory, disk, queued runs, the gate, helpers near their
+context limit, worktrees to clean, and the efficiency audit. `stall-guard.mjs` adds CODEX STALLED, MONITOR SILENT, GATE STUCK and
+CAPACITY FREE lines; `tick-extras.cjs` says whether a second PC is busy or idle and lists failed heavy runs with no later pass.
+Settings: `ACP_MAIN_REPO`, `ACP_HOME_BRANCH`, `ACP_EXTRA_TREES`, `ACP_SECOND_PC_LINK`, `ACP_MONITOR_PREFIX`. Run it under
+`scripts/framework/tick-watch.mjs` so the model wakes only on a new line.
+
 ## Lessons from running it
 
 - **A failed turn breaks the chain.** Each tick is started by the turn the previous tick woke. On 15 December one woken turn

@@ -137,7 +137,7 @@ test('blocker uses matching evidence, separates release-only work and does not r
   assert.match(blocker({...row,tests:'TypeScript 10240 exit 0',blocker:'UI, saved TypeScript, affected full configs',
     next:'Reconcile Agent, KB, Chat. Next build alone.'},'aaa'),/^3 affected suites, isolated Next build, signed-in UI pending/);
   assert.match(blocker({...row,state:'END',next:'Parked. No new final tests until main releases.'},'aaa',[],
-    'Complete outstanding KB, build and Blueprints, then verify signed-in readers.'),/until main releases. Build and signed-in UI due/);
+    'Complete outstanding KB, build and Scenarios, then verify signed-in readers.'),/until main releases. Build and signed-in UI due/);
 });
 test('WIP is unconditional, includes every overflow phase and leaves space for changed rows and questions',()=>{
   assert.match(phaseLines({open:4,rows:[],missing:[]})[0],/coordinator only.*continue active plans/);

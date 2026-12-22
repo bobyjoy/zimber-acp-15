@@ -43,7 +43,18 @@ function atomic(file, data) {
 }
 function check(ok) { if (!ok) throw Error('Invalid detached run') }
 
-function request(args) {
+// --wait-until=ISO or --wait-hours=N: handed to each gate call, which keeps the ticket queued for memory instead of
+// refusing with 75; heavy-detached's label is unchanged, and a smaller job may pass the waiter. At most 12 hours.
+function request(given) {
+  let waitUntil
+  const args = given.filter(arg => {
+    const [, kind, value] = /^--wait-(until|hours)=(.+)$/.exec(arg) ?? []
+    if (!kind) return true
+    const at = kind === 'until' ? Date.parse(value) : Date.now() + Number(value) * 3600000
+    check(!waitUntil && at - Date.now() <= 12 * 3600000 && (kind === 'until' ? /^[\d-]+T[\d:.]+(Z|[+-]\d\d:\d\d)$/.test(value) : Number(value) > 0))
+    waitUntil = kind === 'until' ? value : new Date(at).toISOString()
+    return false
+  })
   const flag = '--protected-input='
   const protectedInput = args.at(-1)?.startsWith(flag) ? args.at(-1).slice(flag.length) : undefined
   let [mode, lane, sha, cwd, evidence, app, inngest, extra, ...rest] = protectedInput ? args.slice(0, -1) : args
@@ -78,27 +89,28 @@ function request(args) {
   }
   if (mode === 'walk') check(/^scripts\/[\w/-]+\.(sh|mjs)$/.test(extra))
   return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput, ...(heapMiB && { heapMiB }),
-    ...(part && { part }) }
+    ...(part && { part }), ...(waitUntil && { waitUntil }) }
 }
 
 function command(job) {
   const { mode, lane, label } = job
   const script = name => path.join(__dirname, name).replaceAll('\\', '/')
-  if (mode === 'build') return [script('landing-build.sh'), lane]
+  const wait = job.waitUntil ? ['--wait-until=' + job.waitUntil] : []
+  if (mode === 'build') return [script('landing-build.sh'), lane, ...wait]
   const node = ['node', '--max-old-space-size=12288']
   const next = [...node, 'node_modules/next/dist/bin/next', 'build', '--experimental-build-mode']
-  if (mode === 'walk-build') return [script('gate-slot.sh'), '--landing-build', label, '--walk-build',
+  if (mode === 'walk-build') return [script('gate-slot.sh'), ...wait, '--landing-build', label, '--walk-build',
     ...next, 'compile', '--next-stage', ...next, 'generate']
   // Keep the 12 GiB default ceiling and live guard. Size-optimized GC alone took
   // 3.52s vs 0.69s on the same 2,206-file subset of one lane. A declared --heap-mib
   // cap lowers only this checker's heap: more collection, or a loud OOM failure.
-  if (mode === 'types') return [script('gate-slot.sh'), label, 'node',
+  if (mode === 'types') return [script('gate-slot.sh'), ...wait, label, 'node',
     '--max-old-space-size=' + (job.heapMiB || HEAP_CEILING_MIB), script('next-16-typecheck.cjs'),
     ...(job.part ? ['--part', job.part] : [])]
-  if (mode === 'walk') return [script('gate-slot.sh'), '--signed-in-walk', label,
+  if (mode === 'walk') return [script('gate-slot.sh'), ...wait, '--signed-in-walk', label,
     '--next-start', 'bash', '--noprofile', '--norc', '-i']
   check(mode === 'generate')
-  return [script('gate-slot.sh'), label, ...next, 'generate']
+  return [script('gate-slot.sh'), ...wait, label, ...next, 'generate']
 }
 
 function regularFile(cwd, name) {
@@ -162,7 +174,7 @@ function checkInputs(job, head, env) {
     const build = reusableBuild({ cwd:job.cwd, buildKey:key })
     if (!build || (job.mode === 'types' && build.reusedFrom !== job.reusedFrom)) return {}
     const checkBuild = { ...build, buildKey:key }
-    return { checkBuild, checkKey:stageKey(job, head, env, checkBuild, [bash,...command({ ...job,label:'check' })]) }
+    return { checkBuild, checkKey:stageKey(job, head, env, checkBuild, [bash,...command({ ...job,label:'check',waitUntil:undefined })]) }
   } catch { return {} }
 }
 
@@ -246,6 +258,14 @@ function gateResult(job, last, startedAt) {
   if (labels.includes(last?.label) && Date.parse(last.startedAt) >= Date.parse(startedAt) &&
       Number.isInteger(last.code)) return last
 }
+// A whole types check that found no memory: say how to run it in parts. Printed only; each part is its own gate job.
+function partCommands(job) {
+  return [1, 2, 3].map(n => ['node "' + path.join(MAIN, 'scripts', 'framework', 'heavy-detached.cjs').replaceAll('\\', '/') + '" types', job.lane, job.sha,
+    '"' + job.cwd + '"', '"' + job.evidence + '-p' + n + '"', job.app, job.inngest, '--part=' + n + '/3 --heap-mib=8192',
+    ...(job.protectedInput ? ['--protected-input=' + job.protectedInput] : [])].join(' '))
+}
+const PARTS_NOTE = 'Part 1 holds all app code. Use three parts: two can run out of heap. ' +
+  'The check passed only when all three passed at this commit.'
 function finish(job, result, destination = completions) {
   const { id, label, lane, evidence } = job
   const { code, outcome } = result
@@ -264,7 +284,9 @@ function finish(job, result, destination = completions) {
     }
   } catch { /* Missing ticket evidence cannot excuse a failure. */ }
   if (result.reusedCheck) marker.reusedCheck = result.reusedCheck.id
-  atomic(path.join(evidence, 'result.json'), { ...result, ...marker })
+  const next = job.mode === 'types' && !job.part && marker.resource === 'ram' ? [...partCommands(job), PARTS_NOTE] : null
+  if (next) fs.appendFileSync(path.join(evidence, 'heavy.log'), next.join('\n') + '\n')
+  atomic(path.join(evidence, 'result.json'), { ...result, ...marker, ...(next && { next }) })
   atomic(path.join(destination, id + '.json'), marker)
   return marker
 }
@@ -470,8 +492,18 @@ function detach(commandLine) {
   return { kind, value: Number(value) >>> 0 }
 }
 
+// Only the main checkout's copy runs jobs. Started from another folder it moves there; another tree's copy says so.
+// The hint is our own text: no other error's message is ever printed, it may hold a value from .env.local.
+const MAIN = path.resolve(process.env.ACP_MAIN_REPO || root)
+function startFolder(from = root) {
+  if (from !== MAIN) throw Object.assign(Error(), { hint: 'Start it with the main checkout\'s copy: ' +
+    'node "' + path.join(MAIN, 'scripts', 'framework', 'heavy-detached.cjs') + '" ...' })
+  if (process.cwd() !== from) process.chdir(from)
+}
+
 async function main(args) {
-  check(process.platform === 'win32' && root === path.resolve(process.env.ACP_MAIN_REPO || root) && process.cwd() === root)
+  check(process.platform === 'win32')
+  startFolder()
   const supervisor = args[0] === '--supervise'
   const job = supervisor ? request(args.slice(2)) : request(args)
   if (supervisor) {
@@ -505,6 +537,6 @@ async function main(args) {
 if (require.main === module) main(process.argv.slice(2)).then(result => {
   console.log(JSON.stringify(result))
   process.exitCode = result.code ?? 0
-}, () => { console.error('Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
+}, error => { console.error(error?.hint ?? 'Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
 module.exports = { record, register, acknowledge, walkInput, command, gateResult, detach, request, verifyCheckout,
-  buildKey, reusableBuild, checkInputs }
+  buildKey, reusableBuild, checkInputs, request, startFolder }

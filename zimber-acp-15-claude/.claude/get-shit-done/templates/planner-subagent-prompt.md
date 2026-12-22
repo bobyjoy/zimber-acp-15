@@ -64,7 +64,7 @@ Before returning PLANNING COMPLETE:
 | `{phase}` | Phase prefix | `05` |
 | `{standard \| gap_closure}` | Mode flag | `standard` |
 | `{ws_id}` | `WS_ID` from the load_workstream block (read-contract.md section 2) | `dev` |
-| `{phase_entry}` | `PHASE_ENTRY`: this phase's section of `.planning/workstreams/{ws_id}/ROADMAP.md` | `## 📋 PHASE 189 — ...` |
+| `{phase_entry}` | `PHASE_ENTRY`: this phase's section of `.planning/workstreams/{ws_id}/ROADMAP.md` | `## 📋 PHASE 12 — ...` |
 
 ---
 

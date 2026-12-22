@@ -27,7 +27,7 @@ test('tracked text readers, config, unknowns, local runtime, effective env and e
   let prev
   mkdirSync(join(cwd,'.planning'))
   mkdirSync(join(cwd,'scripts/__tests__'),{recursive:true})
-  // Full Blueprints reads every tracked script, including the standalone checker and test.
+  // Full Scenarios reads every tracked script, including the standalone checker and test.
   for (const name of ['app.ts','reader.test.ts','vitest.agent.config.ts','unknown.xyz','.planning/rules.md',
     'scripts/standalone-check.mts','scripts/__tests__/standalone-check.test.mts']) {
     write(name,'file')

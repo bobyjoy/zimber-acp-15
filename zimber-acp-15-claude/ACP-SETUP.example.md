@@ -147,6 +147,10 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
 
 ## Peer monitor (references/peer-monitor.md)
 
+- Self tick (both roles): `bash <REPO>/tools/codex-health/self-tick/claude-self-tick.sh`, every 30 minutes.
+  The line below names the other coordinator's thread for the stall guard; the monitor's folders are
+  `<HOME>/.codex/claude-side-check-*` (or set `ACP_MONITOR_PREFIX`).
+  stall-guard thread: <THREAD_ID>
 - The monitor's checker: `<REPO>/tools/codex-health/` (digest.sh, rules.json, tokloops.mjs, fixwatch.mjs, CHECKLIST.md, dig/).
   Runtime state: `<REPO>/.deploy-temp/claude-codex-check/` (measures.json, fixwatch-state.json, NEXT-CHECK.md, the tick log).
 - The coordinator's thread: pass its id as an argument, or set `CODEX_COORDINATOR_THREAD` (the top-level thread whose user

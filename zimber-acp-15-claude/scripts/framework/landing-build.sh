@@ -10,7 +10,7 @@ export TEST_MODE=true NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=--max-old-space-siz
 
 # heavy-run checks changed inputs first, under the same reservation. Next
 # 16.1.6 skips type checking in both split modes, so keep the full check.
-bash "$framework/gate-slot.sh" --landing-build "$lane-split-$sha" \
+bash "$framework/gate-slot.sh" ${2:+"$2"} --landing-build "$lane-split-$sha" \
   node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode compile \
   --next-stage node --max-old-space-size=12288 "$framework/next-16-typecheck.cjs" \
   --next-stage node --max-old-space-size=12288 node_modules/next/dist/bin/next build --experimental-build-mode generate

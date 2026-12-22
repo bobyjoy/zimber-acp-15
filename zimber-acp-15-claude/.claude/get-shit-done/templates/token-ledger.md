@@ -32,7 +32,7 @@ One row per plan, appended by the orchestrator. Unknown cells are "?", never gue
 
 | pair | baseline plans | measured plans | baseline tok/plan | measured tok/plan | change | notes |
 |------|----------------|----------------|-------------------|-------------------|--------|-------|
-| read contract (189) | 187-34, 187-35 | 187-37, 187-42 | ? | ? | ? | same models; all four roles summed per plan |
+| read contract (12) | 10-34, 10-35 | 10-37, 10-42 | ? | ? | ? | same models; all four roles summed per plan |
 ```
 
 ---

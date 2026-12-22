@@ -40,14 +40,19 @@ Model profiles control which Claude model each GSD agent uses. This allows balan
 
 (decision details omitted).
 
-- **Sonnet 5.5 executes, and only executes:** gsd-executor and its continuations, mergers, and gate-only or sweep runners.
-- **Opus 5.5 does everything else:** gsd-planner, gsd-plan-checker, gsd-verifier, the researchers, gsd-debugger,
+- **Always the newest generation**: the rule names no fixed version. The words opus and sonnet mean the newest one the installed Claude Code knows, so an old
+  program or a session opened before an update still runs the old model: read the model line of its transcript, never assume. A helper
+  of the same family as its chat gets the chat's exact version (docs sub-agents.md): a chat on an older Opus starts only helpers on that older version
+  until the owner switches the chat with /model opus. A
+  worker on another PC gets the full model name.
+- **Sonnet executes, and only executes:** gsd-executor and its continuations, mergers, and gate-only or sweep runners.
+- **Opus does everything else:** gsd-planner, gsd-plan-checker, gsd-verifier, the researchers, gsd-debugger,
   gsd-integration-checker, gsd-research-synthesizer, gsd-codebase-mapper, fact-sheet scouts, and any review, diagnosis or
   analysis agent. There is no Sonnet planner, small phase or not. Fable is used only to write model-facing text (below).
 - **FFmpeg and render work runs on Opus as a whole** : any plan touching FFmpeg or the render
   tooling runs on Opus, executor included.
 - The model is passed on every spawn; an omitted model inherits the session's.
-- **Model-facing text is written by Opus 5.5 at least, never Sonnet** ((decision details omitted)).
+- **Model-facing text is written by the newest Opus at least, never Sonnet** ((decision details omitted)).
   This covers Admin prompt rows, the planning agent, chat, MCP, agent and pipeline texts, and KB prose a model reads. A complicated or
   problematic text (failed tests, or two or more revision rounds) is written by Fable 5.2 (`fable`), or Opus if Fable is
   unavailable: the one GSD use of Fable. The words go into the plan verbatim, or an Opus or Fable pass writes them before any
@@ -58,7 +63,7 @@ Model profiles control which Claude model each GSD agent uses. This allows balan
   small-phase planner with a fact sheet; before that this section said Opus executes, verifies
   and checks; until 2026-09-26 the coordinator overrode the planner to Fable ("Fable plans, Opus executes");
   acp.3 as first committed left the checker on the column's sonnet; the owner corrected it the same day;
-  189-08 moved the column rows (here, plan-phase.md and verify-work.md) to opus.
+  12-08 moved the column rows (here, plan-phase.md and verify-work.md) to opus.
 
 ## Resolution Logic
 

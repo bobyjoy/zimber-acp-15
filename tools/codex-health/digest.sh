@@ -18,7 +18,7 @@ cd "$REPO" || exit 1
 G="git --no-optional-locks"                              # a plain git status takes the index lock a worker may need
 NODE_NO_WARNINGS=1 timeout 300 node "$SP/coord-health.cjs" "$COORD" > "$D/health-full.txt" 2>&1
 echo "== CODEX CHECK DIGEST $(date +%H:%M) (full: $D/health-full.txt) =="
-grep -a -E "^(LAST SAID|OWNER QUESTIONS|CHAT QUESTIONS|BOARD NOW|SECOND PC|OLD PC|MEMORY free|LAST LANDING|QUEUED|EFFICIENCY)" "$D/health-full.txt" | cut -c1-260
+grep -a -E "^(LAST SAID|OWNER QUESTIONS|CHAT QUESTIONS|BOARD NOW|SECOND PC|MEMORY free|LAST LANDING|QUEUED|EFFICIENCY)" "$D/health-full.txt" | cut -c1-260
 grep -a -E "^OWNER QUESTIONS open [1-9]|OPEN [1-9]" "$D/health-full.txt" >/dev/null && echo "ALARM-OWNER a question to the owner is open"
 B=$(grep -a -oE "BOARD NOW [0-9]+ lines" "$D/health-full.txt" | grep -oE "[0-9]+"); [ -n "$B" ] && [ "$B" -gt 60 ] && echo "ALARM-BOARD the NOW board is over its 60-line limit"
 BOARD="${ACP_TRACKS_BOARD:-.planning/TRACKS.md}"

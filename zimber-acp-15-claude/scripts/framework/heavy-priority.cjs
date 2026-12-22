@@ -12,7 +12,7 @@ const { holder, START_TTL_MS } = require('./heavy-memory.cjs')
 // from then; never earlier than the head's ticket), and with no such record at
 // the first look that found the slot free (freeSince), never at the ticket
 // time: a hold nobody observed must not count as a stall. So a long healthy job
-// (a Blueprints group over an hour) never voids priority. Holders are judged
+// (a Scenarios group over an hour) never voids priority. Holders are judged
 // by the gate's own readers (heavy-memory.cjs holder: the ledger's live jobs,
 // gate-slot.sh's slot owners, START_SLACK_MS). Every priority copy reads and
 // writes the same record (HELD), so they agree on the moment it trips.

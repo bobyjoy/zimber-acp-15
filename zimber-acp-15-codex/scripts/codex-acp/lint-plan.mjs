@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/codex-acp/lint-plan.mjs — GSD-ACP plan lint (phase 189, acp.4; phase_kind: feature, acp.8; pin_retakes, acp.9).
+// scripts/codex-acp/lint-plan.mjs — GSD-ACP plan lint (phase 12, acp.4; phase_kind: feature, acp.8; pin_retakes, acp.9).
 //
 // The deterministic checks plan-phase runs (its step 9b) on every new or revised plan before
 // the plan checker: frontmatter keys, the file and task counts, the files each task names,
@@ -1311,7 +1311,7 @@ function selfTest(out, err) {
     // firstCommit stub: notes/old.md was first committed before the latest row (2026-12-03), new-approach.md after; plans are new.
     const FC = (abs) => (/notes[\\/]old\.md$/.test(abs) ? '2026-11-01' : /notes[\\/]new-approach\.md$/.test(abs) ? '2026-12-05' : '');
     const BASE = countLines(fixture());
-    // For the probe: a .each file, and a loop-made test shaped as svg-label-and-bar.187-45.test.mjs:377-384.
+    // For the probe: a .each file, and a loop-made test shaped as a .each file.
     write('tests/each.test.mjs', ["import test from 'node:test';", "test.each([[1], [2]])('case %i', () => {});",
       "test('one', () => {});"].join('\n') + '\n');
     write('tests/loop.test.mjs', ["import test from 'node:test';", "const CASES = ['a', 'b'];", 'for (const c of CASES) {',

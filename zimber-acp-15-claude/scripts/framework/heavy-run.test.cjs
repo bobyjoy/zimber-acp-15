@@ -47,16 +47,16 @@ function ledger(t, data) {
   return { root, load: () => JSON.parse(readFileSync(file)) }
 }
 
-test('solo capacity matches only configured lanes’ full original Blueprints sweeps and every lane’s detached walk build', () => {
-  const scripts = {'test:blueprints':'vitest run --config vitest.blueprints.config.ts'}
+test('solo capacity matches only configured lanes’ full original Scenarios sweeps and every lane’s detached walk build', () => {
+  const scripts = {'test:scenarios':'vitest run --config vitest.scenarios.config.ts'}
   for (const [lane,tree] of Object.entries({701:801,702:802,703:803,704:804})) {
     const cwd='C:/lanes/acp-lane-'+tree, group='0123456789-mxr41dzp'
-    const ticket={lane,label:lane+'-blueprints-'+group}
-    const args=['bash','npm.cmd','run','test:blueprints','--','--no-cache','--allowOnly=false',
+    const ticket={lane,label:lane+'-scenarios-'+group}
+    const args=['bash','npm.cmd','run','test:scenarios','--','--no-cache','--allowOnly=false',
       '--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
-    const output='.deploy-temp/'+lane+'-batch-'+group+'/blueprints.json'
+    const output='.deploy-temp/'+lane+'-batch-'+group+'/scenarios.json'
     const original=[...args,'--outputFile.json='+output]
-    const allowed=lane==='704' ? undefined : 'blueprints'
+    const allowed=lane==='704' ? undefined : 'scenarios'
     assert.equal(solo(ticket,original,cwd,scripts),allowed)
     const detached=cwd+'/.deploy-temp/sweep-0123456789ab'
     const isolated=[...args,'--outputFile.json='+cwd+'/'+output]
@@ -64,10 +64,10 @@ test('solo capacity matches only configured lanes’ full original Blueprints sw
     assert.equal(solo(ticket,isolated,detached+'0',scripts),undefined)
     assert.equal(solo(ticket,original,'C:/main-repo',scripts),undefined)
     assert.equal(solo({...ticket,label:ticket.label+'x'},original,cwd,scripts),undefined)
-    for (const change of [{'test:blueprints':'echo bad'},{'pretest:blueprints':'echo bad'},{'posttest:blueprints':'echo bad'}])
+    for (const change of [{'test:scenarios':'echo bad'},{'pretest:scenarios':'echo bad'},{'posttest:scenarios':'echo bad'}])
       assert.equal(solo(ticket,original,cwd,{...scripts,...change}),undefined)
     for (const bad of [[...original,'--watch'],['bash','bash','-c',original.join(' ')],
-      original.map(a=>a.replace('test:blueprints','test:blueprints:b')),original.map(a=>a.replace('Workers=1','Workers=2'))])
+      original.map(a=>a.replace('test:scenarios','test:scenarios:b')),original.map(a=>a.replace('Workers=1','Workers=2'))])
       assert.equal(solo(ticket,bad,cwd,scripts),undefined)
     const walk={lane,parent:'cccccccc-dddd-4eee-8fff-000000000000',label:lane+'-walk-build-0123456789-cccccccc'}
     const next=['node','--max-old-space-size=12288','node_modules/next/dist/bin/next','build','--experimental-build-mode']
@@ -92,13 +92,13 @@ test('solo capacity matches only configured lanes’ full original Blueprints sw
     const walk={lane,parent,label:lane+'-walk-build-0123456789-cccccccc'}
     assert.equal(solo(walk,stages,'C:/lanes/acp-lane-'+tree),'walk-build')
     assert.equal(solo(walk,stages,'C:/lanes/acp-lane-802'),undefined)
-    const output='.deploy-temp/'+lane+'-batch-0123456789-mxr41dzp/blueprints.json'
-    const sweep=['bash','npm.cmd','run','test:blueprints','--','--no-cache','--allowOnly=false','--maxWorkers=1',
+    const output='.deploy-temp/'+lane+'-batch-0123456789-mxr41dzp/scenarios.json'
+    const sweep=['bash','npm.cmd','run','test:scenarios','--','--no-cache','--allowOnly=false','--maxWorkers=1',
       '--testTimeout=240000','--reporter=default','--reporter=json','--outputFile.json='+output]
-    assert.equal(solo({lane,label:lane+'-blueprints-0123456789-mxr41dzp'},sweep,'C:/lanes/acp-lane-'+tree,scripts),undefined)
+    assert.equal(solo({lane,label:lane+'-scenarios-0123456789-mxr41dzp'},sweep,'C:/lanes/acp-lane-'+tree,scripts),undefined)
     // the same command on a suite lane does qualify, so the refusal above is the lane rule
-    assert.equal(solo({lane:'702',label:'702-blueprints-0123456789-mxr41dzp'},
-      sweep.map(x=>x.replace(lane+'-batch','702-batch')),'C:/lanes/acp-lane-802',scripts),'blueprints')
+    assert.equal(solo({lane:'702',label:'702-scenarios-0123456789-mxr41dzp'},
+      sweep.map(x=>x.replace(lane+'-batch','702-batch')),'C:/lanes/acp-lane-802',scripts),'scenarios')
   }
   // A lane without a tree of its own, a real tree outside the list, or a missing label gets nothing.
   assert.equal(solo({lane:'799',parent,label:'799-walk-build-0123456789-cccccccc'},stages,'C:/lanes/acp-lane-799'),undefined)
@@ -114,16 +114,16 @@ test('a landing lane listed in suite runs its whole sweep solo in its landing tr
   // The tree comes from the landing card (laneTrees); injected here as the cards hold it.
   const trees = new Map([['9101',821],['9102',822]]); trees.landing = ['9101']
   const config = {...lanes, suite:[...lanes.suite,'9101']}
-  const scripts = {'test:blueprints':'vitest run --config vitest.blueprints.config.ts'}
-  const sweep = lane => ['bash','npm.cmd','run','test:blueprints','--','--no-cache','--allowOnly=false','--maxWorkers=1',
+  const scripts = {'test:scenarios':'vitest run --config vitest.scenarios.config.ts'}
+  const sweep = lane => ['bash','npm.cmd','run','test:scenarios','--','--no-cache','--allowOnly=false','--maxWorkers=1',
     '--testTimeout=240000','--reporter=default','--reporter=json',
-    '--outputFile.json=.deploy-temp/'+lane+'-batch-0123456789-mxr41dzp/blueprints.json']
-  const ticket = lane => ({lane,label:lane+'-blueprints-0123456789-mxr41dzp'})
-  assert.equal(solo(ticket('9101'),sweep('9101'),'C:/lanes/acp-lane-821',scripts,trees,config),'blueprints')
+    '--outputFile.json=.deploy-temp/'+lane+'-batch-0123456789-mxr41dzp/scenarios.json']
+  const ticket = lane => ({lane,label:lane+'-scenarios-0123456789-mxr41dzp'})
+  assert.equal(solo(ticket('9101'),sweep('9101'),'C:/lanes/acp-lane-821',scripts,trees,config),'scenarios')
   // the same label in another tree, or another lane's label in its own tree, gets nothing
   assert.equal(solo(ticket('9101'),sweep('9101'),'C:/lanes/acp-lane-822',scripts,trees,config),undefined)
   assert.equal(solo(ticket('9102'),sweep('9102'),'C:/lanes/acp-lane-822',scripts,trees,config),undefined)
-  assert.equal(solo({lane:'9101',label:'9102-blueprints-0123456789-mxr41dzp'},sweep('9101'),
+  assert.equal(solo({lane:'9101',label:'9102-scenarios-0123456789-mxr41dzp'},sweep('9101'),
     'C:/lanes/acp-lane-821',scripts,trees,config),undefined)
   // not listed in suite: nothing
   assert.equal(solo(ticket('9101'),sweep('9101'),'C:/lanes/acp-lane-821',scripts,trees,lanes),undefined)
@@ -131,9 +131,9 @@ test('a landing lane listed in suite runs its whole sweep solo in its landing tr
 
 test('solo capacity uses 4 GiB when possible and 2 GiB only on shortfall, never without a peak or with peers', async t => {
   const GiB=1024**3
-  for (const type of ['test:blueprints','typescript','build-compile','build-generate']) {
-    const capacity=type==='test:blueprints'?'blueprints':'walk-build'
-    const need=type==='test:blueprints'?7588843520:1100
+  for (const type of ['test:scenarios','typescript','build-compile','build-generate']) {
+    const capacity=type==='test:scenarios'?'scenarios':'walk-build'
+    const need=type==='test:scenarios'?7588843520:1100
     const {root,load}=ledger(t,{peaks:{[type]:{bytes:1000,stopped:true},'test:a':{bytes:100}}})
     const gate={capacity,ready:()=>true,enter(){}}
     const attempt=(free,fn=assert.fail)=>withMemory(root,'solo',type,fn,()=>free,()=>'',gate)
@@ -154,7 +154,7 @@ test('solo capacity uses 4 GiB when possible and 2 GiB only on shortfall, never 
       return 0
     },()=>boundary*6),0)
     assert.equal(await withMemory(root,'regular',type,assert.fail,()=>need+4*GiB-1,()=>''),75)
-    if (type!=='test:blueprints') {
+    if (type!=='test:scenarios') {
       const empty=ledger(t,{peaks:{}})
       await assert.rejects(withMemory(empty.root,'empty',type,assert.fail,()=>boundary*6,()=>'',gate),/measured peak/)
     }

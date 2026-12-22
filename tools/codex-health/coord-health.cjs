@@ -164,9 +164,11 @@ try {
 const link = SECOND_PC_LINK;
 const sent = fs.existsSync(link + "/jobs-sent") ? fs.readdirSync(link + "/jobs-sent").filter((n) => fs.statSync(path.join(link, "jobs-sent", n)).mtimeMs > START_MS) : [];
 const results = fs.existsSync(link + "/results") ? fs.readdirSync(link + "/results") : [];
-const runningSecond = sent.filter((n) => !results.some((r) => r.startsWith(n.replace(/\.[^.]+$/, "")) && r.endsWith(".exit")));
+// running = sent in the last 2 hours with no .exit yet: an older job without an .exit file is history, not a live job
+const runningSecond = sent.filter((n) => fs.statSync(path.join(link, "jobs-sent", n)).mtimeMs > Date.now() - 2 * 3600e3 && !results.some((r) => r.startsWith(n.replace(/\.[^.]+$/, "")) && r.endsWith(".exit")));
+const lastResult = results.length ? Math.max(...results.map((r) => fs.statSync(path.join(link, "results", r)).mtimeMs)) : 0;
 let hb = ""; try { hb = fs.readFileSync(link + "/heartbeat-secondpc.txt", "utf8").split(/\s+/)[0]; } catch {}
-console.log(`SECOND PC heartbeat ${hb ? hm(Date.parse(hb)) : "?"} | jobs sent since ${hm(START_MS)}: ${sent.length}, still running ${runningSecond.length}${sent.length ? " -> " + sent.slice(-5).join(", ") : ""}`);
+console.log(`SECOND PC heartbeat ${hb ? hm(Date.parse(hb)) : "?"} | jobs sent since ${hm(START_MS)}: ${sent.length}, still running ${runningSecond.length}, last result ${lastResult ? hm(lastResult) : "?"}${sent.length ? " -> " + sent.slice(-5).join(", ") : ""}`);
 try {
   const ps = cp.execFileSync("powershell", ["-NoProfile", "-Command", "$o=Get-CimInstance Win32_OperatingSystem; '{0:N1}' -f ($o.FreePhysicalMemory/1MB); (Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'vitest|playwright|next build|tsc|jest|kb:build' } | ForEach-Object { ($_.CommandLine -replace '.*node(\\.exe)?\"?\\s+','').Substring(0,[Math]::Min(70,($_.CommandLine -replace '.*node(\\.exe)?\"?\\s+','').Length)) }) -join ' | '"], { encoding: "utf8" }).trim().split(/\r?\n/);
   console.log(`MEMORY free ${ps[0]} GiB | heavy runs now: ${ps.slice(1).join(" ") || "none"}`);

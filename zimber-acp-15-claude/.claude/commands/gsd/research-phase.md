@@ -86,7 +86,7 @@ PHASE_ENTRY=$(awk -v n="$PHASE" 'BEGIN{p=0} /^## /{p=($0 ~ ("PHASE " n "([^0-9.]
 ```
 
 ```bash
-# Headings read "## 📋 PHASE 188 — TITLE"; there are no "Phase N:" headings.
+# Headings read "## 📋 PHASE 11 — TITLE"; there are no "Phase N:" headings.
 [ -n "$PHASE_ENTRY" ] || grep '^## ' "$WS_DIR/ROADMAP.md"
 ```
 

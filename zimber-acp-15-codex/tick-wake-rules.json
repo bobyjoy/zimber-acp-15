@@ -9,7 +9,7 @@
     "^ALARM ",
     "^TRACKS: UNKNOWN",
     "^CAPACITY \\S+ open decision",
-    "^LOAD .* \\| OLD PC IDLE — check waiting suites [0-9]{3,4}(?:,[0-9]{3,4})*$",
+    "^LOAD .* \\| SECOND PC IDLE — check waiting suites [0-9]{3,4}(?:,[0-9]{3,4})*$",
     "^CTX 60m .* \\| REFILL NOW$",
     "\\bland now\\b",
     "^CONFLICTS ",

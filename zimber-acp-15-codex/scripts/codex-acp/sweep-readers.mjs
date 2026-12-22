@@ -69,12 +69,14 @@ function selection(config,text) {
   if (!imports.includes('{defineConfig} vitest/config') ||
       imports.some(s=>!['{defineConfig} vitest/config','path node:path'].includes(s))) throw Error('config imports')
   const {test,resolve}=properties(last.expression.arguments[0],['test','resolve'])
-  const {environment,include,testTimeout,fileParallelism,pool}=properties(test,
-    ['environment','include','testTimeout','fileParallelism','pool'])
+  const {environment,include,testTimeout,fileParallelism,pool,execArgv}=properties(test,
+    ['environment','include','testTimeout','fileParallelism','pool','execArgv'])
   if (!environment || !ts.isStringLiteral(environment) || environment.text!=='node' ||
       testTimeout && !ts.isNumericLiteral(testTimeout) ||
       pool && (!ts.isStringLiteral(pool) || pool.text!=='forks') ||
       fileParallelism && !['true','false'].includes(fileParallelism.getText()) ||
+      // A heap size changes no selection; any other worker argument stays unknown.
+      execArgv && (!ts.isArrayLiteralExpression(execArgv) || execArgv.elements.some(e=>!ts.isStringLiteral(e) || !/^--max-old-space-size=\d+$/.test(e.text))) ||
       !include || !ts.isArrayLiteralExpression(include) || !include.elements.length)
     throw Error('unknown config values')
   const aliases=new Map()
@@ -651,7 +653,8 @@ function prepare(ctx,roots) {
 
 // The reach of many test files at once: path -> {paths, always, why}. paths holds the closure's files, literal read
 // paths and folder prefixes (ending in /); a changed path meets the reach when it equals one or lies under one.
-export function fileReaches(root,testFiles,ctx=reachContext(root)) {
+// strict (for a landing that keeps earlier passes): a child process counts anywhere in the closure, and files lists the closure itself.
+export function fileReaches(root,testFiles,ctx=reachContext(root),{strict=false}={}) {
   prepare(ctx,testFiles)
   const result=new Map()
   for (const testFile of testFiles) {
@@ -666,7 +669,7 @@ export function fileReaches(root,testFiles,ctx=reachContext(root)) {
       const facts=ctx.facts.get(file)
       for (const reason of facts.always) {
         if (file===testFile) why.push(reason)
-        else if (!PROCESS_REASONS.has(reason) || TEST_HELPER.test(file)) why.push(reason+' in '+file)
+        else if (strict || !PROCESS_REASONS.has(reason) || TEST_HELPER.test(file)) why.push(reason+' in '+file)
       }
       for (const read of facts.reads) paths.add(read)
       for (const dir of facts.dirs) paths.add(dir+'/')
@@ -675,8 +678,12 @@ export function fileReaches(root,testFiles,ctx=reachContext(root)) {
         for (const name of candidates) paths.add(name)
       }
     }
-    result.set(testFile,{paths:[...paths].sort(),always:why.length>0,
-      why:why.slice(0,3).join('; ')+(why.length>3 ? '; '+(why.length-3)+' more' : '')})
+    // near: the test file, what it reads itself and what it imports itself (not what those import).
+    const own=ctx.facts.get(testFile)
+    const near=[testFile,path.dirname(testFile)+'/__snapshots__/',...own.reads,...own.dirs.map(d=>d+'/'),
+      ...edgesOf(ctx,testFile).flatMap(e=>[...e.targets,...e.candidates])]
+    result.set(testFile,{paths:[...paths].sort(),near,always:why.length>0,
+      why:why.slice(0,3).join('; ')+(why.length>3 ? '; '+(why.length-3)+' more' : ''),...(strict ? {files:[...seen]} : {})})
   }
   return result
 }

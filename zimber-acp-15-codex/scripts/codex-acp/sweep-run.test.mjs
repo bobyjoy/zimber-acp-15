@@ -7,16 +7,16 @@ import {localGroups, chain, testEnv, checkSweepDisk, ledgerRun} from './sweep-ru
 import {assess} from './acceptance.mjs'
 
 // The original project's package.json scripts this test needs (a fixture, so the test runs without the app).
-const scripts = {'test:blueprints':'vitest run --config vitest.blueprints.config.ts',
-  'test:blueprints:b':'vitest run --config vitest.blueprints-b.config.ts','test:agent':'vitest run --config vitest.agent.config.ts'}
+const scripts = {'test:scenarios':'vitest run --config vitest.scenarios.config.ts',
+  'test:scenarios:b':'vitest run --config vitest.scenarios-b.config.ts','test:agent':'vitest run --config vitest.agent.config.ts'}
 const mainPc = id => ({id, mainPcSeconds:10})
-const plan = {sets:[mainPc('blueprints'), mainPc('agent+blueprints-b'), mainPc('owner-fixes'),
+const plan = {sets:[mainPc('scenarios'), mainPc('agent+scenarios-b'), mainPc('owner-fixes'),
   {id:'drafts+model-tiers',secondPcSeconds:100}]}
 
-test('chains original local scripts only, preserving whole groups with full Blueprints last', () => {
+test('chains original local scripts only, preserving whole groups with full Scenarios last', () => {
   const {commands, secondPc} = localGroups(plan,scripts)
   assert.deepEqual(secondPc,['drafts+model-tiers'])
-  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:blueprints:b','vitest:owner-fixes','test:blueprints'])
+  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:scenarios:b','vitest:owner-fixes','test:scenarios'])
   assert.deepEqual(commands[0].args,['npm.cmd','run','test:agent','--'])
   assert.deepEqual(commands[2].args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.owner-fixes.config.ts'])
   const [user] = localGroups({sets:[mainPc('user-media')]},scripts).commands
@@ -36,8 +36,8 @@ test('the gate keys a sweep run by its worker count and the receipt reads the pe
     const type = jobType(false,argv)
     return [type,peakKey(type,stageHeap(type,argv))]
   })
-  assert.deepEqual(keys,[['test:agent','test:agent@workers1'],['test:blueprints:b','test:blueprints:b@workers1'],
-    ['vitest:owner-fixes','vitest:owner-fixes'],['test:blueprints','test:blueprints@workers1']])
+  assert.deepEqual(keys,[['test:agent','test:agent@workers1'],['test:scenarios:b','test:scenarios:b@workers1'],
+    ['vitest:owner-fixes','vitest:owner-fixes'],['test:scenarios','test:scenarios@workers1']])
   const label = '624-agent-abcdef0123-mxr41dzp', peak = {bytes:1000, stopped:false, label}
   const job = {label, type:'test:agent', peakKey:'test:agent@workers1', code:0}
   const command = ['bash','gate',label,'npm.cmd','run','test:agent','--','--maxWorkers=1']
@@ -54,7 +54,7 @@ test('the gate keys a sweep run by its worker count and the receipt reads the pe
 })
 
 test('rejects arbitrary commands, lifecycle hooks and partial or overlapping sets before launching', () => {
-  for (const id of ['agent && exit','../other','e2e:window','agent+','blueprints+agent','agent+agent'])
+  for (const id of ['agent && exit','../other','e2e:window','agent+','scenarios+agent','agent+agent'])
     assert.throws(()=>localGroups({sets:[mainPc(id)]},scripts))
   assert.throws(()=>localGroups({sets:[...plan.sets,mainPc('drafts')]},scripts),/Overlapping/)
   for (const key of ['test:agent','pretest:agent','posttest:agent'])
@@ -83,19 +83,19 @@ test('preflight uses the live gate budget and a refusal is never ACCEPT work', (
   assert.throws(()=>chain([{},{}],'group',()=>denied,assert.fail),/disk short 4096 bytes/)
 })
 test('only development selects sets, both modes reuse complete configs without duplicating ACCEPT time',()=>{
-  const ids = ['agent+blueprints-b']
+  const ids = ['agent+scenarios-b']
   assert.throws(()=>localGroups(plan,scripts,'--run',ids))
   assert.throws(()=>localGroups(plan,scripts,'--dev',['agent']))
   const {commands} = localGroups(plan,scripts,'--dev',ids)
-  assert.deepEqual(commands.map(c=>c.name),['agent','blueprints-b'])
+  assert.deepEqual(commands.map(c=>c.name),['agent','scenarios-b'])
   const calls = [],rows = []
   const run = c=>{calls.push(c.name);return one}
   const hit = c=>c.name==='agent'
   assert.equal(chain(commands,'id',run,row=>rows.push(row),'--dev',hit),0)
-  assert.deepEqual(calls,['blueprints-b'])
+  assert.deepEqual(calls,['scenarios-b'])
   assert.equal(rows.length,0)
   assert.equal(chain(commands,'id',run,row=>rows.push(row),undefined,hit),0)
-  assert.deepEqual(calls,['blueprints-b','blueprints-b'])
+  assert.deepEqual(calls,['scenarios-b','scenarios-b'])
   assert.equal(rows.length,1)
   assert.equal(chain(localGroups(plan,scripts).commands,'id',assert.fail,assert.fail,'--run',()=>true),0)
   assert.equal(chain(commands,'id',()=>({...one,exit:1,success:false}),()=>{},'--run',hit),1)

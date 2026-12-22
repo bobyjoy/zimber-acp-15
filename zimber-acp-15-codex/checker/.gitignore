@@ -1,0 +1,9 @@
+settings.json
+state.json
+snapshot-*.json
+window-*.json
+runs.jsonl
+last-run.json
+STATUS*.md
+FIXES.md
+NEXT-CHECK.md

@@ -496,7 +496,7 @@ Plans with `autonomous: false` require user interaction.
 Resume relies on Claude Code's internal serialization which breaks with parallel tool calls: a parallel wave never
 answers by message. A subagent's cache lives 5 minutes, so a message to a colder agent first re-writes its whole
 context, and four whole plans continued by message cost about 45% more than fresh agents from the card would
-(189-ACP6-RESEARCH.md, table G).
+(12-ACP6-RESEARCH.md, table G).
 
 **Checkpoint in parallel context:**
 If a plan in a parallel wave has a checkpoint:

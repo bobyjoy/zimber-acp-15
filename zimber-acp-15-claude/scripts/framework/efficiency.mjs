@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+// scripts/framework/efficiency.mjs - GSD-ACP self-improvement loop: measure this side's own work, find the causes, judge the lessons.
+// Rules: .claude/get-shit-done/references/self-improvement.md. No limit, lane, phase or path of a project is written here: the
+// project's numbers live in .planning/acp-limits.json and its lessons in .planning/LESSONS.json.
+//   node scripts/framework/efficiency.mjs [--since ISO | --hours N | --due N] [--record] [--json]   the audit (default: 4 hours)
+//   --due N: only when the last recorded audit is N hours old, over the time since it; else prints nothing
+//   node scripts/framework/efficiency.mjs --lint                                          check the lessons file only
+// --record appends the audit to the history file; only recorded audits move a lesson's status.
+// Read-only on transcripts, prints no message text. Node 22 ESM, builtins only.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
+
+export const DEFAULTS = {
+  transcripts: [], // folder names under ~/.claude/projects; empty = the folder of this checkout
+  testRows: null, // a folder of *.gate.json receipts, or null
+  checkLabel: '^(.+-reach-[0-9a-f]{7,40})-', // the part of a receipt label that names one check of one version
+  history: '.deploy-temp/efficiency/history.jsonl',
+  prices: { opus: [4, 0.2, 20], sonnet: [2, 0.1, 10], haiku: [0.1, 0.01, 0.5], fable: [8, 0.2, 40] }, // input, cache read, output per MTok
+  roles: [ // first match wins, first on the agent type, then on the description
+    ['planning', 'planner|plan-checker|roadmapper|^(plan|check|re-?check|confirm|revis|outline|judge)\\b|\\b(re-?check|revision|confirm check|round \\d)'],
+    ['review', 'verifier|integration-checker|\\b(review|audit)'],
+    ['building', 'executor|debugger|^(execute|continue|build|finish|fix|implement)\\b'],
+  ],
+  helperPeak: 200000, // tokens: a helper past this pays more to go on than a fresh one pays to start
+  unusual: 1.5, // no fixed limit for a metric: this many times its own usual value is worth a look
+  limits: {}, // metric -> number; a project sets only what it has measured
+  lessonProof: 2, // audits in a row that prove a lesson
+  lessonPatience: 3, // audits without a real gain before the fix itself must change
+};
+/** Every metric: lower is better. */
+export const METRICS = {
+  planningShare: 'planning cost as a share of planning plus building',
+  coordinationShare: 'main sessions as a share of all cost',
+  coldRereadShare: 'cost of whole-context re-reads after the cache ran out, share of all cost',
+  oversizeShare: 'cost of helper calls above the helper size limit, share of all cost',
+  wasteShare: 'cost of cold re-reads, oversized helper calls and one-step wakes, each call once, share of all cost',
+  carriedShare: 'old skill texts as a share of a main session context after compaction',
+  idleWakeShare: 'main-session turns that woke for one step only, share of main-session cost',
+  repeatedTestShare: 'minutes spent on a test row that had already run, share of test minutes',
+  checkMinutes: 'test minutes that 9 of 10 checks of one version stayed below',
+  shortTestWait: 'minutes in the queue that 9 of 10 tests of under 2 minutes stayed below',
+};
+
+const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return d; throw new Error(`${f}: ${e.message}`); } };
+const median = (a) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.floor((b.length - 1) / 2)]; };
+const p90 = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.ceil(a.length * 0.9) - 1] : null);
+const share = (a, b) => (b > 0 ? a / b : null);
+export const roleOf = (type, name, roles) => [type, name].map((t) => roles.find(([, re]) => new RegExp(re, 'i').test(t || ''))?.[0]).find(Boolean) ?? 'other';
+
+function transcriptFiles(cfg, from, home) {
+  const out = [];
+  const walk = (dir, depth) => {
+    let list; try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 3 && !/^(memory|tool-results)$/.test(e.name)) walk(p, depth + 1); }
+      else if (e.name.endsWith('.jsonl') && fs.statSync(p).mtimeMs >= from) out.push(p);
+    }
+  };
+  for (const n of cfg.transcripts) walk(path.join(home, '.claude', 'projects', n), 0);
+  return out;
+}
+
+/** One transcript: its calls in the window, priced, with the cause of every whole-context re-read. */
+export async function readTranscript(file, from, cfg, tail = 200e6) {
+  const size = fs.statSync(file).size;
+  const meta = read(file.replace(/\.jsonl$/, '.meta.json'), null);
+  const r = { file, helper: !!meta || /[\\/]subagents[\\/]/.test(file), name: meta?.description || path.basename(file).slice(0, 8), type: meta?.agentType || '', usd: 0, steps: 0, peak: 0, over: 0, waste: 0, cold: [], turns: [], carried: null };
+  const calls = new Map(); const waits = new Map(); let trigger = 'start'; let skills = null; let turn = null;
+  const lines = readline.createInterface({ input: fs.createReadStream(file, { start: Math.max(0, size - tail), encoding: 'utf8' }), crlfDelay: Infinity });
+  for await (const line of lines) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    const t = Date.parse(o.timestamp || ''); const m = o.message;
+    if (o.isCompactSummary) { trigger = 'compaction'; skills = 0; continue; }
+    if (o.type === 'attachment' && skills !== null && o.attachment?.type === 'invoked_skills') skills = JSON.stringify(o.attachment).length / 4;
+    if (o.type === 'user') {
+      const tool = Array.isArray(m?.content) && m.content.some((b) => b.type === 'tool_result');
+      if (!tool) { turn = { usd: 0, steps: 0 }; if (t >= from) r.turns.push(turn); }
+      if (trigger !== 'compaction') trigger = tool ? 'tool' : 'message';
+    }
+    if (o.type !== 'assistant' || !m?.usage) continue;
+    for (const b of m.content || []) if (b.type === 'tool_use' && /wait-run|\bsleep\s+\d{2,}/.test(b.input?.command || '')) waits.set(m.id, new Set([...(waits.get(m.id) || []), b.id]));
+    if (!calls.has(m.id)) calls.set(m.id, { t, trigger, turn, skills });
+    const c = calls.get(m.id); c.u = m.usage; c.end = t; c.model = m.model || ''; trigger = 'tool'; skills = null;
+  }
+  let prev = null; let prevId = null; const priced = [];
+  for (const [id, c] of calls) {
+    const u = c.u; const p = cfg.prices[Object.keys(cfg.prices).find((k) => c.model.includes(k)) ?? 'opus'];
+    const w = u.cache_creation_input_tokens || 0; const hour = u.cache_creation?.ephemeral_1h_input_tokens || 0; const cr = u.cache_read_input_tokens || 0;
+    const writeUsd = ((w - hour) * p[0] * 1.25 + hour * p[0] * 2) / 1e6;
+    const usd = writeUsd + ((u.input_tokens || 0) * p[0] + cr * p[1] + (u.output_tokens || 0) * p[2]) / 1e6;
+    const ctx = w + cr + (u.input_tokens || 0); let reread = 0;
+    if (c.t >= from) {
+      r.usd += usd; r.steps++; r.peak = Math.max(r.peak, ctx); if (r.helper && ctx > cfg.helperPeak) r.over += usd;
+      if (c.turn) { c.turn.usd += usd; c.turn.steps++; }
+      if (c.skills !== null) r.carried = c.skills / ctx;
+      if (prev && w > ctx / 2 && ctx > 50000 && c.trigger !== 'compaction') {
+        const gap = (c.t - prev.end) / 60000; const n = waits.get(prevId)?.size || 0;
+        reread = writeUsd; r.cold.push({ usd: writeUsd, k: Math.round(w / 1000), gap: +gap.toFixed(1), cause: c.model !== prev.model ? 'the model was changed' : c.trigger === 'message' ? 'continued after a pause' : n > 1 ? `${n} waits in one step` : gap > 4.5 ? 'one step longer than the cache life' : 'the start of the context changed' });
+      }
+      priced.push({ usd, turn: c.turn, big: r.helper && ctx > cfg.helperPeak, reread });
+    }
+    prev = c; prevId = id;
+  }
+  // Each call once, the largest that applies; a turn's step count is known only here, at the end of the transcript.
+  for (const x of priced) r.waste += x.big || (!r.helper && x.turn?.steps === 1) ? x.usd : x.reread;
+  r.role = r.helper ? roleOf(r.type, r.name, cfg.roles) : 'coordination';
+  return r;
+}
+
+export function testRows(dir, from, checkLabel = DEFAULTS.checkLabel) {
+  if (!dir || !fs.existsSync(dir)) return [];
+  const out = [];
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.gate.json')) continue;
+    let j; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
+    const end = Date.parse(j.endedAt || ''); if (!(end >= from)) continue;
+    const start = Date.parse(j.childAt || '') || 0;
+    out.push({ label: j.label || f, check: new RegExp(checkLabel).exec(j.label || '')?.[1] ?? null, key: (j.label || f).replace(/[0-9a-f]{7,40}/g, '').replace(/-(retry|rerun|r\d+)$/, ''), run: start ? (end - start) / 60000 : null, wait: ((start || end) - Date.parse(j.queuedAt || '')) / 60000, end });
+  }
+  return out.sort((a, b) => a.end - b.end);
+}
+
+export function measure(list, rows) {
+  const sum = (f) => list.reduce((a, r) => a + f(r), 0); const total = sum((r) => r.usd);
+  const by = (role) => sum((r) => (r.role === role ? r.usd : 0)); const main = by('coordination');
+  const checks = {}; for (const x of rows) if (x.check && x.run !== null) checks[x.check] = (checks[x.check] ?? 0) + x.run;
+  const seen = new Set(); let again = 0; let minutes = 0;
+  for (const x of rows) if (x.run !== null) { minutes += x.run; if (seen.has(x.key)) again += x.run; seen.add(x.key); }
+  const carried = list.map((r) => r.carried).filter((x) => x !== null);
+  return {
+    planningShare: share(by('planning'), by('planning') + by('building')),
+    coordinationShare: share(main, total),
+    coldRereadShare: share(sum((r) => r.cold.reduce((a, c) => a + c.usd, 0)), total),
+    oversizeShare: share(sum((r) => r.over), total),
+    wasteShare: share(sum((r) => r.waste ?? 0), total),
+    carriedShare: carried.length ? Math.max(...carried) : null,
+    idleWakeShare: share(sum((r) => (r.helper ? 0 : r.turns.filter((t) => t.steps === 1).reduce((a, t) => a + t.usd, 0))), main),
+    repeatedTestShare: share(again, minutes),
+    checkMinutes: p90(Object.values(checks)),
+    shortTestWait: p90(rows.filter((x) => x.run !== null && x.run < 2).map((x) => x.wait)),
+  };
+}
+
+/** What deserves a look: a set limit passed, or a value far from its own usual one, or one helper far above its role. */
+export function findings(m, list, history, cfg, rows = []) {
+  const out = [];
+  for (const k of Object.keys(METRICS)) {
+    // A meter with a limit that stays empty is broken or unused: silence is not a pass.
+    if (m[k] === null) { if (typeof cfg.limits[k] === 'number' && history.length >= 2 && history.slice(-2).every((h) => typeof h.metrics?.[k] !== 'number')) out.push(`${k} has a limit but no data in three audits: ${METRICS[k]}`); continue; }
+    const past = history.map((h) => h.metrics?.[k]).filter((x) => typeof x === 'number'); const usual = past.length >= 3 ? median(past) : null;
+    if (typeof cfg.limits[k] === 'number' && m[k] > cfg.limits[k]) out.push(`${k} ${fmt(m[k], k)} is over its limit ${fmt(cfg.limits[k], k)}: ${METRICS[k]}`);
+    else if (usual > 0 && m[k] > usual * cfg.unusual) out.push(`${k} ${fmt(m[k], k)} is unusual (normally ${fmt(usual, k)}): ${METRICS[k]}`);
+  }
+  // What the repeats are, largest first: a cause must account for these minutes, not only exist.
+  const groups = {}; for (const x of rows) if (x.run !== null) (groups[x.key] ??= []).push(x.run);
+  const repeats = Object.entries(groups).map(([key, a]) => ({ key, n: a.length, min: a.reduce((p, q) => p + q, 0) - Math.max(...a) })).filter((g) => g.min >= 10).sort((a, b) => b.min - a.min);
+  const all = repeats.reduce((a, g) => a + g.min, 0);
+  if (typeof cfg.limits.repeatedTestShare === 'number' && m.repeatedTestShare > cfg.limits.repeatedTestShare && all) out.push(`repeats by group, ${Math.round(all)} minutes: ${repeats.slice(0, 4).map((g) => `${g.key} ${g.n} runs, ${Math.round(g.min)} min again`).join('; ')}`);
+  const causes = {}; for (const r of list) for (const c of r.cold) { const g = (causes[c.cause] ??= { n: 0, usd: 0, who: new Set() }); g.n++; g.usd += c.usd; g.who.add(r.name); }
+  for (const [c, g] of Object.entries(causes).sort((a, b) => b[1].usd - a[1].usd)) out.push(`re-read of a whole context, ${c}: ${g.n} times, ${g.usd.toFixed(1)} USD (${[...g.who].slice(0, 3).join('; ')})`);
+  for (const r of list) {
+    const peers = list.filter((x) => x.role === r.role && x !== r).map((x) => x.usd);
+    if (r.helper && peers.length >= 4 && r.usd > 3 * median(peers)) out.push(`helper "${r.name}" cost ${r.usd.toFixed(1)}, over 3 times the middle ${r.role} helper (${median(peers).toFixed(1)}); peak ${Math.round(r.peak / 1000)}k`);
+  }
+  return out;
+}
+
+/** The waste share of the last five recorded audits that have it, then this one; empty when none has it. */
+export function wasteTrend(history, now) {
+  const past = history.map((h) => h.metrics?.wasteShare).filter((x) => typeof x === 'number').slice(-5);
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  return past.length && typeof now === 'number' ? `wasteShare trend: ${past.map(pct).join(' ')} now ${pct(now)}` : '';
+}
+
+/** A lesson's status comes from recorded audits after its date, never from a promise. */
+export function judge(lesson, history, cfg) {
+  if (lesson.retired) return 'RETIRED';
+  const after = history.filter((h) => Date.parse(h.from) >= Date.parse(lesson.since)).map((h) => h.metrics?.[lesson.metric]).filter((x) => typeof x === 'number');
+  if (!after.length) return 'NOT MEASURED YET';
+  const ok = after.map((x) => x <= lesson.target); const run = cfg.lessonProof;
+  if (ok.length >= run && ok.slice(-run).every(Boolean)) return 'WORKS';
+  let proved = false; for (let i = run; i <= ok.length; i++) if (ok.slice(i - run, i).every(Boolean)) proved = true;
+  if (proved && !ok.at(-1)) return 'CAME BACK';
+  if (after.length >= cfg.lessonPatience && !ok.slice(-cfg.lessonPatience).some(Boolean) && !(median(after.slice(-cfg.lessonPatience)) < lesson.before * 0.9)) return 'CHANGE THE FIX';
+  return 'WATCHING';
+}
+
+const SPECIFIC = [[/\b\d{3,4}(-\d{2})?\b/, 'a phase, lane or other project number'], [/\b20\d\d-\d\d/, 'a date'], [/\b[0-9a-f]{7,40}\b(?<=\d[a-f]*|[a-f]\d*)/, 'a commit'], [/\bUSD\b|\$\d/, 'a sum of money'], [/[A-Z]:[\\/]|\/c\//, 'a path of one machine']];
+export function lintLessons(lessons) {
+  const bad = []; const ids = new Set();
+  for (const l of lessons) {
+    const e = (t) => bad.push(`${l.id ?? '?'}: ${t}`);
+    if (!l.id || ids.has(l.id)) e('needs its own id'); ids.add(l.id);
+    for (const k of ['principle', 'cause', 'layer', 'where', 'since']) if (!l[k]) e(`needs "${k}"`);
+    for (const [re, what] of SPECIFIC) if (re.test(l.principle || '')) e(`the principle names ${what}; put that into "evidence"`);
+    if (!METRICS[l.metric]) e(`metric "${l.metric}" is not measured by this tool`);
+    if (typeof l.target !== 'number' || typeof l.before !== 'number') e('needs "before" and "target" as numbers');
+    if (!['guard', 'setting', 'rule'].includes(l.layer)) e('layer is guard, setting or rule');
+  }
+  return bad;
+}
+const fmt = (x, k) => (typeof x !== 'number' ? 'no data' : k.endsWith('Share') ? `${(x * 100).toFixed(1)}%` : `${x.toFixed(1)} min`);
+
+export async function audit({ root = process.cwd(), home = os.homedir(), since, record = false } = {}) {
+  const cfg = { ...DEFAULTS, ...read(path.join(root, '.planning/acp-limits.json'), {}) };
+  if (!cfg.transcripts.length) cfg.transcripts = [path.resolve(root).replace(/[^A-Za-z0-9]/g, '-')];
+  const lessons = read(path.join(root, '.planning/LESSONS.json'), { lessons: [] }).lessons;
+  const hist = path.resolve(root, cfg.history); const history = fs.existsSync(hist) ? fs.readFileSync(hist, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const list = (await Promise.all(transcriptFiles(cfg, since, home).map((f) => readTranscript(f, since, cfg)))).filter((r) => r.steps);
+  const rows = testRows(cfg.testRows && path.resolve(root, cfg.testRows), since, cfg.checkLabel);
+  const metrics = measure(list, rows);
+  const look = findings(metrics, list, history, cfg, rows);
+  const trend = wasteTrend(history, metrics.wasteShare); // before this audit is recorded
+  const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, metrics };
+  if (record && list.length) { fs.mkdirSync(path.dirname(hist), { recursive: true }); fs.appendFileSync(hist, `${JSON.stringify(row)}\n`); history.push(row); }
+  return { ...row, trend, look, lessons: lessons.map((l) => ({ id: l.id, status: judge(l, history, cfg), metric: l.metric, before: l.before, target: l.target, now: metrics[l.metric] ?? null })), lint: lintLessons(lessons) };
+}
+
+function lastAudit(root) {
+  const cfg = { ...DEFAULTS, ...read(path.join(root, '.planning/acp-limits.json'), {}) }; const f = path.resolve(root, cfg.history);
+  return fs.existsSync(f) ? Date.parse(JSON.parse(fs.readFileSync(f, 'utf8').trim().split('\n').at(-1)).at) : null;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const a = process.argv.slice(2); const val = (k) => (a.includes(k) ? a[a.indexOf(k) + 1] : undefined);
+  const known = ['--since', '--hours', '--due', '--record', '--json', '--lint']; const odd = a.filter((x, i) => x.startsWith('--') ? !known.includes(x) : !['--since', '--hours', '--due'].includes(a[i - 1]));
+  const last = a.includes('--due') ? lastAudit(process.cwd()) : null;
+  if (last && Date.now() - last < Number(val('--due')) * 3600e3) process.exit(0);
+  const since = last ?? (val('--since') ? Date.parse(val('--since')) : Date.now() - Number(val('--hours') ?? val('--due') ?? 4) * 3600e3);
+  if (odd.length || !Number.isFinite(since)) { console.error('usage: efficiency.mjs [--since ISO | --hours N | --due N] [--record] [--json] | --lint'); process.exit(2); }
+  if (a.includes('--lint')) { const bad = lintLessons(read('.planning/LESSONS.json', { lessons: [] }).lessons); console.log(bad.length ? bad.join('\n') : 'lessons ok'); process.exit(bad.length ? 1 : 0); }
+  const r = await audit({ since, record: a.includes('--record') });
+  if (a.includes('--json')) console.log(JSON.stringify(r, null, 1));
+  else {
+    console.log(`EFFICIENCY ${r.from.slice(0, 16)}Z to ${r.at.slice(11, 16)}Z: ${r.usd} USD at list prices, ${r.helpers} helpers`);
+    console.log(Object.entries(r.metrics).map(([k, v]) => `  ${k} ${fmt(v, k)}`).join('\n'));
+    if (r.trend) console.log(r.trend);
+    for (const l of r.look.slice(0, 8)) console.log(`LOOK ${l}`);
+    for (const l of r.lessons) console.log(`LESSON ${l.id}: ${l.status} (${l.metric} before ${fmt(l.before, l.metric)}, target ${fmt(l.target, l.metric)}, now ${fmt(l.now, l.metric)})`);
+    for (const l of r.lint) console.log(`LINT ${l}`);
+  }
+}

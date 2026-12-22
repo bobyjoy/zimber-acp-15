@@ -5,8 +5,8 @@
 
 ## What this is
 
-GSD-ACP is GSD 1.11.1 (the get-shit-done-cc package) kept in the repository and tailored in phase 189
-(`.planning/phases/189-project-framework/`). The version marker is `.claude/get-shit-done/VERSION` (1.11.2-acp.14; from acp.14 the
+GSD-ACP is GSD 1.11.1 (the get-shit-done-cc package) kept in the repository and tailored in phase 12
+(`.planning/phases/framework/`). The version marker is `.claude/get-shit-done/VERSION` (1.11.2-acp.14; from acp.14 the
 middle number follows the edition shared with Codex's ACP, and the base is still GSD 1.11.1); every change against 1.11.1, by
 file, is in `.claude/get-shit-done/CHANGELOG-ACP.md`.
 Architecture eras: up to acp.15 (public 15.6) each plan lands straight into dev; from acp.16 (public 16.0) plans land into
@@ -234,6 +234,11 @@ Then one commit naming the six paths (`git commit -m MSG -- PATHS`), so the fram
 ### What you rewrite yourself
 
 New rules apply to plans written after the re-pull; in-flight plans are grandfathered unless the changelog's action says rewrite. The action phrase per change in `CHANGELOG-ACP.md` (none, re-pull only, rewrite WHAT) is the authority.
+For acp.36 (public 16.4): the self-improvement loop (`references/self-improvement.md`, `scripts/framework/efficiency.mjs`) is
+new. To use it, copy `LESSONS.example.json` and `acp-limits.example.json` to `.planning/LESSONS.json` and `.planning/acp-limits.json`
+and replace the example values. The self tick in `tools/codex-health/self-tick/` is optional. The gate and detached-run fixes need
+no step.
+
 For acp.35 (public 16.3): the Claude half gains the peer monitor rules (`references/peer-monitor.md`); its test of the changed-files types preflight was corrected (heavy-memory.test.cjs), and the monitor kit v7 (fix tracker, token loops, digest tick, dig scripts, the monitor's rules) joins `tools/codex-health/`. The Codex half (CHANGELOG): the safety wake asks tick-watch before a full round, the wake state reader takes the writer's 64 KiB (no false "WAKE NOT ARMED" line), round reports keep their full text on disk and show changes in chat, and a coordinator can move to a fresh chat at a quiet boundary. (Release notes: WHATS-NEW-IN-16.md.)
 
 For acp.30 to acp.34 (public 16.2): tools and rule text (CHANGELOG-ACP): the gate backfills one measured suite beside the jobs a head waits for (`ACP_GATE_BACKFILL=0` switches it off) and gives no-script configs, package suites and node:test rows their own keys; the changed-files types keep their light key; `check-sizes.mjs --added REF` and standard-brief rule 19 keep evidence out of git (setup: ACP-SETUP, Repo weight and scratch); the open-phase cap counts gate load and big files are read by range (coordinator.md rule 3, standard-brief rule 18); `tick-watch.mjs` runs the self tick (setup: ACP-SETUP, Tick wake rules), the coordinator writes `templates/coordinator-card.md` each day, planners stop at about 120k tokens, one review per feature at its ship plan; track plans pre-register a light END; Codex `status.mjs` works again and lane-admission takes a full branch name. Re-pull; then add the two setup blocks (examples in ACP-SETUP.example.md) and start the watcher.

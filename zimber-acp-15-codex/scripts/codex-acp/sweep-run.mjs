@@ -37,10 +37,10 @@ export function localGroups(input, scripts, mode='--run', focus=[]) {
   const names = mainPc.sets.flatMap(id => id.split('+'))
   const all = [...names, ...secondPc.sets.flatMap(id => id.split('+'))]
   if (new Set(all).size !== all.length) throw Error('Overlapping groups')
-  if (names.includes('blueprints') && names.at(-1) !== 'blueprints') {
+  if (names.includes('scenarios') && names.at(-1) !== 'scenarios') {
     // Move the entire group to the end without splitting its members.
-    const group = mainPc.sets.find(id => id.split('+').includes('blueprints'))
-    if (group.split('+').at(-1) !== 'blueprints') throw Error('Keep full Blueprints last')
+    const group = mainPc.sets.find(id => id.split('+').includes('scenarios'))
+    if (group.split('+').at(-1) !== 'scenarios') throw Error('Keep full Scenarios last')
     mainPc.sets.splice(mainPc.sets.indexOf(group), 1)
     mainPc.sets.push(group)
   }
@@ -51,7 +51,7 @@ export function localGroups(input, scripts, mode='--run', focus=[]) {
     // The source project's configs without an npm script (list your own here and in heavy-memory.cjs).
     if (name === 'owner-fixes' || name === 'user-media') return {id, seconds, name, config, type:'vitest:'+name,
       args:['node','node_modules/vitest/vitest.mjs','run','--config',config]}
-    const type = 'test:' + name.replace(/^blueprints-/, 'blueprints:')
+    const type = 'test:' + name.replace(/^scenarios-/, 'scenarios:')
     if (scripts[type] !== 'vitest run --config ' + config || scripts['pre'+type] || scripts['post'+type])
       throw Error('Expected original Vitest script for ' + name)
     return {id, seconds, name, config, type, args:['npm.cmd','run',type,'--']}

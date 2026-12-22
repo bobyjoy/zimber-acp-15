@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// scripts/framework/check-sizes.mjs — GSD-ACP size caps (phase 189).
+// scripts/framework/check-sizes.mjs — GSD-ACP size caps (phase 12).
 //
 // Checks the framework's small files against their line and byte caps:
 // the state index, the roadmap index, every workstream digest and stream roadmap,

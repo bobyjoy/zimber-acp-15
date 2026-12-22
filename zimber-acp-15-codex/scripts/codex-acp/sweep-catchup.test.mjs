@@ -15,7 +15,7 @@ const lane='626',name='small',type='test:small',config='vitest.small.config.ts',
 const cmd={name,type,config,id:name,seconds:10}
 const invocationOf=c=>(id,base)=>['bash','gate',lane+'-'+c.name+'-'+id,'npm.cmd',base]
 const invocation=invocationOf(cmd)
-const plan={sets:[{id:name,mainPcSeconds:10},{id:'remote',secondPcSeconds:4},{id:'blueprints',mainPcSeconds:20}]}
+const plan={sets:[{id:name,mainPcSeconds:10},{id:'remote',secondPcSeconds:4},{id:'scenarios',mainPcSeconds:20}]}
 // A second main PC group that reads nothing of the first: its own config, test and source.
 const other={name:'other',type:'test:other',config:'vitest.other.config.ts',id:'other',seconds:10},otherTest='src/other/other.test.ts'
 function fixture(t,{worktree=false,extra={},sourceText,second=false,mergeDate}={}) {
@@ -476,8 +476,8 @@ test('only an intact, recent original first-parent proof carries, with the origi
 })
 
 test('a set stays whole, remote assignments stay explicit, a broad change or stale evidence runs all',()=>{
-  const commands=[cmd,{id:'blueprints',name:'blueprints'}]
-  const groups=[{id:name,name,action:'carry'},{id:'blueprints',name:'blueprints',action:'run'}]
+  const commands=[cmd,{id:'scenarios',name:'scenarios'}]
+  const groups=[{id:name,name,action:'carry'},{id:'scenarios',name:'scenarios',action:'run'}]
   const split=splitPlan({plan,commands,groups})
   assert.deepEqual(split.local.sets,[plan.sets[2]])
   assert.deepEqual(split.secondPc,['remote'])
@@ -494,8 +494,8 @@ test('a set stays whole, remote assignments stay explicit, a broad change or sta
 
 test('dry is read-only, real handoff keeps the original runner and withholds proof after pointer drift',t=>{
   const {cwd,options,pointer}=fixture(t)
-  const local={sets:[{id:name,mainPcSeconds:10},{id:'blueprints',mainPcSeconds:20}]}
-  const args={...options,plan:local,commands:[cmd,{id:'blueprints',name:'blueprints'}],
+  const local={sets:[{id:name,mainPcSeconds:10},{id:'scenarios',mainPcSeconds:20}]}
+  const args={...options,plan:local,commands:[cmd,{id:'scenarios',name:'scenarios'}],
     verify:()=>{},execute:assert.fail,mode:'--dry'}
   const before=readFileSync(pointer,'utf8')
   const dry=catchup(args)

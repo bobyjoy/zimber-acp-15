@@ -19,6 +19,8 @@ export const DEFAULT_MAX = 170;
 export const MAX_FLOOR = 60;
 export const MAX_CEIL = 175;
 export const STEP_MS = 2000;
+/** A wait that starts this soon after another one ended was sent in the same step: no model answers that fast. */
+export const SAME_STEP_MS = 3000;
 
 const USAGE = 'usage: node scripts/framework/wait-run.mjs (--file PATH | --pid N) [--max 170] | --self-test | --help';
 
@@ -51,6 +53,18 @@ function alive(pid) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** One wait per step: waits sent together run one after another, outlive the prompt cache and make the whole context be paid
+ *  for again. The stamp says when the last wait of this folder ran out; a second one of the same step returns at once. */
+function stampFile(env) {
+  return env.WAIT_RUN_STAMP || path.join(os.tmpdir(), `wait-run-${Buffer.from(process.cwd()).toString('base64url').slice(-60)}.stamp`);
+}
+function sameStep(file, now = Date.now()) {
+  try { return now - fs.statSync(file).mtimeMs < SAME_STEP_MS; } catch { return false; }
+}
+function stamp(file) {
+  try { fs.writeFileSync(file, ''); } catch { /* the guard is an extra: a wait never fails on it */ }
+}
 
 /** Parse argv: { file | pid, max } or { error }. env is read only for the self-test's floor override. */
 export function parseArgs(argv, env = process.env) {
@@ -96,14 +110,18 @@ export async function main(argv, { out = console.log, err = console.error, env =
   if (argv.length === 1 && argv[0] === '--self-test') return selfTest(out, err);
   const o = parseArgs(argv, env);
   if (o.error) { err(`wait-run: ${o.error}`); return 2; }
-  out(await wait(o));
+  const mark = stampFile(env);
+  if (sameStep(mark)) { stamp(mark); out('running: 0s (skipped: one wait per step; call it again alone in your next step)'); return 0; }
+  const line = await wait(o);
+  if (line.startsWith('running:')) stamp(mark);
+  out(line);
   return 0;
 }
 
 /** Run this script as a child (no shell) and collect stdout, stderr and the exit code. */
 function child(args, env = {}) {
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, [import.meta.filename, ...args], { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+    const c = spawn(process.execPath, [import.meta.filename, ...args], { env: { ...process.env, WAIT_RUN_STAMP: path.join(os.tmpdir(), `wait-run-test-${process.pid}-${Math.random()}`), ...env }, stdio: ['ignore', 'pipe', 'pipe'], shell: false });
     let so = '';
     let se = '';
     c.stdout.on('data', (d) => { so += d; });
@@ -131,6 +149,16 @@ async function selfTest(out, err) {
     // w2: a short max through the test-only floor override: the file never appears.
     const r2 = await child(['--file', path.join(tmp, 'never.txt'), '--max', '3'], { WAIT_RUN_TEST_MAX_FLOOR: '1' });
     expect('w2 time runs out (test floor 1, max 3): "running: 3s"', r2.code === 0 && /^running: 3s\n$/.test(r2.so), `exit ${r2.code} out ${JSON.stringify(r2.so)}`);
+    // w2b: a second wait of the same step returns at once; a later step waits normally.
+    const mark = path.join(tmp, 'mark');
+    const e2 = { WAIT_RUN_TEST_MAX_FLOOR: '1', WAIT_RUN_STAMP: mark };
+    await child(['--file', path.join(tmp, 'never.txt'), '--max', '1'], e2);
+    const again = await child(['--file', path.join(tmp, 'never.txt'), '--max', '1'], e2);
+    expect('w2b a second wait in the same step is skipped', again.code === 0 && again.so.startsWith('running: 0s (skipped'), again.so);
+    const old = new Date(Date.now() - 10000);
+    fs.utimesSync(mark, old, old);
+    const later = await child(['--file', path.join(tmp, 'never.txt'), '--max', '1'], e2);
+    expect('w2c a wait in a later step runs', later.so === 'running: 1s\n', later.so);
     // w3: a pid that exits after about 1 s.
     const p = spawn(process.execPath, ['-e', 'setTimeout(()=>{},1000)'], { stdio: 'ignore', shell: false });
     const r3 = await child(['--pid', String(p.pid), '--max', '60']);

@@ -80,9 +80,9 @@ grep -n '^## ' "$ROADMAP"
 The stream roadmap holds one H2 per live phase, newest first:
 
 ```
-## 📋 PHASE 189 — THE PROJECT FRAMEWORK
-## 🔒 PHASE 188.1 — CHAT EVERYWHERE, THE FULL VERSION
-## ✅ PHASE 186 — CHAT WITH AI
+## 📋 PHASE 12 — SEARCH
+## 🔒 PHASE 11.1 — SEARCH, SECOND PASS
+## ✅ PHASE 9 — USER PROFILES
 ```
 
 </step>

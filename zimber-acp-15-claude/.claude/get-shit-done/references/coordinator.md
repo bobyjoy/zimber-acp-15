@@ -3,7 +3,8 @@
 The coordinating session (the one that lands lanes on the home branch and talks to the owner) reads this once per session.
 Numbers, paths and tool commands are the project's: `.planning/ACP-SETUP.md`. Each rule gives its reason in one clause.
 Source: `CHANGELOG-ACP.md` acp.14 (rows from Codex's acp.14 and why each was adopted, adapted or rejected) and acp.16 (tracks).
-While the OTHER agent coordinates, this side is the monitor: `references/peer-monitor.md` (the check loop, the teaching note
+This side's own work is measured by the self-improvement loop (`references/self-improvement.md`; read it when an audit prints LOOK,
+CAME BACK or CHANGE THE FIX). While the OTHER agent coordinates, this side is the monitor: `references/peer-monitor.md` (the check loop, the teaching note
 template, the fix tracker, and the rule that the monitor leaves no cost on the coordinator).
 
 ## The day
@@ -12,7 +13,8 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    (`templates/coordinator-card.md`) to `COORDINATOR-CARD.md` beside the home digest, stop this session's watcher with TaskStop by the watcher's
    background task id (never Git Bash kill, never taskkill /F; `tick-watch.mjs --status` says if it is alive), then `/gsd:pause-work`, `/clear` and `/gsd:resume-work` from the card and the digest;
    the watcher state and the tick's files stay under `.deploy-temp/tick-watch/`, never a session scratchpad, because every
-   turn re-reads the whole session and coordination was 39% of tokens per plan in the source project.
+   turn re-reads the whole session and coordination was 39% of tokens per plan. Large skill or reference texts are
+   loaded in a helper: a long session carries each one in every later step, through compactions too.
 2. Read verdicts and paths, never raw evidence: inspection, research, long reads and repairs (a code or test edit, however
    small, and its reruns) go to helpers under a brief, because the coordinator's context is the most expensive one and a
    brief carries the run limits a direct rerun skips (seen in the source project: test repairs done by the coordinator broke the light-row limit
@@ -112,13 +114,16 @@ keeps the same steps.
 1. A phase lane's card names its home, a track branch. A plan lands into its track by
    `node scripts/codex-acp/track-land.mjs --run LANE SHA` (the test files its changed paths reach, through the gate, with a
    receipt), then `--land LANE SHA` (a --no-ff merge in the track's tree), never into the home branch, because the bounded
-   reach costs minutes and the daily landing's full sweep backs it up.
+   reach costs minutes and the daily landing's full sweep backs it up. A group whose whole run was measured over ten minutes runs only the test files
+   that use a changed file themselves; the plan line says how many of its files wait for the landing. The check is for the change, the landing is
+   for the whole: never run a full group on a track to be safe, and never skip one at the landing.
 2. Tracks reach the home branch only by the daily landing. The self tick runs `node scripts/codex-acp/track-train.mjs --tick`
    every 30 minutes and acts on its lines, because the script decides when a track is ready and the coordinator only acts:
    - JOIN and NEXT LANDING: `track-train.mjs --start` (the landing branch in the landing tree, the joining tracks merged
-     oldest first); `node scripts/codex-acp/sweep-catchup.mjs --train` with the list it prints; the landing gate chain once
-     in the landing tree, at the heavy slot's turn; the home branch takes the landing branch in the main checkout with
-     `git merge --no-ff`, between gate chains; `track-train.mjs --land-record SHA` with the merge, whose ON lines become the
+     oldest first); `node scripts/codex-acp/landing-carry.mjs --run TIP --part sweep` and `--part beside`, side by side in the
+     background (what is proven unchanged since it last passed is carried, the rest runs; once a week by itself, and before
+     each release with `--full`, everything runs); then the build, the walk and the types; the home branch takes the landing
+     branch in the main checkout with `git merge --no-ff`, between gate chains; `track-train.mjs --land-record SHA` with the merge, whose ON lines become the
      owner's notice. The landing's agent tokens get one TOKEN-LEDGER row named after the landing branch.
    - SYNC: `track-train.mjs --sync ID` (the track takes in the home branch: a clean merge or an abort, then its bounded
      check). A SYNC line for a track whose card says ownSession goes to that session by message: the coordinator never
@@ -138,25 +143,29 @@ keeps the same steps.
 
 ## Catching up with the home
 
-1. A lane merges its card's home daily (a plan lane takes in its track; a track takes in the home branch by
+1. Never move a tip while its check runs; collect the changes and take them in once, before the next check. A lane merges its card's home daily (a plan lane takes in its track; a track takes in the home branch by
    `track-train.mjs --sync` after each daily landing), when the home touched files the lane shares, and once more at its
    landing turn before its full gates; check 0 is that the tested HEAD contains the home. A daily merge runs only the cheap
    checks (changed-file types, the lane's own tests), because heavy evidence from a waiting lane expires at the next landing.
    Rules 2 and 3 hold the same for a lane taking in its track and a track taking in the home branch.
 2. Framework prose and record-only commits (rule text under `.claude/`, `scripts/framework/`, `scripts/codex-acp/`,
    `.planning/`, the exchange folders) do not expire a lane's test evidence; product and mixed commits do, because rule edits
-   move the home branch far more often than code. A change to the gate tools themselves resets saved passes once, since a
+   move the home branch far more often than code. `track-land.mjs` applies this rule itself: after such a merge it carries
+   the passes over, also from a run that stopped half way. A change to the gate tools themselves resets saved passes once, since a
    pass is keyed to the tools that ran it: land such a change between gate chains.
 3. Retest by impact: keep the passes of groups that read no incoming or conflicted path (sweep-catchup), rerun the affected
    groups, the build and the types; run the whole sweep when the reach cannot be bounded or the evidence is older than a day.
    A record-only commit on top of the merge (the lane card) keeps the carry. The same holds for a lane's own fix after a
    round with a red: rerun the failed group and the groups that read the fix's paths, the build when an app path changed and
    full types when a typed file changed (code, or a script or JSON file a test imports). A full rerun per catch-up cost hours
-   per lane.
+   per lane. A conflict in a record of judgments that both sides wrote is
+   joined by a script, never by taking one side; a row the script cannot show both sides judged is judged by a person.
 
 ## Reviews and evidence
 
-1. One check, one narrow re-check of the fixes, then the coordinator rules. Block only wrong user-visible behaviour, a money,
+1. Size the process by risk: money, data, shared contracts and rendered output earn the full plan and check; anything else gets
+   the shortest plan its builder needs and one check, whose checker writes its own findings into the plan. For the full form:
+   one check, one narrow re-check of the fixes, then the coordinator rules. Block only wrong user-visible behaviour, a money,
    data or security risk, or a failed required test, because review rounds delayed merges more than they caught. The narrow
    re-check's brief gives the revision's diff and the findings it answers; it reads code only at the lines the diff cites,
    never the whole plans again, because a re-check told to read five plans cost 251k tokens.

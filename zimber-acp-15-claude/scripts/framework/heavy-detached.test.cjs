@@ -5,8 +5,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
-const { spawnSync, execFileSync } = require('node:child_process')
-const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout,
+const { spawn, spawnSync, execFileSync } = require('node:child_process')
+const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout, request, startFolder,
   buildKey, reusableBuild, checkInputs } = require('./heavy-detached.cjs')
 const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '0a1b2c3d4e' }
 
@@ -378,4 +378,131 @@ test('a types job survives Next rewriting next-env.d.ts to a standard form, but 
 
 test('hidden WMI launch returns early nonzero status', { skip: process.platform !== 'win32' }, () => {
   assert.deepEqual(detach('"' + process.execPath + '" -e "setTimeout(()=>process.exit(41),300)"'), { kind: 'exit', value: 41 })
+})
+
+test('a foreign copy names the start to use; the main copy moves to its own folder', t => {
+  const { job } = isolated(t)
+  const framework = path.join(job.cwd, 'scripts', 'framework')
+  fs.mkdirSync(framework, { recursive: true })
+  for (const name of fs.readdirSync(__dirname).filter(n => n.endsWith('.cjs') && !n.includes('.test.'))) {
+    fs.copyFileSync(path.join(__dirname, name), path.join(framework, name))
+  }
+  const run = spawnSync(process.execPath, [path.join(framework, 'heavy-detached.cjs'), 'types'], { cwd: job.cwd, encoding: 'utf8', env: { ...process.env, ACP_MAIN_REPO: path.join(__dirname, '..', '..') } })
+  assert.equal(run.status, 2)
+  assert.match(run.stderr, /Start it with the main checkout's copy: node ".*heavy-detached\.cjs"/)
+  const moved = []
+  t.mock.method(process, 'chdir', dir => moved.push(dir))
+  const main = path.resolve(process.env.ACP_MAIN_REPO || path.join(__dirname, '..', '..'))
+  startFolder(main)
+  assert.deepEqual(moved, process.cwd() === main ? [] : [main])
+})
+
+test('a refused whole types job prints the three part commands; a refused part prints none', async t => {
+  for (const part of [undefined, '2/3']) {
+    const { job, destination } = isolated(t)
+    Object.assign(job, { mode: 'types', lane: '120', label: '120-types', app: '3111', inngest: '8111', ...(part && { part }) })
+    const release = register(job, destination)
+    const running = path.join(destination, job.id + '.running.json')
+    const owner = JSON.parse(fs.readFileSync(running, 'utf8')), gateId = randomUUID()
+    fs.writeFileSync(running, JSON.stringify({ ...owner, gateId }))
+    const at = new Date().toISOString(), later = new Date(Date.now() + 60000).toISOString()
+    fs.writeFileSync(path.join(destination, gateId + '.gate.json'), JSON.stringify({ id: gateId, parent: job.id,
+      lane: '120', label: '120-types', queuedAt: at, refusedAt: later, endedAt: later, outcome: 'refused', code: 75,
+      resource: 'ram', shortfall: 1, reason: 'no memory' }))
+    await record(job, process.execPath, ['-e', 'process.exitCode=75'], 'ignore', process.env, destination,
+      path.join(job.cwd, 'no-ledger'))
+    release()
+    const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'), 'utf8'))
+    assert.equal(result.resource, 'ram')
+    const log = fs.readFileSync(path.join(job.evidence, 'heavy.log'), 'utf8')
+    if (part) { assert.equal(result.next, undefined); assert.doesNotMatch(log, /--part=/); continue }
+    assert.equal(result.next.length, 4)
+    for (const n of [1, 2, 3]) {
+      assert.equal(result.next[n - 1], 'node "' + path.resolve(process.env.ACP_MAIN_REPO || path.join(__dirname, '..', '..'), 'scripts', 'framework', 'heavy-detached.cjs').replaceAll('\\', '/') + '" types 120 ' + job.sha + ' "' +
+        job.cwd + '" "' + job.evidence + '-p' + n + '" 3111 8111 --part=' + n + '/3 --heap-mib=8192')
+    }
+    assert.match(result.next[3], /passed only when all three passed/)
+    assert.ok(log.includes(result.next.join('\n')))
+  }
+})
+
+test('--wait-until and --wait-hours reach every gate call; without them nothing changes', t => {
+  t.mock.method(fs.realpathSync, 'native', file => path.resolve(file))
+  const cwd = path.resolve(process.env.ACP_LANE_PARENT || path.join(__dirname, '..', '..', '..'), 'acp-lane-999')
+  const args = mode => [mode, '999', '4b2a70e2c0', cwd, path.join(cwd, '.deploy-temp', 'e'), '3111', '8111']
+  const soon = new Date(Date.now() + 3600000).toISOString()
+  const plain = request(args('walk-build'))
+  assert.ok(!('waitUntil' in plain))
+  for (const mode of ['build', 'walk-build', 'types']) {
+    const without = command({ ...plain, mode }), job = { ...request([...args(mode), '--wait-until=' + soon]), label: plain.label }
+    const waiting = command(job)
+    assert.equal(job.waitUntil, soon)
+    assert.deepEqual(waiting.filter(a => a !== '--wait-until=' + soon), without, mode)
+    assert.equal(waiting[1 + (mode === 'build')], '--wait-until=' + soon, mode)
+  }
+  const hours = Date.parse(request([...args('walk-build'), '--wait-hours=2']).waitUntil) - Date.now()
+  assert.ok(hours > 7190000 && hours <= 7200000, String(hours))
+  for (const bad of ['--wait-hours=13', '--wait-hours=0', '--wait-until=soon', '--wait-hours=x']) {
+    assert.throws(() => request([...args('walk-build'), bad]), /Invalid detached run/, bad)
+  }
+  // landing-build.sh hands its second argument to its one gate call, and nothing without it.
+  const dir = isolated(t).job.cwd
+  fs.copyFileSync(path.join(__dirname, 'landing-build.sh'), path.join(dir, 'landing-build.sh'))
+  fs.writeFileSync(path.join(dir, 'gate-slot.sh'), 'printf "%s\\n" "$@"\n')
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'x', '--allow-empty'], { cwd: dir })
+  const passed = (...extra) => execFileSync('C:/Program Files/Git/bin/bash.exe',
+    [path.join(dir, 'landing-build.sh').replaceAll('\\', '/'), '999', ...extra], { cwd: dir, encoding: 'utf8' }).split('\n')
+  assert.equal(passed()[0], '--landing-build')
+  assert.deepEqual(passed('--wait-until=' + soon).slice(0, 2), ['--wait-until=' + soon, '--landing-build'])
+})
+
+// The real gate on a fixture queue (as gate-slot.test.sh g21 and g24): the arguments heavy-detached builds for a
+// walk build keep its label, leave a waiting marker, and a job that fits passes it.
+test('a waiting walk build keeps its label and lets a job that fits pass it',
+  { skip: process.platform !== 'win32', timeout: 120000 }, async t => {
+  const repo = isolated(t).job.cwd, framework = path.join(repo, 'scripts', 'framework')
+  fs.mkdirSync(framework, { recursive: true })
+  fs.mkdirSync(path.join(repo, '.planning', 'workstreams', 'dev'), { recursive: true })
+  for (const name of ['heavy-memory.cjs', 'heavy-run.cjs', 'heavy-run.ps1', 'heavy-priority.cjs', 'heavy-ticket.cjs',
+    'heavy-tsc-changes.cjs', 'next-16-typecheck.cjs']) fs.copyFileSync(path.join(__dirname, name), path.join(framework, name))
+  fs.writeFileSync(path.join(framework, 'gate-slot.sh'), fs.readFileSync(path.join(__dirname, 'gate-slot.sh'), 'utf8')
+    .replaceAll('${HOME}/.claude/gate-slots', './test-slots'))
+  fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ private: true, scripts: { 'test:d': 'node mark.cjs d' } }))
+  fs.writeFileSync(path.join(repo, 'mark.cjs'), "require('node:fs').writeFileSync(process.argv[2] + '.ran', '')\n")
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ACP_|GATE_)/.test(key)))
+  Object.assign(env, { GATE_SLOTS_DIR: './test-slots', GATE_SLOTS_MAX: '1' })
+  const bash = 'C:/Program Files/Git/bin/bash.exe', opts = { cwd: repo, env, encoding: 'utf8', windowsHide: true }
+  const small = () => spawnSync(bash, ['scripts/framework/gate-slot.sh', '999-small', 'npm', 'run', 'test:d'], { ...opts, timeout: 40000 })
+  assert.equal(small().status, 0)
+  const ledger = path.join(repo, '.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const data = JSON.parse(fs.readFileSync(ledger, 'utf8'))
+  data.peaks['test:d'] = { bytes: 1000, label: 'fixture' }
+  for (const stage of ['compile', 'types', 'generate']) data.peaks['build-' + stage] = { bytes: 2 ** 40, label: 'fixture' }
+  fs.writeFileSync(ledger, JSON.stringify(data))
+  const label = '999-walk-build-4b2a70e2c0-abcdef12'
+  const waitUntil = new Date(Date.now() + 30000).toISOString()
+  const head = command({ ...base, mode: 'walk-build', lane: '999', label, waitUntil }).slice(1, 4)
+  assert.deepEqual(head, ['--wait-until=' + waitUntil, '--landing-build', label])
+  const stage = (name, flag) => ['node', 'mark.cjs', name, ...flag]
+  const waiter = spawn(bash, ['scripts/framework/gate-slot.sh', ...head,
+    ...stage('compile', ['--experimental-build-mode', 'compile']), '--next-stage', ...stage('types', ['next-16-typecheck.cjs']),
+    '--next-stage', ...stage('generate', ['--experimental-build-mode', 'generate'])], { ...opts, stdio: 'ignore' })
+  const ended = new Promise(resolve => waiter.once('close', resolve))
+  const markers = path.join(repo, '.deploy-temp/managed-work/waiting')
+  for (let i = 0; i < 200 && !(fs.existsSync(markers) && fs.readdirSync(markers).length); i++) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.ok(fs.readdirSync(markers).length, 'the walk build waits with a marker')
+  fs.rmSync(path.join(repo, 'd.ran'))
+  const passer = small()
+  assert.equal(passer.status, 0, passer.stderr)
+  assert.ok(fs.existsSync(path.join(repo, 'd.ran')))
+  assert.equal(waiter.exitCode, null, 'the walk build is still waiting')
+  assert.equal(await ended, 75)
+  assert.ok(!fs.existsSync(path.join(repo, 'compile.ran')))
+  const receipts = path.join(repo, '.deploy-temp/heavy-completions')
+  const row = fs.readdirSync(receipts).filter(n => n.endsWith('.gate.json'))
+    .map(n => JSON.parse(fs.readFileSync(path.join(receipts, n), 'utf8'))).find(r => r.label === label)
+  assert.match(row.reason, /--wait-until \S+ passed$/)
 })

@@ -477,7 +477,7 @@ try {
   // ══════════════════════════════════════════════════════════════════════════════════════════════
   //
   // The classification is worthless without cases that must come out the UNFAVOURABLE way. The
-  // standing lesson from Phase 152's gap closure is a verify whose assertion could only pass; each
+  // standing lesson from an earlier gap closure is a verify whose assertion could only pass; each
   // leg below names a case that must classify as a MISMATCH, and asserts it does.
 
   // (a) THE FAVOURABLE CASE — CRLF vs LF, and nothing else, is NORMALISED and NOT pending.

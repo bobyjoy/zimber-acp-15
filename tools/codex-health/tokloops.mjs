@@ -11,7 +11,7 @@ const db = new DatabaseSync(path.join(os.homedir(), '.codex', 'state_5.sqlite'),
 if (!COORD) { console.log('usage: node tokloops.mjs [minutes] <coordinator thread id> [measures.json]  (or set CODEX_COORDINATOR_THREAD)'); process.exit(2) }
 const rows = db.prepare('select id, rollout_path, agent_nickname, source from threads where updated_at_ms >= ?').all(FROM)
 const PURP = [['wait/poll', /write_stdin|"cell_id"/], ['handover/todo docs', /HANDOVER|TODO|SCOPE-/], ['inbox/notes', /collaboration-inbox|Claude out|Codex out|Codex in|Claude in/],
-  ['second PC', /secondpc|SECOND-PC|oldpc|OLD-PC/], ['rule docs', /ACP-FOR-CODEX|SESSION-COORDINATION|ACP-SETUP|COORDINATOR-START|WORKER-CARD|topic-index/],
+  ['second PC', /secondpc|SECOND-PC/], ['rule docs', /ACP-FOR-CODEX|SESSION-COORDINATION|ACP-SETUP|COORDINATOR-START|WORKER-CARD|topic-index/],
   ['reading tool source', /(Get-Content|Select-String|git grep|rg -n)[^|]{0,80}scripts[\\/](codex-acp|framework)[\\/][\w.-]+\.(mjs|cjs|js)/],
   ['tracks/gate/receipts', /track-land|track-train|gate-slot|receipt/], ['agents', /^(spawn_agent|send_message|list_agents|followup_task|close_agent|wait_agent)$/], ['git', /\bgit\b/]]
 const T = { inp: 0, cached: 0, out: 0, steps: 0 }; let weekly = []; const lines = []
@@ -29,7 +29,7 @@ for (const r of rows) {
       const x = pl.info.last_token_usage.input_tokens || 0
       if (x === 0) { t.pendingFloor = true } else if (t.pendingFloor) { t.lastFloor = [ts, x]; t.pendingFloor = false }
       if (pl.rate_limits?.primary && ts >= FROM - 3 * 3600e3) weekly.push([ts, pl.rate_limits.primary.used_percent, pl.rate_limits.primary.resets_at])
-      // Codex review 21 Dec 22:40: a usage refresh repeats the last call; count a step only when the cumulative input grows
+      // A review finding: a usage refresh repeats the last call; count a step only when the cumulative input grows
       { const tot = pl.info.total_token_usage?.input_tokens; const grew = tot == null || t.prevTotal == null || tot > t.prevTotal; if (tot != null) t.prevTotal = tot; if (!grew) continue }
       if (ts < FROM) continue
       if (t.first === null) t.first = x
