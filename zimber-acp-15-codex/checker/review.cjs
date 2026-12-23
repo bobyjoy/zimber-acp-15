@@ -229,6 +229,7 @@ function queue({jobs,held,waiting,since,now,measured,stretchMin=5,aloneLabels='b
   const live=list=>list.map(text=>({label:String(text).trim().split(/\s+/)[0].slice(0,78),start:t(String(text).match(/start=(\S+)/)?.[1]),
     pid:Number(String(text).match(/winpid=(\d+)/)?.[1])})).filter(x=>x.start&&x.start<=now&&alive(x.pid)!==false)
   const slots=live(held), tickets=live(waiting)
+  const couldJoin=tickets.filter(x=>!new RegExp(aloneLabels,'i').test(x.label))
   const run=jobs.filter(j=>t(j.admittedAt)).map(j=>[t(j.admittedAt),t(j.endedAt)]).concat(slots.map(x=>[x.start,now]))
   const waits=jobs.filter(j=>t(j.queuedAt)).map(j=>({job:j,label:j.label,from:t(j.queuedAt),to:t(j.admittedAt)||t(j.endedAt)}))
     .concat(tickets.map(x=>({label:x.label,from:x.start,to:now})))
@@ -242,9 +243,9 @@ function queue({jobs,held,waiting,since,now,measured,stretchMin=5,aloneLabels='b
   }
   const idleStretches=idle.filter(([a,b])=>b>since&&mins(a,b)>=stretchMin).map(([a,b])=>({id:new Date(a).toISOString(),minutes:mins(Math.max(a,since),b)}))
   let alone=null
-  if(slots.length===1&&tickets.length&&!new RegExp(aloneLabels,'i').test(slots[0].label)) {
-    const from=Math.max(slots[0].start,Math.min(...tickets.map(x=>x.start)),...jobs.map(j=>t(j.admittedAt)&&t(j.endedAt)).filter(e=>e&&e<=now))
-    alone={label:slots[0].label,waiting:tickets.length,minutes:mins(from,now)}
+  if(slots.length===1&&couldJoin.length&&!new RegExp(aloneLabels,'i').test(slots[0].label)) {
+    const from=Math.max(slots[0].start,Math.min(...couldJoin.map(x=>x.start)),...jobs.map(j=>t(j.admittedAt)&&t(j.endedAt)).filter(e=>e&&e<=now))
+    alone={label:slots[0].label,waiting:couldJoin.length,minutes:mins(from,now)}
   }
   const duration=label=>{const d=jobs.filter(j=>j.label===label&&j.code===0&&t(j.admittedAt)).map(j=>mins(t(j.admittedAt),t(j.endedAt))).sort((a,b)=>a-b);return d.length?d[Math.floor(d.length/2)]:null}
   const repeats=[], byLabel=new Map()

@@ -30,7 +30,7 @@ function effects(start,after,key){
  return 'Code commits/h '+pair(start.commitsHour,after.commitsHour)+', coordinator input/'+S.everyMinutes+' min '+pair(start.coordinatorInput,after.coordinatorInput)+', tick age in minutes '+pair(start.watcherMin,after.watcherMin)+'. New flags to verify '+(newFlags.join(', ')||'none')+'.'
 }
 function tracker(t,pace,when){
- const out=['# Peer follow-up · '+when,'','Code commits per hour across all branches '+pace.commitsHour+'. Compare like windows. Concurrent changes alone do not prove harm.']
+ const out=['# Peer follow-up · '+when,'','Code commits per hour across all branches '+(pace.commitsHour??'unknown')+'. Compare like windows. Concurrent changes alone do not prove harm.']
  for(const [k,r] of Object.entries(t.fixes)){
    const pending=r.declined?'Declined':r.agreed?'Agreed':'Awaiting a decision'
    out.push('','## '+k+' · '+pending+(r.agreed?' · '+r.status:''),measure(k,r)+'. Target at most '+r.target+'. First '+r.first+'. '+(r.unobserved?'No new comparable observation. Last value ':'Current ')+r.current+'.')

@@ -13,6 +13,7 @@ function assess(s,prev){
   }
   const inputSamples=[...(prev.inputSamples||[]).filter(x=>x[0]>since),[now,s.efficiency.input||0]].slice(-300)
   const sampled=inputSamples.reduce((t,x)=>t+x[1],0)
+  const soft=(label,fn)=>{try{return fn()}catch(e){const line=label+' not measured this hour'+(e.code?' ('+e.code+')':'');(s.limits||=[]).push(line);console.error(line);return null}}
   const note=unit=>{
     const c=S.noteCost,u=prev.reviewUsage
     return unit==='tokens'?{write:u?u.input_tokens+u.output_tokens:c.writeTokens,read:s.efficiency.byRole.coordinator?.peak||c.readTokens,fix:c.fixTokens}
@@ -40,14 +41,15 @@ function assess(s,prev){
     finding(key,{value:worst,max:o.max,title:o.title,seen:o.seen(rows.length,worst,Math.round(cost)),cause:o.cause},
       {kind:o.kind,unit:o.unit,cases:rows.length,cost,source:o.source})
   }
-  const last=git('log',S.homeBranch,'--first-parent','--merges','--format=%h %ct %s','-80').split(/\r?\n/).find(x=>x.includes(S.landingPrefix))
+  const last=soft('last landing',()=>git('log',S.homeBranch,'--first-parent','--merges','--format=%h %ct %s','-80'))?.split(/\r?\n/).find(x=>x.includes(S.landingPrefix))
   flow.lastTrain=last?{sha:last.split(' ')[0],ageMin:age(1000*Number(last.split(' ')[1]))}:null
-  flow.activeLandings=git('for-each-ref','--format=%(refname:short)','refs/heads/'+S.landingPrefix+'*').split(/\r?\n/).filter(Boolean)
-  const raw=git('log','--branches','--since=@'+Math.floor(now/1000-3600),'--no-merges','--format=@@%H','--name-only','--')
-  flow.codeCommitsHour=raw.split(/^@@/m).filter(b=>b&&b.split(/\r?\n/).slice(1).some(isCode)).length
+  const landings=soft('open landings',()=>git('for-each-ref','--format=%(refname:short)','refs/heads/'+S.landingPrefix+'*'))
+  flow.activeLandings=(landings||'').split(/\r?\n/).filter(Boolean)
+  const raw=soft('code commits',()=>git('log','--branches','--since=@'+Math.floor(now/1000-3600),'--no-merges','--format=@@%H','--name-only','--'))
+  flow.codeCommitsHour=raw===null?null:raw.split(/^@@/m).filter(b=>b&&b.split(/\r?\n/).slice(1).some(isCode)).length
   const file=base+'state.json.log',tick=stat(file)?tail(file,260000).t.split(/^=== run /m).filter(t=>/^\d{4}-.*\n== .*self tick/m.test(t)&&t.includes('-- machines')).at(-1)||'':''
   const time=ms(tick.split(' ')[0]),logAge=age(time)
-  flow.selfTick={at:time?iso(time):null,ageMin:logAge,trackLines:tick.split(/\r?\n/).map(x=>x.trim()).filter(x=>/^(?:JOIN |ALARM |NEXT LANDING|HOLD |second PC:|IDLE:|-- heavy runs)/.test(x)).map(x=>x.slice(0,164))}
+  flow.selfTick={at:time?iso(time):null,ageMin:logAge,trackLines:tick.split(/\r?\n/).map(x=>x.trim()).filter(x=>/^(?:JOIN |ALARM |NEXT LANDING|HOLD |IDLE:|-- heavy runs)/.test(x)||x.startsWith(S.secondPcLineLabel)).map(x=>x.slice(0,164))}
   flow.trackWaits=[]
   for(const name of list(cards).filter(f=>/^\d+\.json$/.test(f))){
     const row=json(cards+name)
@@ -69,7 +71,8 @@ function assess(s,prev){
     {kind:'finished work',unit:'minutes',cases:Math.floor(coord.ageMin/(flow.stallLimit-15)),cost:coord.ageMin,saving:coord.ageMin-flow.stallLimit,source:'Each missed safety wake is one case; the cost is the minutes open work stood'})
   }
   // A track that met the landing rule while no landing started. The cost is the time it stood.
-  flow.joinAlarm=time&&logAge<=E+15
+  // Without the list of open landings an alarm cannot be judged.
+  flow.joinAlarm=landings!==null&&time&&logAge<=E+15
   if(flow.joinAlarm&&!flow.activeLandings.length)for(const m of tick.matchAll(/^\s*ALARM (\S+)[^\n]*? met the landing rule (\d+) h ago and no landing started/gm)){
     const key='joinClock'+m[1].replace(/\W/g,''),stood=Number(m[2])*60
     now_(key,stood,E)
@@ -155,6 +158,7 @@ function assess(s,prev){
   ledger('queueIdle',{max:L.queueStretchMinutes,kind:'finished work',unit:'minutes',title:'The test queue stood still while work waited',
     seen:(n,worst,cost)=>'Gate receipts and tickets show '+n+' stretches with nothing running while work waited, together '+cost+' minutes, the longest '+worst+'.',
     cause:'No admitted job covers these times although a job was queued.',source:'Minutes of waiting work with an empty queue'})
+  if(S.queueIdleUnsent&&problems.queueIdle)problems.queueIdle.unsent=S.queueIdleUnsent
   ledger('queueAlone',{max:L.queueStretchMinutes,kind:'finished work',unit:'minutes',title:'One job ran alone while others waited and memory was free',
     seen:(n,worst,cost)=>n+' checks found one job running alone, others waiting and more than '+L.aloneFreeGiB+' GiB of memory free, for '+cost+' minutes, the longest '+worst+'. Memory was read at the check only.',
     cause:'The running job is not of a kind that must run alone.',source:'Minutes of the lone stretch seen at each check'})
@@ -180,6 +184,7 @@ function coverage(s,a){
   const coord=s.sessions.coordinator,q=s.queue,seen={}
   const mark=(name,ok,why)=>seen[name]=ok?null:why
   mark('delivery',!!s.dev.delivery,'no dev history')
+  mark('lanes',!s.lanesUnknown,'git read failed')
   mark('coordinator transcript',coord?.ageMin!=null,'no transcript')
   mark('input, reads, restarts, helpers',coord?.ageMin!=null&&!coord.capped,'transcript missing or partly read')
   mark('landing alarms',a.joinAlarm,'no fresh tick')

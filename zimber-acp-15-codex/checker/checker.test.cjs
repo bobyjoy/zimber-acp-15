@@ -22,6 +22,38 @@ test('one sample of an empty repository: collected, assessed and reported',()=>{
   assert.doesNotMatch(text,/undefined|NaN/)
 })
 
+test('a timed out child process gets one more try and then fails',()=>{
+  const {child,io}=at('collect.cjs'),mark=path.join(dir,'tries'),real=io.exec
+  let tries=0
+  io.exec=(...a)=>{tries++;return real(...a)}
+  try{
+    assert.throws(()=>child(process.execPath,['-e','setTimeout(()=>{},60000)'],{timeout:500}),e=>e.code==='ETIMEDOUT')
+    assert.equal(tries,2)
+    tries=0
+    assert.throws(()=>child(process.execPath,['-e','process.exit(3)']),e=>e.status===3)
+    assert.equal(tries,1)
+  }finally{io.exec=real}
+})
+
+test('a read that stays slow is not measured and the run goes on; who coordinates stays strict',()=>{
+  const {look,role,io}=at('collect.cjs'),{assess,coverage}=at('audit.cjs'),{report}=at('monitor.cjs'),real=io.exec
+  const slow=words=>(file,args,o)=>{
+    if(words.some(w=>args.includes(w)))throw Object.assign(Error('spawnSync '+file+' ETIMEDOUT'),{code:'ETIMEDOUT'})
+    return real(file,args,o)
+  }
+  try{
+    io.exec=slow(['worktree','--branches','--first-parent'])
+    const {snap}=look(),a=assess(snap,{})
+    snap.monitor={}
+    for(const what of ['dev history','worktrees','code commits','last landing'])assert.ok(snap.limits.includes(what+' not measured this hour (ETIMEDOUT)'),what)
+    assert.equal(snap.dev.delivery,null)
+    assert.equal(coverage(snap,a).lanes,'git read failed')
+    assert.doesNotMatch(report(snap,a,{fixes:{},due:[]},Date.now()+1800000),/undefined|NaN/)
+    io.exec=slow(['rev-parse'])
+    assert.throws(()=>role(),e=>e.code==='ETIMEDOUT')
+  }finally{io.exec=real}
+})
+
 test('a note needs a major, verified issue with a saving above its cost',()=>{
   const {worth}=at('tracking.cjs')
   const p={kind:'waste',verified:true,qualityHeld:true,source:'two samples',unit:'tokens',cases:3,cost:100,total:1000,threshold:0.05,saving:90,write:10,read:10,fix:10}
@@ -171,6 +203,7 @@ test('queue measures come from receipts and the live tickets',()=>{
   assert.equal(q.alone.minutes,8)
   assert.equal(q.testsRecorded,true)
   assert.equal(queue({...base,held:['app-build start='+t(9)],waiting:['e2e start='+t(8)]}).alone,null)
+  assert.equal(queue({...base,held:['lint start='+t(9)],waiting:['app-build start='+t(8)]}).alone,null,'a job that must run alone could not have joined')
   // A running job seen only as a reservation keeps the queue from counting as idle.
   assert.deepEqual(queue({...base,jobs:[],held:['reserved winpid=1 start='+t(30)],waiting:['e2e start='+t(20)]}).idleStretches,[])
   assert.equal(queue({...base,jobs:[],held:[],waiting:['e2e start='+t(20)]}).idleStretches[0].minutes,20)
@@ -195,5 +228,20 @@ test('one daily line, also when all is well, then none until the next day',()=>{
   const same=daily({daily:first.state},{problems:{peak:{held:'single case'}}},areas,[],'2026-01-01')
   assert.equal(same.line,null)
   assert.match(daily({daily:same.state},a,areas,[],'2026-01-02').line,/Checks done 2\..*peak \(single case\)/)
+})
+test('findings stay private until the hold set at an install has passed',()=>{
+  assert.equal(at('settings.cjs').holdNotesUntil,null)
+})
+test('a finding the review did not verify is named so in the daily line, now and at the next checks',()=>{
+  const {major,markSent,daily}=at('tracking.cjs'),{unverified}=at('monitor.cjs')
+  const k='input',row={title:'T',seen:'S.',impact:{kind:'waste',verified:true,qualityHeld:true,source:'planted',unit:'tokens',cases:3,cost:9000,total:20000,threshold:0.05,saving:8000,write:10,read:10,fix:10}}
+  const found={problems:{[k]:row}},track={fixes:{[k]:{status:'NEW'}},due:[[k,'new']]},sent=major(track,found)
+  assert.equal(sent.length,1)
+  unverified(found,sent,{verified:false})
+  markSent(track,sent,'screened',1)
+  assert.match(daily({},found,{},[],'2026-01-01').line,/input \(the review did not verify it\)/)
+  const again={problems:{[k]:{...row,held:undefined}}}
+  assert.equal(major({...track,due:[[k,'new']]},again).length,0)
+  assert.match(daily({},again,{},[],'2026-01-02').line,/input \(an earlier review did not verify it\)/)
 })
 test.after(()=>fs.rmSync(dir,{recursive:true,force:true}))

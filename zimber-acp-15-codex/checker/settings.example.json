@@ -5,6 +5,8 @@
   "tzOffsetHours": 0,
   "taskName": "CodexClaudePeerMonitor",
   "everyMinutes": 60,
+  "secondPcHeartbeat": "heartbeat-secondpc.txt",
+  "secondPcLineLabel": "second PC:",
   "landingLane": "landing",
   "landingPrefix": "landing-",
   "aloneLabels": "build|walk|scenarios",

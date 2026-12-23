@@ -12,8 +12,23 @@ rule in `BRIEF.md`, and then publishes at most one short note into `Codex out/`.
 3. The repository needs `.claude/get-shit-done/references/peer-monitor.md`, and the folders `Codex out/`, `Claude in/`,
    `Claude out/`.
 4. Create a scheduled task with the name in `taskName`, repeating every `everyMinutes` minutes (default 60; use 30 after a handover or while a major issue is open, and change
-   both): `node monitor.cjs tick`.
+   both): `node monitor.cjs tick`. Then set two values Windows does not set well by itself. The default priority of a task is 7: below
+   normal processor priority and low disk and memory priority, so on a fully loaded machine the check may never finish. Set 5, and end a
+   hanging run after 20 minutes:
+   ```powershell
+   $t = Get-ScheduledTask -TaskName '<taskName>'
+   $t.Settings.Priority = 5
+   $t.Settings.ExecutionTimeLimit = 'PT20M'
+   Set-ScheduledTask -InputObject $t
+   ```
+   A task that Windows ends can leave its `node` process running; a `STOP` file makes that one exit without writing.
 5. `node monitor.cjs check` takes an extra reading inside a window already counted. A file named `STOP` in the folder stops it.
+6. At an install over old state, set `holdNotesUntil` (ISO time) just past the first run: findings stay private until then, the daily line
+   still goes.
+
+Every child process has a time limit a loaded machine meets (git and PowerShell 60 s with one retry after a timeout, the model call
+300 s). A read that still fails is printed and listed as "not measured this hour", and the run goes on; only the check of who
+coordinates ends the run. When the worktrees or the merged branches could not be read, no lane is judged in that check.
 
 ## Files
 
@@ -28,6 +43,10 @@ rule in `BRIEF.md`, and then publishes at most one short note into `Codex out/`.
 | `format.cjs` | The note's and tracker's text |
 | `settings.cjs` | Settings with defaults |
 | `checker.test.cjs` | Every finding seen as a note and as a private case: `node --test checker.test.cjs` (needs the Claude half beside this one) |
+
+`secondPcHeartbeat` and `secondPcLineLabel` name the second machine's heartbeat file and the start of its line in the tick log.
+`queueIdleUnsent` (a sentence) keeps idle stretches private where the gate records no reason for a past wait. A queue ticket that the
+gate marks as short of memory, or that must run alone, does not count as waiting beside a lone job.
 
 ## What can be sent
 

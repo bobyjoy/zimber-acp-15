@@ -9,13 +9,25 @@ const exists=f=>fs.existsSync(f), stat=f=>{try{return fs.statSync(f)}catch{retur
 const read=f=>{try{return fs.readFileSync(f,'utf8').replace(/^\uFEFF/,'')}catch{return ''}}, json=f=>{try{return JSON.parse(read(f))}catch{return null}}
 const snapshot=n=>own('snapshot-'+n+'.json')
 function atomic(n,obj){let tmp=own(n+'.'+process.pid+'.tmp');fs.writeFileSync(tmp,JSON.stringify(obj),{flag:'wx'});fs.renameSync(tmp,own(n))}
-const git=(...args)=>cp.execFileSync('git.exe',['--no-optional-locks','-c','core.fsmonitor=false',...args],{cwd:repo,windowsHide:true,stdio:['ignore','pipe','pipe'],encoding:'utf8',timeout:12000,maxBuffer:6e6}).trim()
+// Every child process gets a limit that a fully loaded machine still meets, and one more try after a timeout.
+const LIMIT=60000, io={exec:(...a)=>cp.execFileSync(...a)}
+function child(file,args,options){
+  const o={windowsHide:true,stdio:['ignore','pipe','pipe'],encoding:'utf8',timeout:LIMIT,...options}
+  try{return io.exec(file,args,o)}catch(e){if(e.code!=='ETIMEDOUT')throw e;return io.exec(file,args,o)}
+}
+const git=(...args)=>child('git.exe',['--no-optional-locks','-c','core.fsmonitor=false',...args],{cwd:repo,maxBuffer:6e6}).trim()
 function safe(s,n=135){return String(s??'').replace(/https?:\/\/\S+|\b(?:sk-|AKIA|ghp_|eyJ)\S+|(?:bearer|password|token|key|secret)\s*[:= ]\s*\S+|[\w/+=-]{50,}/gi,'[redacted]').replace(/[\x00-\x1f]+/g,' ').slice(0,n)}
 const digest=s=>crypto.createHash('sha256').update(s).digest('hex').slice(0,14)
+// Who coordinates is strict: a read that fails twice ends the run. The two files are read again only when the home branch moves.
+let seen
 function role(){
-  const stamp=key=>{let f='.planning/'+key+'.md',v=git('show',home+':'+f),eff=ms(v.match(/^Effective: (.+)/m)?.[1]);if(!eff||!/^Owner's word: [^(\s]/m.test(v))return null
-    return {effective:eff,commit:Number(git('log','-1','--format=%ct',home,'--',f))*1000}}
-  const a=stamp('HANDOVER-TO-CODEX'),b=stamp('HANDBACK-TO-CLAUDE')
+  const tip=git('rev-parse',home)
+  if(seen?.tip!==tip){
+    const stamp=key=>{let f='.planning/'+key+'.md',v=git('show',tip+':'+f),eff=ms(v.match(/^Effective: (.+)/m)?.[1]);if(!eff||!/^Owner's word: [^(\s]/m.test(v))return null
+      return {effective:eff,commit:Number(git('log','-1','--format=%ct',tip,'--',f))*1000}}
+    seen={tip,a:stamp('HANDOVER-TO-CODEX'),b:stamp('HANDBACK-TO-CLAUDE')}
+  }
+  const {a,b}=seen
   if(a&&a.effective<=now&&(!b||b.effective>now||a.commit>b.commit))return 'codex'
   return a&&b&&b.effective<=now&&b.effective>a.effective&&b.commit>a.commit?'claude':'unknown'
 }
@@ -29,20 +41,22 @@ function look(){
   const prev=json(own('state.json'))||{},since=prev.now||now-S.everyMinutes*min
   const n=(prev.n||0)+1, speed=true, next={now,n,pos:{},metas:{},green:{},slots:{},armed:{},totals:prev.totals||{agents:0,turns:0,plans:0,landings:0}}
   const snap={revision:3,number:n,from:iso(since),through:iso(now),localTime:clock(now),speed,limits:[]}
-  const guard=(label,fn)=>{try{return fn()}catch(err){snap.limits.push(label+' unavailable '+(err.code||''));return null}}
+  // A read that still fails is reported as not measured and the run goes on.
+  const guard=(label,fn)=>{try{return fn()}catch(err){const line=label+' not measured this hour'+(err.code?' ('+err.code+')':'');snap.limits.push(line);console.error(line);return null}}
   const log=(ref,start)=>git('log','--since=@'+Math.floor(start/1000),'--first-parent','--format=@@%H|%ct|%P|%s','--diff-merges=first-parent','--name-only',ref,'--').split(/^@@/m).filter(Boolean).map(block=>{
     const [head,...paths]=block.trim().split(/\r?\n/),[sha,t,pp,...sub]=head.split('|'),parents=pp.split(' '),at=Number(t)*1000
     const code=paths.filter(review.isCode), app=code.filter(review.isApp)
     return {sha,at,parents,paths,code,app,title:safe(sub.join('|'),95)}
   })
-  const hist=log(home,Math.min(now-day,since)),recent=hist.filter(h=>h.at>since),daily=hist.filter(h=>h.at>now-day&&h.parents.length===1)
+  const read_=guard('dev history',()=>log(home,Math.min(now-day,since))),hist=read_||[],recent=hist.filter(h=>h.at>since),daily=hist.filter(h=>h.at>now-day&&h.parents.length===1)
   const code=daily.filter(h=>h.code.length).length,records=daily.length-code
   const commits=h=>[clock(h.at),h.sha.slice(0,10),h.parents.length>1?'merge':h.app.length?'app':h.code.length?'tool/test':'record',h.title]
-  const backups=git('log','-1','--format=%ct',home,'--','.planning/HANDBACK-TO-CLAUDE.md')
-  snap.dev={sha:git('rev-parse','--short=10',home),recent:recent.slice(0,16).map(commits),recordVsCode24h:[records,code],ratioAlarm:records>0&&records>=3*code,rawMergeCountSinceTransfer:Number(git('rev-list','--count','--merges','--first-parent','--since=@'+(Number(backups)+1),home)),appDeltaInWindow:recent.filter(x=>x.app.length).map(x=>[x.sha.slice(0,10),x.app.length,safe(x.app[0])])}
+  // The handback's commit time is already known from the coordination check.
+  const backups=seen?.b?String(seen.b.commit/1000):guard('handback time',()=>git('log','-1','--format=%ct',home,'--','.planning/HANDBACK-TO-CLAUDE.md'))
+  snap.dev={sha:guard('dev tip',()=>git('rev-parse','--short=10',home))||'unknown',recent:recent.slice(0,16).map(commits),recordVsCode24h:read_?[records,code]:null,ratioAlarm:records>0&&records>=3*code,rawMergeCountSinceTransfer:backups===null?null:guard('merge count',()=>Number(git('rev-list','--count','--merges','--first-parent','--since=@'+(Number(backups)+1),home))),appDeltaInWindow:recent.filter(x=>x.app.length).map(x=>[x.sha.slice(0,10),x.app.length,safe(x.app[0])])}
   const dir=join(repo,'.planning/workstreams/'+home+'/lanes')
   const rows=list(dir).filter(v=>/^\d+(?:\.\d+)?\.json$/.test(v)).map(v=>json(join(dir,v))).filter(Boolean)
-  const arrival=guard('dev arrivals',()=>review.arrivals(git,hist,since,now,Number(backups)*1000,rows,ms(prev.first)||since,home))
+  const arrival=read_&&backups!==null?guard('dev arrivals',()=>review.arrivals(git,hist,since,now,Number(backups)*1000,rows,ms(prev.first)||since,home)):null
   snap.dev.delivery=arrival
   if(arrival&&!arrival.missing) snap.dev.appDeltaInWindow=arrival.changes.filter(x=>x.appFiles>0).map(x=>[x.sha,x.appFiles,x.at])
   const arrived=new Map((arrival?.changes||[]).map(h=>[h.sha,ms(h.at)]))
@@ -55,11 +69,16 @@ function look(){
   next.qkey=key;next.qsince=prev.qkey===key?prev.qsince:now;snap.rules.digestSeenMin=age(next.qsince)
   snap.rules.changes=[...new Set([...(arrival?.rulePaths||[]), ...recent.flatMap(h=>h.paths.filter(review.isRule))])].slice(0,12).map(p=>safe(p,115))
   if(arrival){delete arrival.rulePaths;if(arrival.missing)snap.limits.push('Check dev reflog for '+arrival.missing+' arrivals outside first-parent window')}
-  const trees=git('worktree','list','--porcelain').split(/\r?\n\r?\n/).map(x=>({path:x.match(/^worktree (.*)$/m)?.[1],sha:x.match(/^HEAD (.*)$/m)?.[1],branch:x.match(/^branch refs\/heads\/(.*)$/m)?.[1]}))
+  const treeText=guard('worktrees',()=>git('worktree','list','--porcelain'))
+  const trees=(treeText||'').split(/\r?\n\r?\n/).map(x=>({path:x.match(/^worktree (.*)$/m)?.[1],sha:x.match(/^HEAD (.*)$/m)?.[1],branch:x.match(/^branch refs\/heads\/(.*)$/m)?.[1]}))
   const treeFor=row=>trees.find(t=>t.branch&&(t.branch===row.branch||t.branch.startsWith(row.lane+'-'))||t.sha&&t.sha===row.sha)
-  const done=git('for-each-ref','--merged='+home,'--format=%(objectname)','refs/heads/').split('\n').map(s=>s.trim())
+  const merged=guard('merged branches',()=>git('for-each-ref','--merged='+home,'--format=%(objectname)','refs/heads/'))
+  const done=(merged||'').split('\n').map(s=>s.trim())
+  // Without both reads no lane can be judged, so none is, and the green times are carried over.
+  snap.lanesUnknown=treeText===null||merged===null
+  if(snap.lanesUnknown)Object.assign(next.green,prev.green)
   snap.lanes=[];snap.arrivals=[]
-  for(const row of rows){
+  for(const row of snap.lanesUnknown?[]:rows){
     const t=treeFor(row),id=String(row.lane),sha=row.sha,reviewAt=ms(row.reviewPassedAt),suites=ms(row.suitesPassedAt)
     // A reopened card can still contain the last landed candidate's timestamps.
     const sameCandidate=row.candidateSha ? row.candidateSha===sha : row.mergeReady===true
@@ -69,22 +88,26 @@ function look(){
     if(!row.mergeReady&&(!t||done.includes(t.sha)||/^(landed|closed|merged|complete)/i.test(row.state||'')))continue
     if(!/^[\d.]+$/.test(id))continue
     const z={id,card:sha?.slice(0,10),branch:t?.sha?.slice(0,10),mergedTip:t?done.includes(t.sha):null,ready:row.mergeReady,greenAge:age(next.green[sha]),updateAge:age(ms(row.time)),question:safe(row.question),block:safe(row.blocker,137),next:safe(row.next,170)}
-    if(t&&/^[a-f0-9]{40}$/.test(t.sha)&&!done.includes(t.sha))z.catchups=guard('catchups '+id,()=>git('log','--first-parent','--merges','--since=@'+Math.floor((speed?now-day:since)/1000),'--format=%h %ct',t.sha,'--').split(/\r?\n/).filter(Boolean).slice(0,8))
-    if(t&&!done.includes(t.sha)&&t.branch&&/^[0-9]+[-.]/.test(t.branch)){
-      const laneChanges=guard('lane '+id,()=>git('log','--since=@'+Math.floor(since/1000),'--first-parent','--format=%h %s','-5',t.sha,'--').split(/\r?\n/).filter(Boolean).map(s=>safe(s,100)))
-      if(laneChanges?.length)z.delta=laneChanges
-      if(speed&&z.catchups?.length) z.mergeInputs=guard('merge scope '+id,()=>z.catchups.slice(0,4).map(line=>{
-        const hash=line.split(' ')[0]
-        if(!/^[a-f0-9]{7,40}$/.test(hash))return null
-        const files=git('diff','--name-only','--no-renames',hash+'^1',hash,'--').split(/\r?\n/).filter(Boolean)
-        return {hash,files:files.length,appCandidates:files.filter(review.isApp).length,toolOrTest:files.filter(f=>review.isCode(f)&&!review.isApp(f)).length}
+    if(t&&/^[a-f0-9]{40}$/.test(t.sha)&&!done.includes(t.sha)){
+      const rows=guard('lane history '+id,()=>git('log','--since=@'+Math.floor(Math.min(now-day,since)/1000),'--first-parent','--diff-merges=first-parent','--name-only','--no-renames','--format=@@%h|%ct|%p|%s',t.sha,'--').split(/^@@/m).filter(Boolean).map(block=>{
+        const [head,...files]=block.trim().split(/\r?\n/).filter(Boolean),[hash,time,parents,...title]=head.split('|')
+        return {hash,time,at:Number(time)*1000,merge:parents.includes(' '),title:title.join('|'),files}
       }))
+      if(rows){
+        const merges=rows.filter(r=>r.merge&&r.at>now-day).slice(0,8)
+        z.catchups=merges.map(r=>r.hash+' '+r.time)
+        if(t.branch&&/^[0-9]+[-.]/.test(t.branch)){
+          const delta=rows.filter(r=>r.at>since).slice(0,5).map(r=>safe(r.hash+' '+r.title,100))
+          if(delta.length)z.delta=delta
+          if(merges.length)z.mergeInputs=merges.slice(0,4).map(({hash,files})=>({hash,files:files.length,appCandidates:files.filter(review.isApp).length,toolOrTest:files.filter(f=>review.isCode(f)&&!review.isApp(f)).length}))
+        }
+      }
     }
     snap.lanes.push(z)
   }
   snap.exchange=['Claude out','Claude in'].map(d=>[d,list(join(repo,d)).filter(x=>/^20\d\d-.*\.md$/i.test(x)).sort().slice(-60).filter(x=>stat(join(repo,d,x))?.mtimeMs>since).map(x=>x.replace(/[^\w.-]/g,'').slice(0,100)).slice(-6)])
 
-  snap.host={freeGiB:+(os.freemem()/2**30).toFixed(2),secondBeatMin:age(stat(join(S.secondPcLink,'heartbeat-secondpc.txt'))?.mtimeMs)}
+  snap.host={freeGiB:+(os.freemem()/2**30).toFixed(2),secondBeatMin:age(stat(join(S.secondPcLink,S.secondPcHeartbeat))?.mtimeMs)}
   snap.host.diskFreeGiB=guard('disk',()=>{const d=fs.statfsSync(repo);return +(d.bavail*d.bsize/2**30).toFixed(1)})
   snap.host.secondJobs=guard('second PC',()=>review.secondPC({dir:S.secondPcLink,list,read,stat,tail,now,since}))
   const pc=join(S.secondPcLink,'results')
@@ -97,6 +120,9 @@ function look(){
   const slots=join(c,'gate-slots'),g=join(repo,'.deploy-temp/heavy-completions')
   const liveSlots=list(slots).filter(n=>/^slot-\d+$/.test(n)).map(n=>read(join(slots,n,'owner'))).filter(Boolean)
   const waiters=list(join(slots,'queue')).map(n=>read(join(slots,'queue',n))).filter(s=>s&&!s.startsWith('gate-held'))
+  // The gate's marker of a memory wait: what the job needs and the reserve it must leave.
+  const held4memory=n=>{const m=json(join(repo,'.deploy-temp/managed-work/waiting',n+'.json'));return !!m&&m.need+m.reserveGiB*2**30>os.freemem()}
+  const couldRun=list(join(slots,'queue')).filter(n=>!held4memory(n)).map(n=>read(join(slots,'queue',n))).filter(s=>s&&!s.startsWith('gate-held'))
   const taskName=x=>x.replace(/-[\da-f]{8,}(-[a-z\d-]+)?$/i,'').replace(/-r\d+$/i,'')
   const items=list(g).filter(x=>x.endsWith('.gate.json')).map(x=>[x,stat(join(g,x))?.mtimeMs]).filter(([,at])=>at>now-day*3).sort((a,b)=>b[1]-a[1])
   const jobs=items.map(([v])=>json(join(g,v))).filter(j=>j&&j.endedAt&&j.label),ended=jobs.filter(j=>ms(j.endedAt)>since)
@@ -120,7 +146,7 @@ function look(){
   snap.gate={held:liveSlots.map(ticket),waiting:waiters.map(ticket),totals:ended.reduce((o,j)=>{o[j.code]=(o[j.code]||0)+1;return o},{}),recent:ended.slice(0,10).map(j=>[clock(ms(j.endedAt)),safe(j.label,70),j.code,length(j),Math.round((ms(j.admittedAt||j.endedAt)-ms(j.queuedAt))/1000)]),otherStops:ended.slice(10).filter(j=>j.code!==0).slice(0,6).map(j=>[safe(j.label,65),j.code])}
   const samplePids=[...new Set(snap.gate.held.concat(snap.gate.waiting).map(x=>x.pid).filter(x=>x>0&&Number.isInteger(x)))]
   if(samplePids.length)guard('gate load',()=>{
-    const proc=JSON.parse(cp.execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,KernelModeTime,UserModeTime,WriteTransferCount; $ids=@("+samplePids.join(',')+"); $prev=0; while($prev -ne $ids.Count){$prev=$ids.Count;$ids+=@($all|Where-Object {$ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId}|ForEach-Object {$_.ProcessId})}; $rows=$all|Where-Object {$ids -contains $_.ProcessId}; [pscustomobject]@{count=$ids.Count;cpu=[math]::Round((($rows|Measure-Object -Property UserModeTime -Sum).Sum+($rows|Measure-Object -Property KernelModeTime -Sum).Sum)/10000000,1);writes=($rows|Measure-Object -Property WriteTransferCount -Sum).Sum}|ConvertTo-Json -Compress"],{encoding:'utf8',timeout:6500,windowsHide:true,stdio:['ignore','pipe','ignore']}))
+    const proc=JSON.parse(child('powershell.exe',['-NoProfile','-NonInteractive','-Command',"$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,KernelModeTime,UserModeTime,WriteTransferCount; $ids=@("+samplePids.join(',')+"); $prev=0; while($prev -ne $ids.Count){$prev=$ids.Count;$ids+=@($all|Where-Object {$ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId}|ForEach-Object {$_.ProcessId})}; $rows=$all|Where-Object {$ids -contains $_.ProcessId}; [pscustomobject]@{count=$ids.Count;cpu=[math]::Round((($rows|Measure-Object -Property UserModeTime -Sum).Sum+($rows|Measure-Object -Property KernelModeTime -Sum).Sum)/10000000,1);writes=($rows|Measure-Object -Property WriteTransferCount -Sum).Sum}|ConvertTo-Json -Compress"],{stdio:['ignore','pipe','ignore']}))
     const id=samplePids.join('-')
     snap.gate.load={...proc,sameCpuAndWritesAsPrevious:JSON.stringify(proc)===JSON.stringify(prev.slots?.[id])}
     next.slots[id]=proc
@@ -155,7 +181,7 @@ function look(){
   // A reservation is a running job without a slot. Its ticket name holds its time in nanoseconds and its process.
   const reserved=list(join(slots,'queue')).filter(n=>read(join(slots,'queue',n)).startsWith('gate-held')).map(n=>n.match(/^(\d{19})-(\d+)$/)).filter(Boolean)
     .map(m=>'reserved winpid='+m[2]+' start='+iso(Number(m[1].slice(0,13))))
-  snap.queue=guard('queue',()=>review.queue({jobs,held:liveSlots.concat(reserved),waiting:waiters,since,now,measured:!!(stat(g)||stat(slots)),
+  snap.queue=guard('queue',()=>review.queue({jobs,held:liveSlots.concat(reserved),waiting:couldRun,since,now,measured:!!(stat(g)||stat(slots)),
     stretchMin:S.limits.queueStretchMinutes,aloneLabels:S.aloneLabels,alive:running}))
   const observed=jobs.filter(j=>ms(j.endedAt)>Math.max(now-day,Number(backups)*1000))
   snap.batchCosts=review.batchCosts(observed)
@@ -257,4 +283,4 @@ function look(){
   Object.assign(snap.tokenSample,{featureLandings:landed,agentsPerFeature:review.ratio(next.totals.agents,landed),coordinatorTurnsPerFeature:review.ratio(next.totals.turns,landed),labelledSince:next.labelledSince,startsWithPlan:next.labelledStarts,identifiedPlans:next.labelledPlans.length,startsPerIdentifiedPlan:review.ratio(next.labelledStarts,next.labelledPlans.length)})
   return {snap,next}
 }
-module.exports={role,look,repo,read,json,own,list,stat,tail,git,safe,digest,now,ms,clock,iso,age,min}
+module.exports={role,look,child,io,repo,read,json,own,list,stat,tail,git,safe,digest,now,ms,clock,iso,age,min}

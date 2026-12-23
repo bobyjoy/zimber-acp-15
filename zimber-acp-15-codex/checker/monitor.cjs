@@ -2,7 +2,7 @@
 const fs=require('node:fs'),cp=require('node:child_process'),path=require('node:path')
 process.env.GIT_OPTIONAL_LOCKS='0'
 const S=require('./settings.cjs')
-const {read,json,own,repo,stat,role,look,now,min,clock,iso,ms,list}=require('./collect.cjs')
+const {read,json,own,repo,stat,role,look,child,now,min,clock,iso,ms,list}=require('./collect.cjs')
 const {track,replies,receipt,markSent,major,daily}=require('./tracking.cjs')
 const {assess,coverage}=require('./audit.cjs')
 const {fresh}=require('./fresh.cjs')
@@ -17,10 +17,21 @@ const write=(name,data)=>{
  fs.writeFileSync(tmp,typeof data==='string'?data:JSON.stringify(data,null,2)+'\n',{flag:'wx'})
  fs.renameSync(tmp,own(name))
 }
-function live(){
+// The timer is read once. When the read times out twice, the next run is worked out from the last one and said so.
+let timerUnread=false
+function live(prev={}){
  const cmd="$ErrorActionPreference='Stop'; $t=Get-ScheduledTask -TaskName '"+task+"'; if(!$t.Settings.Enabled -or $t.Triggers[0].Repetition.Interval -ne '"+interval(every)+"'){throw 'Timer inactive'}; (Get-ScheduledTaskInfo -TaskName '"+task+"').NextRunTime.ToUniversalTime().ToString('o')"
  const shell=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
- const t=ms(cp.execFileSync(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',cmd],{encoding:'utf8',timeout:20000,windowsHide:true,stdio:['ignore','pipe','pipe']}).trim())
+ let out
+ try{out=child(shell,['-NoLogo','-NoProfile','-NonInteractive','-Command',cmd])}
+ catch(e){
+  if(e.code!=='ETIMEDOUT')throw e
+  timerUnread=true;console.error('timer not measured this hour (ETIMEDOUT)')
+  let next=prev.window?prev.window*min:now
+  while(next<=now)next+=every*min
+  return next
+ }
+ const t=ms(out.trim())
  if(t<=now||t>now+(every+1)*min)throw Error('Next task time is missing or out of range')
  return t
 }
@@ -45,10 +56,14 @@ function render(s,due,a,reply,initial,nextAt,brief=format()){
  ' Please mark each item accepted or declined using its bracketed key. Explain what you took and what you left out.'+
  '\n\n**ACP** '+brief.acp+'\n'
 }
+// The daily line gives the true reason for a finding that was asked about in this check and did not become a note.
+function unverified(a,due,reply){
+ if(!reply.verified)for(const [k] of due)a.problems[k].held=reply.error?'the review did not complete':'the review did not verify it'
+}
 function report(s,a,t,nextAt,trace){
  const f=s.flow,g=s.gate,c=s.efficiency.byRole.coordinator||{},n=s.peer,age=f.lastTrain?.ageMin
  return ['# Peer monitor '+local(now),...(trace?['',trace]:[]),'','## Good',
- 'Claude coordinates. Local '+S.homeBranch+' '+s.dev.sha+'. Last daily landing '+(f.lastTrain?.sha||'unknown')+' ('+(age??'unknown')+' minutes ago). Code commits across local branches in the last hour '+f.codeCommitsHour+'.',
+ 'Claude coordinates. Local '+S.homeBranch+' '+s.dev.sha+'. Last daily landing '+(f.lastTrain?.sha||'unknown')+' ('+(age??'unknown')+' minutes ago). Code commits across local branches in the last hour '+(f.codeCommitsHour??'unknown')+'.',
  ...f.selfTick.trackLines.map(x=>'- '+x),
  'Gate '+g.held.length+' running, '+g.waiting.length+' waiting. Exit counts '+JSON.stringify(g.totals)+'. Builds '+s.speedDetails.buildCount+', walk attempts '+s.speedDetails.completedWalkAttempts+' since '+s.speedDetails.sampleStart+'. Reuse details and ready-to-landing times in snapshot-'+s.number+'.json.',
  'Capacity '+s.host.freeGiB+' GiB RAM free, '+s.host.diskFreeGiB+' GiB disk free. Second PC heartbeat age '+(s.host.secondBeatMin??'unknown')+' min. Second PC jobs '+(s.host.secondJobs?.length??'unknown')+' sampled.',
@@ -65,13 +80,16 @@ function report(s,a,t,nextAt,trace){
 
 function tick(check=false){
  if(stop()){console.log('Stopped by marker or role');return}
- const brief=format(),nextAt=live(),id=Math.round(nextAt/min),prev=json(own('state.json'))||{}
+ const brief=format(),prev=json(own('state.json'))||{},nextAt=live(prev),id=Math.round(nextAt/min)
  if(check&&prev.window===id)return checkCurrent(brief,prev,id,nextAt)
  if(prev.window===id||stat(own('window-'+id+'.json'))){console.log('Already sampled');return}
  const initial=!prev.n
- const {snap:s,next}=look(),a=assess(s,prev),pace=benchmark(s,a),t=track(prev,a,id,replies(prev),initial,pace),prior=receipt(prev)
+ const {snap:s,next}=look()
+ if(timerUnread)s.limits.push('timer not measured this hour')
+ const a=assess(s,prev),pace=benchmark(s,a),t=track(prev,a,id,replies(prev),initial,pace),prior=receipt(prev)
  next.cases=a.cases;next.inputSamples=a.inputSamples;next.reviewUsage=prev.reviewUsage
- const due=prior.pending?[]:major(t,a)
+ let due=prior.pending?[]:major(t,a)
+ if(now<ms(S.holdNotesUntil)){for(const [k] of due)a.problems[k].held='held for the first run after an install';due=[]}
  if(stop())return
  for(const [k] of t.due)if(!due.some(([j])=>j===k)&&!t.fixes[k].note)delete t.fixes[k]
  const stamp=date(now)+'-CODEX-TO-CLAUDE-PEER-MONITOR-'+clock(now).slice(0,5).replace(':','')+'-r01.md'
@@ -80,12 +98,13 @@ function tick(check=false){
  let reply={cost:{calls:0},verified:false}
  if(due.length)try{reply=fresh(due.map(([k])=>a.problems[k]),brief)}catch(e){reply={cost:{calls:1},error:e.code||'model unavailable'}}
  const publishNow=reply.verified===true&&due.length>0
+ unverified(a,due,reply)
  if(!reply.error&&due.length)markSent(t,due,reply.verified?stamp:'screened',id)
  const note=publishNow?{file:stamp,at:iso(now)}:prev.note
  if(reply.cost.usage)next.reviewUsage=reply.cost.usage
  const day=daily(prev,a,coverage(s,a),publishNow?due:[],date(now))
  next.daily=day.state
- s.monitor={revision:brief.revision,brief:brief.brief,rules:brief.rules,readList:brief.priorList,time:local(now),number:s.number,initial,window:id,next:local(nextAt),traceOnly:t.due.filter(x=>!due.includes(x)).map(([k])=>k),newFindings:due.map(([k])=>k),prior,model:reply.cost,error:reply.error||null,note:publishNow?stamp:null,baseline:initial}
+ s.monitor={revision:brief.revision,brief:brief.brief,rules:brief.rules,readList:brief.priorList,time:local(now),number:s.number,initial,window:id,next:local(nextAt),traceOnly:t.due.filter(x=>!due.includes(x)).map(([k])=>k),newFindings:due.map(([k])=>k),prior,model:reply.cost,error:reply.error||null,note:publishNow?stamp:null,baseline:initial,notMeasured:s.limits.filter(x=>x.includes('not measured'))}
  s.fixes=t.fixes
  s.flow.previous=prev.pace||null
  Object.assign(next,{window:id,sample:a.sample,fixes:t.fixes,note,pace})
@@ -144,4 +163,4 @@ if(require.main===module){
    else throw Error('Expected tick')
  }catch(e){write('last-error.json',{at:local(now),code:e.code||e.name,where:String(e.stack).split('\n').filter(x=>x.includes('.cjs:')).slice(-4),reason:String(e.message).split('\n')[0].slice(0,115)});process.exitCode=1}
 }
-module.exports={render,report}
+module.exports={render,report,unverified}

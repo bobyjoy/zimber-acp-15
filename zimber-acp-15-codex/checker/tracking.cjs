@@ -101,6 +101,7 @@ function markSent(t,due,file,id){
 // repeated measurement instead of a saving. A reminder (why other than new) is about a fix already agreed, so only a refusal
 // of the topic holds it back; its cost must be as clear as that of any note.
 function held(p,r,why='new'){
+ if(r?.note==='screened'&&!r.declined&&!r.agreed&&!r.applied&&why==='new')return 'an earlier review did not verify it'
  const refused=r?.declined||p?.answered||p?.declined
  if(refused||why==='new'&&(r?.agreed||r?.applied||r?.note||p?.inWork))return 'already answered or sent'
  if(!p)return 'no cost can be worked out'

@@ -20,6 +20,11 @@ module.exports={
   // Role name -> folder under <claudeHome>/projects. The coordinator role is required.
   claudeProjects:given.claudeProjects||{coordinator:slug(repo)},
   secondPcLink:given.secondPcLink||path.join(given.claudeHome||path.join(os.homedir(),'.claude'),'second-pc-link'),
+  // The second machine's heartbeat file inside secondPcLink, and the start of its line in the tick log.
+  secondPcHeartbeat:given.secondPcHeartbeat||'heartbeat-secondpc.txt',
+  secondPcLineLabel:given.secondPcLineLabel||'second PC:',
+  // A reason here keeps queue idle findings private: a measured gate waits for memory, and keeps no record of past waits.
+  queueIdleUnsent:given.queueIdleUnsent||'',
   tzOffsetMinutes:Number.isFinite(given.tzOffsetHours)?given.tzOffsetHours*60:-new Date().getTimezoneOffset(),
   taskName:given.taskName||'CodexClaudePeerMonitor',
   codexCli:given.codexCli||null,
@@ -32,6 +37,8 @@ module.exports={
   dataPattern:given.dataPattern||'\\b(?:psql|mysql|mongosh)\\b',
   cronPattern:given.cronPattern||null,
   everyMinutes,
+  // Until this time (ISO) findings stay private. Set it at an install, so the install itself sends no note.
+  holdNotesUntil:given.holdNotesUntil||null,
   // Labels of jobs that are meant to run alone.
   aloneLabels:given.aloneLabels||'build|walk|scenarios',
   dailyPacket:given.dailyPacket!==false,
