@@ -25,7 +25,7 @@ Run whole test groups before each commit; on dev every reader of a changed path,
 - Use the shared gate: nearest lane next, exclusive walks included. Parallel suites by guarded peak. Builds and walks alone.
 - Log command, exit, counts and times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
 - Base-version tests in a throwaway worktree, never a stash. A mutant's run label names its expected red ([details](TEST-RULES.md#base-runs-mutants-and-ai-path)).
-- Your own list of test files: `node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME` (one gate job per config). Never a bash script around the test runner: the gate refuses it.
+- Your own list of test files: `node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME` (one gate job per config, at most 12 files). More is refused: return the rest as "Owed to the round:"; only the worker that joins the plans adds `--round`. Never a bash script around the test runner: the gate refuses it.
 
 Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and in the lane's `question` with ID, advice, deadline, impact and parallel work. Only the coordinator routes packets.
 

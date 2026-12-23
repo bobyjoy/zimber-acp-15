@@ -5,6 +5,27 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.44 (2026-12-23; public Zimber ACP 16.5)
+
+Wide tests run once, waiting is measured, and the owner can lift the phase cap for a time. This entry and the ones down to acp.37
+came with one public release. action: add `planTestFiles` and the two wake words (`FRAMEWORK.md`, What you rewrite yourself).
+
+### acp.44
+- `stored-copies.mjs` (Codex half) refuses a run of more than `planTestFiles` test files (`acp-limits.json`, 12 without it) unless
+  `--round` says it is the joined code; `read-contract.md` (Gate economy) says the same. Before, every plan ran them at its end, then
+  the round and the daily landing ran them again, and those runs filled the queue.
+- `tools/codex-health/self-tick/load-check.mjs` (new): the self tick measures the processor and the waiting jobs and prints HIGH LOAD.
+  Before, it watched memory and disk only, so the wrong limit was named.
+- `coordinator.md`, day rules 8 and 9: waiting must cost nothing; a fallback may not cost more than stopping. Three example lessons.
+- `ACP-SETUP.example.md`: Windows starts scheduled tasks at low priority unless told otherwise.
+
+### acp.43
+- `coordinator.md`, Unlimited mode (new section): when the owner lifts the phase cap for a time, a freed helper gets the next ready job
+  in the same turn, each new phase gets its track before its first commit, and only the count of phases is lifted. The setup file holds
+  the end time and the least number of busy helpers; `load-check.mjs` prints LOW LOAD under it.
+
+Next, not in this release: acp.45, cheap waiting in the queue itself (`gate-slot.sh` still asks every few seconds per ticket).
+
 ## 1.11.2-acp.42 (2026-12-23; public Zimber ACP 16.5)
 
 The queue of heavy jobs no longer dies on a briefly held file, waits for nobody, or counts memory twice; a helper is told its

@@ -24,5 +24,6 @@ echo "-- worktrees (merged into $BASE and clean = cleanup candidates)"; git -C "
 echo "-- $BASE"; git -C "$REPO" log -3 --format='   %h %cr %s' "$BASE" 2>/dev/null | cut -c1-140
 node "$HERE/stall-guard.mjs" 2>&1 | quiet
 node "$HERE/tick-extras.cjs" 2>&1 | quiet
+node "$HERE/load-check.mjs" 2>&1 | quiet
 (cd "$REPO" && [ -f scripts/framework/efficiency.mjs ] && timeout 120 node scripts/framework/efficiency.mjs --due 6 --record 2>&1 | quiet)
 exit 0

@@ -1,11 +1,12 @@
-// c1-c7: stored-copies.mjs on a small temp repository; the gate is replaced by a function, no vitest runs here.
+// Needs the typescript package (the reader proof). c1-c9: stored-copies.mjs on a small temp repository; the gate is replaced by a function, no vitest runs here.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawnSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
 import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
-import {commandsOf,freeEvals,holdsCopy,learn,namedFiles,runCopies,storedCopies} from './stored-copies.mjs'
+import {commandsOf,freeEvals,holdsCopy,learn,namedFiles,planLimit,runCopies,storedCopies,wideRefusal} from './stored-copies.mjs'
 
 const HASH='0123456789abcdef'
 const config=glob=>`import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { environment: 'node', include: ['${glob}'] } })\n`
@@ -132,6 +133,23 @@ test('c8: a list of your own runs as one gate job per config, and a file in no c
   assert.ok(commands.every(c=>c.some(a=>a.startsWith('--outputFile.json=.deploy-temp/named-files/x/'))))
 })
 
+test('c9: one plan may not start a wide run; the joined code may, and the limit is the repository\'s own',t=>{
+  assert.equal(wideRefusal({files:12,limit:12}),'')
+  assert.match(wideRefusal({files:13,limit:12}),/^refused: 13 test files .* at most 12\..*--round/)
+  assert.equal(wideRefusal({files:300,limit:12,round:true}),'')
+  const {root,base,put}=repo(t), tool=fileURLToPath(new URL('./stored-copies.mjs',import.meta.url))
+  assert.equal(planLimit(root),12)
+  put('.planning/acp-limits.json','{"planTestFiles":1}')
+  assert.equal(planLimit(root),1)
+  put('list.txt','src/a/__tests__/hash.test.ts\nsrc/b/__tests__/far.test.ts\n')
+  // Refused before anything reaches the gate, by both doors.
+  for (const args of [['--files','list.txt','--label','x'],['--base',base,'--run']]) {
+    const r=spawnSync(process.execPath,[tool,...args],{cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,GATE_SLOTS_DIR:join(root,'no-gate')}})
+    assert.equal(r.status,3,r.stderr)
+    assert.match(r.stderr,/refused: \d+ test files are a wide run/)
+  }
+  assert.equal(existsSync(join(root,'no-gate')),false)
+})
 test('c6: learn keeps the slow stored copies and the files that failed this way, and forgets files that are gone',t=>{
   const {root}=repo(t)
   const row=(file,ms,message)=>({name:'C:/tree/'+file,startTime:0,endTime:ms,assertionResults:[{title:'t',status:message ? 'failed' : 'passed',failureMessages:[message ?? '']}]})

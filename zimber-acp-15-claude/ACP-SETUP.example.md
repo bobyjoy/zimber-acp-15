@@ -32,6 +32,12 @@ the decision that moves it, named on its line.
 
 ## Machines
 
+- Scheduled tasks (Windows): Task Scheduler starts a task at priority 7 unless told otherwise, which is below normal processor
+  priority with low disk and memory priority. On a fully loaded PC such a task may never finish, and a timer that should watch the
+  work stays silent. Set `Settings.Priority` 5 and an `ExecutionTimeLimit` for every task that must run while the PC is busy, and
+  look at its first result under load.
+- Work sent to another machine (example): counts as started only when its status shows a live run; look within 10 minutes. A send
+  that gets no answer asks again, then uses the last good answer, never a full copy of the repository.
 - Example: one main PC runs everything. A second PC, when you have one, runs light suites at an exact SHA only; builds, whole
   type checks, the slowest browser-test configs and signed-in walks stay on the main PC.
 - Antivirus (example, Windows; coordinator day rule 4): the live scan excludes the main checkout and the lane worktrees by
@@ -58,6 +64,11 @@ the decision that moves it, named on its line.
 
 ## Landing and pace (coordinator.md)
 
+- Unlimited mode (example, only while the owner has lifted the phase cap; delete the line to end it). The self tick reads a line of
+  exactly this form at the start of a line: `- Unlimited: until <ISO time>, least busy helpers <N> (the owner's words)`.
+- Wide test runs (example): a plan runs at most `planTestFiles` (12) test files, the joined round runs the rest once
+  (`stored-copies.mjs --base REF --run --round`).
+- High load (example): `ACP_HIGH_LOAD_CPU` 95 percent and `ACP_HIGH_LOAD_WAITING` 25 jobs together print HIGH LOAD in the self tick.
 - Landing target (example): 2 hours from all-green (review and lane suites passed on one SHA) to landed on the home branch.
 - Open phases (example): at most 5. A phase landed in parts counts until its leftover plans land.
 - Landing train (example; coordinator landing rule 10): at most 3 lanes per train, so a red is easy to place. A lane from
@@ -138,7 +149,7 @@ off: no setup block"). The watcher state, its log and the tick's own files live 
 home checkout, never a session scratchpad, so a fresh coordinator session shares them.
 
 ```json
-{"wake":["OVER ","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
+{"wake":["OVER ","LOW LOAD","HIGH LOAD","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
  "receipt .* ok (true|false)","LANDED","DROPPED","IDLE since .* give it work","memory free [0-7]\\.",
  "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","BLOCKED","question",
  "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],

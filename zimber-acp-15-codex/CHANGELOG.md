@@ -1,8 +1,8 @@
 # ACP for Codex
 
-## 2026-12-23 — Zimber ACP 16.5 (source 1.11.2-acp.42-codex)
+## 2026-12-23 — Zimber ACP 16.5 (source 1.11.2-acp.44-codex)
 
-The source moves from 1.11.2-acp.36-codex to 1.11.2-acp.42-codex.
+The source moves from 1.11.2-acp.36-codex to 1.11.2-acp.44-codex.
 
 - **Stored copies.** `stored-copies.mjs` runs the tests whose stored hash, size or count a change may have made out of date;
   `--files LIST` runs your own list of test files, one measured gate job per config. Eval sets run in their free scripted mode,
@@ -11,12 +11,23 @@ The source moves from 1.11.2-acp.36-codex to 1.11.2-acp.42-codex.
   what they may still take; a bash script around a test runner is refused.
 - **Checker can speak** (`checker/`): every finding carries a cost, the queue has its own measures, the check runs hourly and
   writes one line a day.
+- **Checker under full load** (`checker/`). Every read gets 60 s and one retry; what still fails is listed as "not measured this
+  hour" and the check goes on, only the question who coordinates stays strict. The model call may take 300 s. The daily line says when
+  the review did not verify a finding. New settings: `holdNotesUntil`, `queueIdleUnsent`, `secondPcHeartbeat`, `secondPcLineLabel`. The
+  setup raises the timer's priority, which Windows makes low.
+- **Wide tests run once.** `stored-copies.mjs` refuses more than 12 test files (`planTestFiles`) without `--round`; a worker returns the
+  rest as "Owed to the round:" and the merge worker runs them on the joined code (TEST-RULES.md rule 11, WORKER-CARD.md).
+- **Unlimited mode, load and fallbacks** (COORDINATOR-START.md): refill every freed worker in the same wake while the owner has lifted the
+  phase cap; measure the processor before adding workers; a tool without an answer never takes the dearest way.
 - **Bounded reads** (`sweep-readers.mjs`): a few proven files no longer make whole test groups run again.
 
 Does not apply to Codex, and why:
 - the context guard hook: Codex's hook input carries no agent id, so a helper cannot be told apart from the main session;
 - running only the red files again after a failed merge: that lives in the track tools, which are not in this package;
+- the LOW LOAD line: it counts Claude's helper files. Codex reads free workers from its round report and the `REFILL NOW` wake;
 - the two audit meters (`storedCopyShare`, `idleQueueShare`): they belong to the Claude half's audit.
+
+Next, not in this release: cheap waiting in the shared queue (acp.45).
 
 ## 2026-12-23 — Zimber ACP 16.4 (source 1.11.2-acp.36-codex)
 

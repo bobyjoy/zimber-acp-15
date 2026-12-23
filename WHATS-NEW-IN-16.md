@@ -13,7 +13,7 @@ Going back to the old way: use tag `v15.6` of this repository (and remove `home`
 ## Version 16.5 (23 December 2026)
 
 The shared queue of heavy jobs wastes less time and breaks less, helpers are told when their context grows large, and both
-checkers must prove they can report. The Claude half moves to `1.11.2-acp.42`, the Codex half to `1.11.2-acp.42-codex`.
+checkers must prove they can report. The Claude half moves to `1.11.2-acp.44`, the Codex half to `1.11.2-acp.44-codex`.
 
 | Change | Side | What it does |
 |---|---|---|
@@ -23,6 +23,11 @@ checkers must prove they can report. The Claude half moves to `1.11.2-acp.42`, t
 | Queue robustness | Both (gate) | A briefly held shared file no longer ends a job; a ticket whose run ended leaves the queue; a script that hides a test run is refused |
 | Job sizes | Both (gate) | A size comes only from a record of the same command; a short-of-memory test job starts with one worker |
 | Checker can speak | Both checkers | Every kind of finding is tested with a planted case, carries a cost, and a daily line says what was checked |
+| Checker under full load | Codex-side checker | Reads get 60 s and one retry; what still fails is named "not measured" and the check goes on. The setup sets the timer's priority, which Windows makes low |
+| Wide tests run once | Both | A plan runs at most 12 test files; `stored-copies.mjs` refuses more without `--round`, which means the joined code |
+| Unlimited mode | Both | On the owner's word the cap on open phases is lifted until a set time; checks, floors and spending limits stay |
+| HIGH LOAD and LOW LOAD (`load-check.mjs`) | Self tick; Codex runs it by hand | Tells when the processor is full behind a long queue, and when too few helpers work in unlimited mode |
+| Two rules | Both | Waiting must cost nothing; a fallback may not cost more than stopping |
 | Waste meters | Claude only | Stored-copy failures and idle queue time are measured, each with a lesson |
 | Bounded reads | Codex only | A few proven files no longer make whole test groups run again |
 | General lessons | Both | The example lessons and the Codex lessons are rewritten without project history |
@@ -30,6 +35,8 @@ checkers must prove they can report. The Claude half moves to `1.11.2-acp.42`, t
 
 Not shipped, the rule in words: after a failed merge check only the red files and the files the fix reaches run again (the
 track tools that do it are bound to the source project).
+
+Next: acp.45, cheap waiting in the queue itself. Until then every waiting job still asks every few seconds, so keep the queue short.
 
 ## Version 16.4 (23 December 2026)
 

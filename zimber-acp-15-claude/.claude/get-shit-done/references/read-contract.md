@@ -173,6 +173,10 @@ plan's verification.
   the changed paths reach and the changed types; in the source project `track-land.mjs --run LANE SHA`, not included), plus
   the checks the project runs at every END (ACP-SETUP); the whole configs, whole tsc and the build run once at the daily
   landing, never per plan.
+- Wide tests run once, on the joined code: when plans are joined before they go home, a plan runs its new tests, the ones that name
+  what it changed and the direct ones, at most `planTestFiles` files (`.planning/acp-limits.json`, 12), and lists the rest on one
+  SUMMARY line `Owed to the round:`. Whoever joins the plans runs them with `stored-copies.mjs --base REF --run --round`; without
+  `--round` the script refuses a wider run. A plan that lands alone is its own round.
 - The full config sweep (every `vitest.*.config.ts` through the gate, the slowest browser-test configs last and alone)
   runs ONCE, at the phase merge (a lane into dev; a phase run on dev, after its last plan and before
   the verifier) or the release merge; never per plan (execute-phase aggregate_results). A catch-up merge of dev

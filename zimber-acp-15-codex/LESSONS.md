@@ -170,6 +170,22 @@ Measure: missed heartbeats. Two in a row are a fault.
 Cause: two helpers wrote to the same place.
 Measure: failures that disappear when the job runs alone.
 
+**Wide tests run once, on the joined code.** A plan runs its own few tests and names the rest for the round.
+Cause: every plan ran all tests its change could reach, then the round and the landing ran them again.
+Measure: minutes of test rows that had already run, as a share of all test minutes.
+
+**Waiting must cost nothing.** A waiting job may not use the machine that should run the jobs; watch every resource that can run out.
+Cause: each waiter started small programs every few seconds, and only memory and disk were watched.
+Measure: processor use beside the number of waiting jobs.
+
+**A timer for a busy machine needs its own priority.** Windows starts scheduled tasks below normal unless told otherwise.
+Cause: a check that takes seconds did not finish on a fully loaded machine.
+Measure: the time of the first run under load.
+
+**A fallback may not cost more than stopping.** Ask again, use the last good answer, or stop and say so.
+Cause: a send that got no answer copied the whole project, ran out of time, and nobody looked whether the work had begun.
+Measure: orders without a first result ten minutes after they were sent.
+
 ## Context cost
 
 **Re-reading is the main cost.** Every step pays for the whole context again, however little it writes.

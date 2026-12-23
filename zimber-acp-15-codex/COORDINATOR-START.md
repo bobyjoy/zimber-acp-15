@@ -20,6 +20,12 @@ Report a job LOST that round when it has no live process and no result (`heavy-j
 
 Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work and checked light-gate plans. Builds, types and sign-in stay local. Fix a setup error or report its cause that round. Document each command once, in a card or its `--help`.
 
+**Unlimited mode**, only on the owner's word, while the setup file has an `Unlimited` line whose time has not passed: the cap on open phases is lifted, nothing else (checks, reviews, floors, spending limits and what the owner reserved stay). In the wake that brings a worker's return, or on `REFILL NOW`, give that place the next ready job without asking: build a checked plan, check a written one, plan an open row, research a new one. A lane nearer to landing keeps its turn and files. Each new phase gets its track before its first commit. More workers must not mean more tests: wide runs once per round. After the end time finish what is open first.
+
+**Load.** Look at the processor too, not only memory and disk: before adding workers and when the queue is long run `node tools/codex-health/self-tick/load-check.mjs` from this package. On HIGH LOAD end wide runs and tickets of ended runs first, then give out work without heavy tests. Waiting must cost nothing: measure one waiter and multiply before many may wait. A timer of yours on Windows needs `Settings.Priority` 5; the default is low and may never finish on a busy PC.
+
+**No answer.** A tool without an answer asks again, uses the last good answer or stops and says so; it never takes the dearest way (a full copy, a full rerun) by itself. An order to a worker or machine counts only when its first result has been seen.
+
 Daily fix the largest proven delay (gaps need wait evidence). Reconcile orders, machines, accounts and services. Trim cards to 8/5 KB. Automate checks. LESSONS.md is archival.
 
 **Step aside** at 3 h from landing prep, 3 feature walks or 70M lane tokens without a new pass (LOW CHANGE first: 2 h and ≤50 changed app lines). Check `node scripts/codex-acp/acceptance.mjs dispatch <lane>` before assigning. Then: one diagnosing worker, no refills or new heavy work; the gate serves closer lanes first. A second return that day needs an independent yes, the lanes ahead landed or a verified [free evidence retry](TEST-RULES.md#free-evidence-retry). Never stop running jobs or block merges. The walk pause is off while dev's committed config lists it in `acp_off`.

@@ -54,6 +54,34 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    ("Standard rules: ..." in every brief, standard-brief), or the tool's guard; new rule text only when none of those can
    carry it, because rules the routine never printed changed nothing (seen in the source project: rule 4 stood while the second machine idled; the
    tick never ran the track tick of rule 6; briefs that left out the standard-rules line skipped the light-row and wait rules).
+8. Before many jobs may wait, measure what one waiter costs and multiply it, because a waiter that starts small programs every few
+   seconds uses up the machine that should run the jobs. Watch every resource that can run out (processor, memory, disk), not only the
+   one that ran out last time: the self tick prints HIGH LOAD when the processor is full and the queue is long. Then end wide runs and
+   the tickets of ended runs first; starting more comes after.
+9. A tool that gets no answer never chooses the dearest way by itself, because a fallback that copies or reruns everything costs more
+   than stopping: it asks again, uses the last good answer, or stops and says so. Work sent to another machine counts as started only
+   when its first result has been seen.
+
+## Unlimited mode (the owner lifts the phase cap for a time)
+
+Only the owner's word turns it on; the setup file's Unlimited line holds the words, the end time and the least number of busy helpers.
+After the end time rule 3's cap returns by itself, and what is open is finished before anything new. It is for an allowance that
+would expire unused.
+
+1. Fill at once: when a helper ends, the same turn starts the next ready job, without asking. The order: build a checked plan; check a
+   written plan; plan an open row of the work list; research a row nobody has analysed. The self tick prints LOW LOAD under the minimum,
+   so the rule does not rest on memory.
+2. Running work goes first: a new phase never takes the turn, the folder or a file of one that is nearer to landing.
+3. Every phase gets its track before its first commit, on its lane card: the track that owns most of its files, started from that
+   track's tip. Phases of one track join in one round and share one check. A new track is made only for work that shares almost no file
+   with the existing ones, because each track adds a full check to the one queue; a phase that touches files everywhere is no track, it
+   goes last, alone, from the home branch after the tracks have landed.
+4. The mode lifts the count of phases, nothing else: plan checks, tests, reviews, the memory and disk floors, spending limits and what
+   the owner reserved (deploys, pushes, live data) stay. Heavy checks stay one queue, so more helpers bring more finished code, not
+   more landings an hour: join finished phases in bigger rounds, and prefer work with light checks when the queue is long.
+5. More helpers must not mean more tests: a plan runs its few own tests, the wide run is done once on the joined code
+   (read-contract, Gate economy).
+6. Helpers stay small: one plan or one area each, a card, a fresh helper past the context limit. Allowance to spare is no reason for waste.
 
 ## Landing a lane
 

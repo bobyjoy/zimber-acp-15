@@ -9,5 +9,6 @@
       "gsd-plan-checker"
     ]
   },
+  "planTestFiles": 12,
   "limits": {}
 }

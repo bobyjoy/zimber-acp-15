@@ -2,7 +2,7 @@
 // schemas, a list of sizes) and read a file the plan changed. An intended change makes such a copy out of date; found here
 // it costs minutes, found in the merge check it costs hours (in the source project, of 71 failed tests in 14 days of merge checks 43 were these).
 //   node scripts/codex-acp/stored-copies.mjs --base REF [--head REV] [--slow]            the selection and its commands
-//   node scripts/codex-acp/stored-copies.mjs --base REF --run [--slow] [--label NAME] [--wait-until=ISO]
+//   node scripts/codex-acp/stored-copies.mjs --base REF --run [--round] [--slow] [--label NAME] [--wait-until=ISO]   --round: the joined code; without it a wide run is refused
 //   node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME    your own list of test files, whole paths, each config a gate job of its own
 //     runs them through the gate, up to four groups in its queue at once, one worker each; exit 0 all passed, 1 a red or a group
 //     without a result
@@ -12,7 +12,7 @@
 // The reach is the sweep's own (sweep-readers.mjs). Not covered: node:test files, and tests whose reads nobody can
 // bound and that no import ties to the change (counted in the output; the merge check runs them).
 import {execFileSync,spawn} from 'node:child_process'
-import {closeSync,mkdirSync,openSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {closeSync,existsSync,mkdirSync,openSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {fileReaches,reachContext,reachIndex,reachMeets,readAt} from './sweep-readers.mjs'
@@ -162,8 +162,18 @@ export function learn({tree,reports,known}) {
     other:fast.length ? +(fast.reduce((sum,f)=>sum+seconds[f],0)/fast.length).toFixed(1) : known.other ?? 1}
 }
 
+// A wide run belongs to the joined code. Run per plan it is done again by the round and again before the home branch, and its
+// waiting groups keep everybody else's work out of the queue. A plan runs its own few tests; --round says "this is the joined code".
+export const wideRefusal=({files,limit,round})=>round || files<=limit ? '' : 'refused: '+files+' test files are a wide run, and one plan runs at most '+limit+
+  '. Run the new tests, the named ones and the direct ones; write the rest on the SUMMARY line "Owed to the round:". The one who joins the plans adds --round.'
+// planTestFiles in the repository's .planning/acp-limits.json; 12 without the file or the value.
+export function planLimit(tree) {
+  const file=join(tree,'.planning','acp-limits.json')
+  return (existsSync(file) ? JSON.parse(readFileSync(file,'utf8')).planTestFiles : undefined) ?? 12
+}
+
 async function cli(argv) {
-  const flags=new Set(['--run','--slow','--learn']), valued=['--base','--head','--label','--files'], opt={}
+  const flags=new Set(['--run','--slow','--learn','--round']), valued=['--base','--head','--label','--files'], opt={}
   for (let i=0;i<argv.length;i++) {
     if (flags.has(argv[i])) opt[argv[i].slice(2)]=true
     else if (valued.includes(argv[i]) && argv[i+1] && !argv[i+1].startsWith('-')) opt[argv[i].slice(2)]=argv[++i]
@@ -171,7 +181,7 @@ async function cli(argv) {
     else opt.bad=true
   }
   if (opt.bad || [opt.learn,opt.base,opt.files].filter(Boolean).length!==1 || (opt.run && opt.head)) {
-    console.error('usage: node scripts/codex-acp/stored-copies.mjs --base REF [--head REV] [--slow] | --base REF --run [--slow] [--label NAME] [--wait-until=ISO] | --files LIST.txt --label NAME [--wait-until=ISO] | --learn')
+    console.error('usage: node scripts/codex-acp/stored-copies.mjs --base REF [--head REV] [--slow] | --base REF --run [--round] [--slow] [--label NAME] [--wait-until=ISO] | --files LIST.txt --label NAME [--round] [--wait-until=ISO] | --learn')
     return 2
   }
   const tree=git(process.cwd(),['rev-parse','--show-toplevel']), {about,...known}=JSON.parse(readFileSync(DATA,'utf8'))
@@ -185,6 +195,8 @@ async function cli(argv) {
   if (opt.files) {
     const s=namedFiles({tree,files:readFileSync(opt.files,'utf8').split(/\s+/).filter(Boolean)}), label=(opt.label ?? 'files').replace(/[^\w-]/g,'-')
     for (const f of s.unplaced) console.log('in no config: '+f)
+    const no=wideRefusal({files:s.files,limit:planLimit(tree),round:opt.round})
+    if (no) { console.error(no); return 3 }
     const code=await runCopies({tree,label,selection:s,waitUntil:opt.waitUntil,out:'.deploy-temp/named-files/'+label,kind:'files'})
     return s.unplaced.length ? 1 : code
   }
@@ -198,7 +210,11 @@ async function cli(argv) {
   for (const u of s.unread) console.log('config not read: '+u)
   if (s.unjudged.length) console.log(s.unjudged.length+' more read files nobody can name and nothing ties them to the change: the merge check runs them')
   if (s.uncommitted.some(f=>/\.[cm]?[jt]sx?$/.test(f))) console.log('not committed yet, imports are read from the last commit: '+s.uncommitted.filter(f=>/\.[cm]?[jt]sx?$/.test(f)).join(', '))
-  if (opt.run) return runCopies({tree,label,selection:s,waitUntil:opt.waitUntil})
+  if (opt.run) {
+    const no=wideRefusal({files:s.files,limit:planLimit(tree),round:opt.round})
+    if (no) { console.error(no); return 3 }
+    return runCopies({tree,label,selection:s,waitUntil:opt.waitUntil})
+  }
   for (const c of commandsOf({label,groups:s.groups})) console.log(c.command.map(a=>/\s/.test(a) ? '"'+a+'"' : a).join(' '))
   return 0
 }

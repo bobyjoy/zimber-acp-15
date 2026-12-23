@@ -156,6 +156,42 @@
       "layer": "guard",
       "where": ".claude/get-shit-done/references/peer-monitor.md section 2; zimber-acp-15-codex/checker; scripts/codex-acp/stored-copies.mjs (a group with 0 tests is no result)",
       "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "wide-tests-run-once-on-joined-code",
+      "principle": "When several plans are joined before they go home, their wide tests belong to the joined code only. Run for every plan, the same tests run again for the round and again before the home branch, and the waiting groups keep the short work of everybody else out of the queue. It does not apply to a plan that lands alone.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "repeatedTestShare",
+      "before": 0.15,
+      "target": 0.1,
+      "layer": "guard",
+      "where": "scripts/codex-acp/stored-copies.mjs (refuses over planTestFiles without --round); references/read-contract.md, Gate economy",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "waiting-must-cost-nothing",
+      "principle": "A job that waits for its turn may not use the machine that should run the jobs. Before many jobs may wait, measure what one waiter costs and multiply. Watch every resource that can run out, not only the one that ran out last time.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "shortTestWait",
+      "before": 20,
+      "target": 5,
+      "layer": "guard",
+      "where": "tools/codex-health/self-tick/load-check.mjs (HIGH LOAD); references/coordinator.md, day rule 8",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "a-fallback-may-not-cost-more-than-stopping",
+      "principle": "A tool that cannot get an answer must not choose the dearest way by itself. Ask again, use the last good answer, or stop and say so. An order counts as carried out only when its first result has been seen.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.25,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "your own send and retry scripts; references/coordinator.md, day rule 9",
+      "since": "2030-01-01T00:00:00Z"
     }
   ]
 }
