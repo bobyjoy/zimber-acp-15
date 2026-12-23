@@ -144,6 +144,40 @@ export function inFlight(wt, days, { range = 'dev..HEAD', ref = 'HEAD', untracke
   return [...seen].map((f) => f.replace(/^\.planning\/phases\//, ''));
 }
 
+export const LANES_REL = '.planning/HANDOVER-TO-CODEX-LANES.md';
+const samePlace = (p) => { let r = path.resolve(p); try { r = fs.realpathSync.native(r); } catch { /* as written */ } return process.platform === 'win32' ? r.toLowerCase() : r; };
+
+/**
+ * Every worktree of the repository (the main folder included) that holds a lane handover: committed at HEAD and clean, so a
+ * staged or later changed file counts for nothing. { file, wt, branch, commit (the file's last change), blob, main }.
+ */
+export function laneCandidates(repoPath) {
+  const out = [];
+  for (const w of worktrees(repoPath)) {
+    if (!exists(w.path)) continue;
+    const blob = git(w.path, ['rev-parse', '--verify', '-q', `HEAD:${LANES_REL}`]);
+    if (blob.code !== 0) continue;
+    const status = git(w.path, ['status', '--porcelain', '--', LANES_REL]);
+    const file = path.resolve(w.path, LANES_REL);
+    if (status.code !== 0 || status.out.trim() || !exists(file)) continue;
+    const commit = git(w.path, ['log', '-1', '--format=%h', '--abbrev=10', '--', LANES_REL]).out.trim();
+    out.push({ file: file.split(path.sep).join('/'), wt: w.path, branch: w.branch, commit, blob: blob.out.trim(), main: samePlace(w.path) === samePlace(repoPath) });
+  }
+  return out;
+}
+
+/**
+ * What the lane line says. The main folder's own file hands its lanes over. A sibling's file is only a candidate the owner confirms,
+ * and so is every file when two of them differ (the same content in several worktrees counts once, the main folder's first).
+ */
+function laneWords(repoPath) {
+  const found = laneCandidates(repoPath).sort((a, b) => Number(b.main) - Number(a.main));
+  const distinct = [...new Map([...found].reverse().map((c) => [c.blob, c])).values()].reverse();
+  if (!distinct.length) return 'no lane handover yet: waits for Claude';
+  if (distinct.length === 1 && distinct[0].main) return `Codex continues these from the lane handover ${distinct[0].file}`;
+  return distinct.map((c) => `a lane handover was found in ${c.file} (${c.branch} ${c.commit}): confirm it with the owner before taking these lanes`).join('; ');
+}
+
 /**
  * The worktrees of the OTHER repositories plan-tracker reads (.planning/tracker-sources.json "repos"): branch, head, uncommitted
  * tracked file count, the *-PROGRESS.md cards each holds and the green-stop-*.patch files those cards name. Read-only
@@ -155,9 +189,7 @@ export function otherLanes(root) {
   const out = [];
   for (const r of repos) {
     if (!r || !r.path || !exists(r.path)) continue;
-    // a committed .planning/HANDOVER-TO-CODEX-LANES.md (on the repository's checked-out branch) hands its lanes to Codex
-    const laneFile = path.join(r.path, '.planning', 'HANDOVER-TO-CODEX-LANES.md');
-    const laneHandover = git(r.path, ['ls-files', '--error-unmatch', '.planning/HANDOVER-TO-CODEX-LANES.md']).code === 0 && exists(laneFile) ? path.resolve(laneFile).split(path.sep).join('/') : '';
+    const lanesLine = laneWords(r.path);
     for (const w of worktrees(r.path)) {
       if (!exists(w.path)) continue;
       const dirty = git(w.path, ['status', '--porcelain', '--untracked-files=no']).out.split('\n').filter(Boolean).length;
@@ -173,7 +205,7 @@ export function otherLanes(root) {
           for (const m of readText(path.join(base, d, n)).matchAll(/[\w./-]*green-stop-[\w.-]+\.patch/g)) patches.add(m[0]);
         }
       }
-      out.push({ repo: r.name ?? path.basename(r.path), path: w.path, branch: w.branch, head: w.head, dirty, cards, patches: [...patches], laneHandover });
+      out.push({ repo: r.name ?? path.basename(r.path), path: w.path, branch: w.branch, head: w.head, dirty, cards, patches: [...patches], lanesLine });
     }
   }
   return out;
@@ -255,7 +287,7 @@ export function build(root, to, { now = new Date(), days = 21, laneDir = laneDir
   L.push('');
   const others = otherLanes(root);
   L.push(`## Other sessions' lanes (${others.length})`);
-  for (const o of others) L.push(`- ${o.repo} ${o.path}: ${o.branch} ${o.head}; ${o.laneHandover ? `Codex continues these from the lane handover ${o.laneHandover}` : 'no lane handover yet: waits for Claude'}; uncommitted tracked: ${o.dirty}; cards: ${o.cards.length ? o.cards.slice(0, 4).join(', ') + (o.cards.length > 4 ? ` (+${o.cards.length - 4})` : '') : 'none'}${o.patches.length ? `; patches named: ${o.patches.slice(0, 3).join(', ')}` : ''}`);
+  for (const o of others) L.push(`- ${o.repo} ${o.path}: ${o.branch} ${o.head}; ${o.lanesLine}; uncommitted tracked: ${o.dirty}; cards: ${o.cards.length ? o.cards.slice(0, 4).join(', ') + (o.cards.length > 4 ? ` (+${o.cards.length - 4})` : '') : 'none'}${o.patches.length ? `; patches named: ${o.patches.slice(0, 3).join(', ')}` : ''}`);
   if (!others.length) L.push('- none (no other repository in .planning/tracker-sources.json is reachable)');
   L.push('');
   const lanes = secondPcLanes(root, laneDir);
@@ -460,6 +492,62 @@ function selfTest(out, err) {
     wr(repo, '.planning/MASTER-LIST-2026-12-11.md', ['| M-000 | a | b | c | d | 0 | e | open |', ...big].join('\n') + '\n');
     const t2 = build(repo, 'codex', { now: new Date('2026-12-11T10:00:00Z') });
     expect('h14 owner items cut with a count', t2.includes('... 28 more') && t2.split('\n').length <= MAX_LINES + 1);
+    // The lane handover is looked for in every worktree of another repository, and only a clean commit counts
+    const LANES = '.planning/HANDOVER-TO-CODEX-LANES.md';
+    const none = 'no lane handover yet: waits for Claude';
+    const confirm = (wt, branch) => `a lane handover was found in ${wt}/${LANES} (${branch} ${g(wt, 'log', '-1', '--format=%h', '--abbrev=10', '--', LANES).trim()}): confirm it with the owner before taking these lanes`;
+    // one repository per leg: the main folder on m and one sibling per name; `say` answers each worktree's whole line, as printed
+    const laneRepo = (id, names) => {
+      const dir = path.join(tmp, id);
+      fs.mkdirSync(dir);
+      g(dir, 'init', '-q', '-b', 'm', '.');
+      wr(dir, 'a.txt', 'a\n');
+      g(dir, 'add', '-A');
+      g(dir, 'commit', '-q', '-m', 'o');
+      const top = (d) => g(d, 'rev-parse', '--show-toplevel').trim();
+      const wts = [top(dir), ...names.map((n) => { const d = path.join(tmp, `${id}-${n}`); g(dir, 'worktree', 'add', '-q', '-b', n, d); return top(d); })];
+      return wts;
+    };
+    const commit = (wt, body) => { wr(wt, LANES, body); g(wt, 'add', LANES); g(wt, 'commit', '-q', '-m', 'lanes'); };
+    const say = (main) => {
+      const at = path.join(tmp, 'w-root');
+      wr(at, '.planning/tracker-sources.json', JSON.stringify({ repos: [{ name: 'W', path: main }] }));
+      return build(at, 'codex', { now: new Date('2026-12-11T10:00:00Z'), laneDir: path.join(tmp, 'none') }).split('\n').filter((l) => l.startsWith('- W '));
+    };
+    const row = (wt, branch, words, dirty = 0) => `- W ${wt}: ${branch} ${g(wt, 'rev-parse', 'HEAD').slice(0, 10)}; ${words}; uncommitted tracked: ${dirty}; cards: none`;
+    const same = (got, want) => [got.join('\n') === want.join('\n'), `\n got ${got.join('\n     ')}\n want ${want.join('\n      ')}`];
+
+    const [m1, s1, s1b] = laneRepo('w1', ['s', 't']);
+    commit(s1, 'lanes of s\n');
+    const one = confirm(s1, 's');
+    expect('w1 one committed sibling: every line names it as a candidate to confirm', ...same(say(m1), [row(m1, 'm', one), row(s1, 's', one), row(s1b, 't', one)]));
+    g(s1b, 'merge', '-q', '--ff-only', 's');
+    expect('w1b the same file in two worktrees is named once', ...same(say(m1), [row(m1, 'm', one), row(s1, 's', one), row(s1b, 't', one)]));
+
+    const [m2, s2, t2b] = laneRepo('w2', ['s', 't']);
+    commit(s2, 'lanes of s\n');
+    commit(t2b, 'lanes of t\n');
+    const two = `${confirm(s2, 's')}; ${confirm(t2b, 't')}`;
+    expect('w2 two different siblings: both named, none granted', ...same(say(m2), [row(m2, 'm', two), row(s2, 's', two), row(t2b, 't', two)]));
+    commit(m2, 'lanes of the main folder\n');
+    const three = `${confirm(m2, 'm')}; ${two}`;
+    expect('w2b the main folder\'s file and two others differ: all three named, the main folder\'s is not granted either', ...same(say(m2), [row(m2, 'm', three), row(s2, 's', three), row(t2b, 't', three)]));
+
+    const [m3, s3] = laneRepo('w3', ['s']);
+    for (const wt of [m3, s3]) { wr(wt, LANES, 'staged\n'); g(wt, 'add', LANES); }
+    expect('w3 staged only: not found', ...same(say(m3), [row(m3, 'm', none, 1), row(s3, 's', none, 1)]));
+
+    const [m4, s4] = laneRepo('w4', ['s']);
+    for (const wt of [m4, s4]) { commit(wt, `lanes of ${wt}\n`); wr(wt, LANES, 'changed after the commit\n'); }
+    expect('w4 committed, then changed: not found', ...same(say(m4), [row(m4, 'm', none, 1), row(s4, 's', none, 1)]));
+
+    const [m5, s5] = laneRepo('w5', ['s']);
+    commit(m5, 'lanes\n');
+    const own = `Codex continues these from the lane handover ${path.resolve(m5, LANES).split(path.sep).join('/')}`;
+    expect('w5 the main folder\'s committed file alone: today\'s line, byte for byte', ...same(say(m5), [row(m5, 'm', own), row(s5, 's', own)]));
+
+    const [m6, s6] = laneRepo('w6', ['s']);
+    expect('w6 none anywhere: today\'s line, byte for byte', ...same(say(m6), [row(m6, 'm', none), row(s6, 's', none)]));
   } finally {
     try { g(path.join(tmp, 'repo'), 'worktree', 'remove', '--force', path.join(tmp, 'lane')); } catch { /* removed with the temp folder */ }
     fs.rmSync(tmp, { recursive: true, force: true });

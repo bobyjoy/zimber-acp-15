@@ -1,5 +1,19 @@
 # ACP for Codex
 
+## 2026-12-24 — Zimber ACP 16.6 (source 1.11.2-acp.47-codex)
+
+The source moves from 1.11.2-acp.44-codex to 1.11.2-acp.47-codex.
+
+- **Small runs have their own line.** `light-run.mjs` and `light-types.mjs` run short tests and the changed-files type check beside
+  the heavy queue. Exit 75 = not started, 77 = gave way to the queue: neither is green or red (WORKER-CARD.md).
+- **End runs.** `end-batch.mjs` runs a worker's end tests from a list, so no worker waits for them.
+- **Memory holders.** `memory-holders.mjs` names a program that holds the memory the queue needs.
+- **Progress table.** `owner-report.mjs` counts plans per track from the files on the branches.
+- **Gate** (shared with the Claude half): waiting tickets cost nothing, a run that never started is never green, a job is booked by
+  the real memory of its programs.
+- **Passes carry their SHA.** A review or suites time counts only with `reviewPassedSha` or `suitesPassedSha`.
+- **One check at the landing** (TEST-RULES.md, Tracks): a joined round that is next for the landing takes no track check of its own.
+
 ## 2026-12-23 — Zimber ACP 16.5 (source 1.11.2-acp.44-codex)
 
 The source moves from 1.11.2-acp.36-codex to 1.11.2-acp.44-codex.

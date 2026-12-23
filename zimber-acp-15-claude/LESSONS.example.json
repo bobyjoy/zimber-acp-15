@@ -63,14 +63,14 @@
     },
     {
       "id": "short-work-never-queues-behind-long",
-      "principle": "A quick check that waits behind a long one stops a whole lane for almost no work. Run quick, small checks outside the heavy queue, and give the queue only what really needs it.",
+      "principle": "A quick check that waits behind a long one stops a whole lane for almost no work. Give quick, small work its own small gate beside the heavy queue. When one kind of short work is moved out, look at once for every other kind that still waits there.",
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "shortTestWait",
       "before": 15,
       "target": 5,
       "layer": "guard",
-      "where": "scripts/framework/heavy-memory.cjs; references/standard-brief.md, rule 1",
+      "where": "scripts/codex-acp/light-run.mjs and light-types.mjs; scripts/framework/gate-slot.sh refuses the changed-files type check; references/standard-brief.md, rule 1",
       "since": "2030-01-01T00:00:00Z"
     },
     {
@@ -191,6 +191,90 @@
       "target": 0.15,
       "layer": "guard",
       "where": "your own send and retry scripts; references/coordinator.md, day rule 9",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "work-outside-the-queue-has-a-gate-too",
+      "principle": "Work that is allowed to skip the queue still shares the memory. It needs its own small gate that keeps room for the queue and for paid work, and says not started when there is none. The small gate needs an order (first come, first served) and must step back when the big queue cannot start, or it eats every gigabyte that becomes free. No fixed limit: compute it at every try from what is free now, and let the watch report work that waits beside free room, so that nobody has to notice it.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.25,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "scripts/codex-acp/light-run.mjs",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "watch-programs-that-are-not-yours",
+      "principle": "The memory the work needs can be taken by a program nobody started for the work. When jobs cannot start, measure the biggest programs of the whole machine first, find what makes that one big, and change that at its source. Then let the watch name it when it comes back.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.25,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "scripts/codex-acp/memory-holders.mjs in the self tick",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "nobody-waits-with-a-full-head",
+      "principle": "Waiting is work for a program, never for a helper that has read a lot. A builder commits, names its end runs in a list and hands back; a program runs the list, and only a red gets a small fresh helper.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "coldRereadShare",
+      "before": 0.2,
+      "target": 0.05,
+      "layer": "rule",
+      "where": "scripts/codex-acp/end-batch.mjs; references/standard-brief.md, rule 12; the builders' brief",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "a-need-is-measured-not-guessed",
+      "principle": "What a run needs is measured, not guessed. Add up every program of the run in real memory, remember it, and let the next start ask for what was measured. The job that needs the whole machine for minutes gets it: nothing small starts beside it.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.5,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "scripts/codex-acp/light-run.mjs and memory-holders.mjs",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "book-by-real-memory",
+      "principle": "Measure the thing you ration. A sum that counts shared parts once per member grows with the number of members, not with the use; and a new measure never shares records with the old one.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "shortTestWait",
+      "before": 47.6,
+      "target": 5,
+      "layer": "guard",
+      "where": "scripts/framework/heavy-run.ps1 (Sum), scripts/framework/heavy-memory.cjs (realPeaks)",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "a-wrong-booking-is-paid-by-its-maker",
+      "principle": "A rule about what may start cannot catch a job that grows later. Look at each running job, and let the one over its booking stop itself before a guard stops a bigger job beside it.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.25,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "scripts/codex-acp/light-run.mjs (watch), scripts/codex-acp/end-batch.mjs",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "one-check-at-the-landing",
+      "principle": "When the next step runs every test on the same code anyway, the check before it proves nothing new. Keep the cheap proofs, go straight to the full run, and use its result to place a red.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "checkMinutes",
+      "before": 70.5,
+      "target": 25,
+      "layer": "rule",
+      "where": "references/coordinator.md, Tracks rule 1",
       "since": "2030-01-01T00:00:00Z"
     }
   ]

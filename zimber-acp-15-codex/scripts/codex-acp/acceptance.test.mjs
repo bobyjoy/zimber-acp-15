@@ -86,9 +86,9 @@ test('withdrawals and refusals are slot waits, including lane evidence after a r
   t.after(()=>rmSync(root,{recursive:true,force:true}))
   const dir=join(root,'.deploy-temp'), jobs=join(dir,'heavy-completions')
   mkdirSync(jobs,{recursive:true})
-  const lane='626', now=first+30*m, iso=n=>new Date(first+n*m).toISOString()
+  const lane='726', now=first+30*m, iso=n=>new Date(first+n*m).toISOString()
   const aside={n:5,since:first,waiting:false,returned:first+3*m,ahead:[]}
-  const prior={landing:{626:{first,aside}}}
+  const prior={landing:{726:{first,aside}}}
   const put=(name,data)=>writeFileSync(join(dir,name),JSON.stringify(data))
   put('round-state.json',prior)
   const receipt=(n,start,end,extra)=>{
@@ -115,7 +115,7 @@ test('withdrawals and refusals are slot waits, including lane evidence after a r
   assert.equal(before.aside.n,5)
   assert.equal(before.aside.waiting,false)
   assertCanWalk(root,lane,now)
-  const landing={626:{first}}
+  const landing={726:{first}}
   const report=acceptanceReport(root,{phases:{rows:[]}},landing,prior,now)
   assert.match(report,/2 walks active 2 .*slot\/round\/worker\/decision\/unknown 22\//)
   const scan=markers=>assess(first,now,evidence(root,lane,0,now,markers,[{id:lane,path:root}]))
@@ -131,9 +131,9 @@ test('withdrawals and refusals are slot waits, including lane evidence after a r
     assert.equal(a.walks,5)
     assert.equal(a.sums.walk,3*m)
   }
-  const changed={626:{first}}
+  const changed={726:{first}}
   acceptanceReport(root,{phases:{rows:[]}},changed,prior,now)
-  assert.equal(changed[626].timing.today.slot,26*m)
+  assert.equal(changed[726].timing.today.slot,26*m)
 })
 test('only slot ownership starts a live walk, and standalone refused controls only add queue time',t=>{
   const root=mkdtempSync(join(tmpdir(),'acp-pending-'))
@@ -141,7 +141,7 @@ test('only slot ownership starts a live walk, and standalone refused controls on
   const dir=join(root,'.deploy-temp/heavy-completions')
   mkdirSync(dir,{recursive:true})
   const id='77777777-8888-4999-8aaa-bbbbbbbbbbbb',gateId='88888888-9999-4aaa-8bbb-cccccccccccc'
-  const lane='626',label='626-walk-2222222222-77777777',stamp=n=>new Date(first+n*m)
+  const lane='726',label='726-walk-2222222222-77777777',stamp=n=>new Date(first+n*m)
   const save=(name,data)=>writeFileSync(join(dir,name+'.json'),JSON.stringify(data))
   const ticket={id:gateId,parent:id,lane,label,queuedAt:stamp(1)}
   save(id+'.running',{id,lane,label,pendingAdmission:true,gateId,supervisorStartedAt:stamp(0)})
@@ -151,12 +151,12 @@ test('only slot ownership starts a live walk, and standalone refused controls on
     queuedAt:stamp(0),refusedAt:stamp(10),endedAt:stamp(11),resource:'disk',reason:'disk short',
     shortfall:10,code:75,outcome:'refused'})
   const timing=()=>{
-    const landing={626:{first},631:{first}}
+    const landing={726:{first},631:{first}}
     const claims={tickets:[{lane,start:first+m,end:first+8*m}]}
     acceptanceReport(root,{claims,phases:{rows:[]}},landing,{},first+15*m)
     assert.equal(landing[631].timing.today.slot,10*m)
     assert.equal(landing[631].timing.today.active,0)
-    return landing[626].timing.today
+    return landing[726].timing.today
   }
   const waiting=timing()
   assert.equal(waiting.slot,7*m)
@@ -177,8 +177,8 @@ test('ACCEPT counts a verified open ticket only through its last observation, on
     writeFileSync(file,lane+'-kb-impact winpid='+pid+' start='+new Date(stamp).toISOString().replace('.000Z','Z')+' v=3\n')
     utimesSync(file,at/1000,at/1000)
   }
-  ticket('626',401,queued,now)
-  ticket('626',402,queued+10*m,now)
+  ticket('726',401,queued,now)
+  ticket('726',402,queued+10*m,now)
   ticket('624',403,queued,now-18000)
   ticket('624',404,queued,now)
   ticket('624',405,queued,now,queued-m)
@@ -186,23 +186,23 @@ test('ACCEPT counts a verified open ticket only through its last observation, on
   const held=join(root,'queue',queued+'000000-407')
   writeFileSync(held,'gate-held 11111111-2222-4333-8444-555555555555\n')
   utimesSync(held,now/1000,now/1000)
-  writeFileSync(join(root,'.deploy-temp/acceptance-626.jsonl'),[
+  writeFileSync(join(root,'.deploy-temp/acceptance-726.jsonl'),[
     {kind:'slot',start:queued,end:queued+3*m},{kind:'merge',start:queued+5*m,end:queued+7*m}
   ].map(row=>JSON.stringify(row)).join('\n'))
-  const landing={626:{started:queued-m},624:{started:queued-m}}
+  const landing={726:{started:queued-m},624:{started:queued-m}}
   const claims=localClaims(root,now,p=>p!==404)
-  assert.deepEqual(claims.tickets.map(t=>t.lane),['626','626'])
+  assert.deepEqual(claims.tickets.map(t=>t.lane),['726','726'])
   const report=acceptanceReport(root,{claims,phases:{rows:[]}},landing,{},now)
-  assert.match(report,/626 33m [^|]+slot\/round\/worker\/decision\/unknown 30\/0\/0\/0\/1/)
+  assert.match(report,/726 33m [^|]+slot\/round\/worker\/decision\/unknown 30\/0\/0\/0\/1/)
   assert.equal(landing[624].timing.today.slot,0)
-  ticket('626',401,queued,now+4*m)
-  const next={626:{started:queued-m}}
+  ticket('726',401,queued,now+4*m)
+  const next={726:{started:queued-m}}
   acceptanceReport(root,{claims:localClaims(root,now+4*m,()=>true),phases:{rows:[]}},next,{landing},now+3*m)
-  assert.equal(next[626].timing.today.slot,33*m)
-  const after={626:{started:queued-m}}
+  assert.equal(next[726].timing.today.slot,33*m)
+  const after={726:{started:queued-m}}
   acceptanceReport(root,{phases:{rows:[]}},after,{landing:next},now+10*m)
-  assert.equal(after[626].timing.today.slot,33*m)
-  assert.equal(after[626].timing.today.unknown,8*m)
+  assert.equal(after[726].timing.today.slot,33*m)
+  assert.equal(after[726].timing.today.unknown,8*m)
 })
 test('prep starts the pause without a ready record or snapshot and preserves the ready target',t=>{
   const root=mkdtempSync(join(tmpdir(),'acp-prep-'))
@@ -235,7 +235,7 @@ test('parallel groups, nested stages, agents and wait do not double count or hid
 test('recover legacy owner/result, split stage times, separate phone control and ignore reused output',t=>{
   const root=mkdtempSync(join(tmpdir(),'acp-legacy-'))
   t.after(()=>rmSync(root,{recursive:true,force:true}))
-  const lane='626', end=first+30*m
+  const lane='726', end=first+30*m
   for(const [id,mode] of [['old','build'],['new','build'],['phone-vs-12345678-r1','walk'],['reuse','walk-build'],
     ['cached-walk','walk'],['cached-types','types']]){
     const dir=join(root,'.deploy-temp','L626-'+id)
@@ -329,8 +329,8 @@ test('walk-pause in dev acp_off lets a paused lane walk; without it the pause ho
     GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@t',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@t'}})
   g('init','-q','-b','dev'); g('commit','-q','--allow-empty','-m','base')
   mkdirSync(join(root,'.deploy-temp'),{recursive:true})
-  const aside={n:2,since:first+5*m,waiting:true,reason:'3 walks',ahead:['626'],green:first,spent:0}
-  writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({landing:{631:{first,aside},626:{first}}}))
+  const aside={n:2,since:first+5*m,waiting:true,reason:'3 walks',ahead:['726'],green:first,spent:0}
+  writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({landing:{631:{first,aside},726:{first}}}))
   const now=first+30*m
   assert.throws(()=>assertCanWalk(root,631,now),/Acceptance pause/)
   mkdirSync(join(root,'.planning'))
@@ -338,5 +338,30 @@ test('walk-pause in dev acp_off lets a paused lane walk; without it the pause ho
   // an uncommitted copy never counts
   assert.throws(()=>assertCanWalk(root,631,now),/Acceptance pause/)
   g('add','--','.planning/config.json'); g('commit','-q','-m','off','--','.planning/config.json')
+  assertCanWalk(root,631,now)
+})
+
+test('a lane ahead that landed on dev lifts the pause although round-state.json is stale; a reopened one does not (acp.47)',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-stale-round-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const g=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,env:{...process.env,
+    GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@t',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@t'}}).trim()
+  g('init','-q','-b','dev'); g('commit','-q','--allow-empty','-m','base')
+  g('switch','-q','-c','726-work'); g('commit','-q','--allow-empty','-m','work')
+  const sha=g('rev-parse','HEAD')
+  g('switch','-q','dev'); g('merge','-q','--no-ff','-m','land 726','726-work')
+  const mergeSha=g('rev-parse','HEAD')
+  g('switch','-q','726-work'); g('commit','-q','--allow-empty','-m','reopened')
+  const next=g('rev-parse','HEAD')
+  g('switch','-q','dev')
+  const now=Date.now()+1000
+  const aside={n:2,since:now-5*m,waiting:true,reason:'3 walks',ahead:['726'],green:now,spent:0,causeAt:now-4*m}
+  const card=join(root,'.planning/workstreams/dev/lanes/726.json')
+  mkdirSync(join(root,'.deploy-temp'),{recursive:true})
+  mkdirSync(join(root,'.planning/workstreams/dev/lanes'),{recursive:true})
+  writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({landing:{631:{first:now-10*m,aside},726:{first:now-20*m}}}))
+  writeFileSync(card,JSON.stringify({lane:'726',sha:next,mergeSha}))
+  assert.throws(()=>assertCanWalk(root,631,now),/Acceptance pause/)
+  writeFileSync(card,JSON.stringify({lane:'726',sha,mergeSha}))
   assertCanWalk(root,631,now)
 })

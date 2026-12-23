@@ -131,6 +131,9 @@ it by hand or with its own tool.
    a receipt made against another base proves nothing about the track. The landing is a `--no-ff` merge in the track's
    tree under a per-track lock, with the merge's parents and tree checked afterwards. On Windows the whole gate command line
    stays under the 8191-character limit.
+   A joined round (several plans in one branch) whose bounded check would reach most groups, and that is next for the landing,
+   takes no track check: with its own end lists, types and stored copies green it goes into the landing branch, whose full run
+   is its check. The landing runs every group again anyway.
 3. **Tracks reach dev only by the daily landing** (the source's `track-train.mjs`). A 30-minute tick prints at most eight
    lines and the coordinator acts on them: JOIN or NEXT LANDING (cut a landing branch from dev, merge the joining tracks
    oldest first, run the catch-up with the train list, run the landing gate chain once in the landing tree, merge it into dev

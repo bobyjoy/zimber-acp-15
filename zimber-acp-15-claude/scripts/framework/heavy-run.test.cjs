@@ -864,20 +864,65 @@ test('Windows cutoff stops live Node and keeps its arguments literal',
 
 test('acp.40: the Windows monitor reports the peak and what the job uses now, which falls when the job frees memory',
   { skip: process.platform !== 'win32' }, async () => {
-    const seen = []
+    const seen = [], reals = []
     const code = await run(join(process.env.ProgramFiles, 'Git', 'usr', 'bin', 'bash.exe'), ['node', '-e', `
       const { spawnSync } = require('node:child_process')
       // A child holds 300 MiB for two seconds, then it is gone and this process stays.
       spawnSync(process.execPath, ['-e', 'const b = Buffer.alloc(300 * 2 ** 20, 1); setTimeout(() => b.length, 2000)'])
       setTimeout(() => {}, 2500)
-    `], () => boundary, 100, (peak, now) => seen.push([peak, now]))
+    `], () => boundary, 100, (peak, now, ...real) => { seen.push([peak, now]); reals.push([peak, now, ...real]) })
     assert.equal(code, 0)
+    // Beside them the same two in real memory, never above the working sets.
+    const [top, use, realTop, realUse] = reals.at(-1)
+    assert.ok(realTop > 300 * 2 ** 20 && realTop <= top && realUse > 0 && realUse <= use, reals.at(-1).join(' '))
+    assert.ok(realTop - realUse > 250 * 2 ** 20, reals.at(-1).join(' '))
     const whole = seen.filter(([peak, now]) => now > 0)
     assert.ok(whole.length > 5 && whole.every(([peak, now]) => Number.isSafeInteger(now) && peak >= now), JSON.stringify(seen.slice(0, 5)))
     const [peak, now] = whole.at(-1)
     assert.ok(peak > 300 * 2 ** 20, 'peak ' + peak)
     assert.ok(peak - now > 250 * 2 ** 20, 'now ' + now + ' of ' + peak)
   })
+
+// A job is booked by the memory it really holds. heavy-run.ps1 adds up stored lists here ("id private-MiB working-set-MiB"),
+// [0] the working sets (all it measured before acp.47), [1] real memory. The code before "Own" only defines the type.
+const sampler = readFileSync(join(__dirname, 'heavy-run.ps1'), 'utf8')
+const powershell = body => JSON.parse(require('node:child_process').execFileSync(
+  join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  ['-NoProfile', '-NonInteractive', '-Command', sampler.slice(0, sampler.indexOf('[Gate.Job]::Own()')) + body], {encoding:'utf8'}))
+const sums = lists => powershell("$sums = @(foreach ($list in '" + lists.map(({job, rows}) => job.join(' ') + '|' + rows.join(';')).join("','") + `') {
+  $job, $rows = $list -split '\\|'
+  $programs = New-Object 'System.Collections.Generic.Dictionary[int,long[]]'
+  foreach ($row in $rows -split ';') { $id, $private, $work = $row -split ' '; $programs[[int]$id] = [long[]]@(([long]$private * 1MB), ([long]$work * 1MB)) }
+  '[' + (([Gate.Job]::Sum([int[]]($job -split ' '), $programs) | ForEach-Object { $_ / 1MB }) -join ',') + ']'
+})
+'[' + ($sums -join ',') + ']'`)
+test('real memory: shared pages of many browsers count once, not in each of them; page file and ended programs do not count',
+  { skip: process.platform !== 'win32' }, () => {
+    const many = Array.from({length:370}, (_, i) => 1000 + i)
+    const [browsers, node, ended, gone] = sums([
+      // Measured: 370 small browsers, 25 GB of working sets. 360 tabs hold 25 MiB of their own; ten main programs hold more.
+      {job:many, rows:[...many.map((id, i) => id + (i < 360 ? ' 25 68' : ' 60 95')), '9 4000 4000']},
+      // One big node: its memory is its own, so both measures say the same but for the program file.
+      {job:[10,11], rows:['10 6100 6140', '11 5 9']},
+      // Program 21 has ended and Windows has not cleared it: its working set still names shared pages. 22 lies in the page file.
+      {job:[20,21,22], rows:['20 300 340', '21 2 142', '22 2900 10']},
+      // 31 ended between the list of the job and the list of the programs; 32 is a program of somebody else.
+      {job:[30,31], rows:['30 200 260', '32 900 900']},
+    ])
+    assert.deepEqual(browsers, [360*68 + 10*95, 360*25 + 10*60])
+    assert.deepEqual(node, [6149, 6105])
+    assert.deepEqual(ended, [340 + 142 + 10, 300 + 2 + 10])
+    assert.deepEqual(gone, [260, 200])
+  })
+test('real memory: the one list of all programs gives what .NET gives for one of them', { skip: process.platform !== 'win32' }, () => {
+  const [id, mine, dotnet, many] = powershell(`
+$me = [System.Diagnostics.Process]::GetCurrentProcess()
+$all = [Gate.Job]::Programs(); $me.Refresh(); $all = [Gate.Job]::Programs()
+$row = $all[$me.Id]
+'[{0},[{1},{2}],[{3},{4}],{5}]' -f $me.Id, $row[0], $row[1], $me.PrivateMemorySize64, $me.WorkingSet64, $all.Count`)
+  assert.ok(id > 0 && many > 20, 'programs ' + many)
+  for (const i of [0,1]) assert.ok(Math.abs(mine[i] - dotnet[i]) < 16 * 2 ** 20 && mine[i] > 2 ** 20, mine + ' / ' + dotnet)
+})
 
 test('Windows cutoff reaches an orphan below nested Bash and offline npx, leaving a peer alive',
   { skip: process.platform !== 'win32' }, async t => {

@@ -57,7 +57,7 @@ test('wake only for bound lane, first task only, exact-head decision interval',(
     batch:{slots:[{lane:'617',id:'SLOT-'+t+'-1'}]}},
     sessions:[{name:'lead617',created:t+4*m,periods:[[t+5*m],[t+15*m]]}],
     phases:{rows:[{id:'617',head:'b'.repeat(40)}]},
-    statuses:{617:{sha:'b'.repeat(40),reviewPassedAt:iso(6),suitesPassedAt:iso(8),
+    statuses:{617:{sha:'b'.repeat(40),reviewPassedAt:iso(6),suitesPassedAt:iso(8),reviewPassedSha:'b'.repeat(40),suitesPassedSha:'b'.repeat(40),
       landingDecision:'solo',landingDecisionAt:iso(9),time:iso(10)}}}
   const spans=observedWaits('617',data,now)
   assert.deepEqual(spans,[['round',t,t+3*m],['worker',t+4*m,t+5*m],['decision',t+8*m,t+9*m]])

@@ -25,6 +25,7 @@ Run whole test groups before each commit; on dev every reader of a changed path,
 - Use the shared gate: nearest lane next, exclusive walks included. Parallel suites by guarded peak. Builds and walks alone.
 - Log command, exit, counts and times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
 - Base-version tests in a throwaway worktree, never a stash. A mutant's run label names its expected red ([details](TEST-RULES.md#base-runs-mutants-and-ai-path)).
+- A small direct run starts through `node scripts/codex-acp/light-run.mjs [--need-gb=3] -- COMMAND`, the changed-files type check through `light-types.mjs --base=REF --label=NAME`, never the heavy queue. Exit 75 (not started) and 77 (gave way to the queue) are neither green nor red: run it again unchanged.
 - Your own list of test files: `node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME` (one gate job per config, at most 12 files). More is refused: return the rest as "Owed to the round:"; only the worker that joins the plans adds `--round`. Never a bash script around the test runner: the gate refuses it.
 
 Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and in the lane's `question` with ID, advice, deadline, impact and parallel work. Only the coordinator routes packets.
@@ -56,6 +57,6 @@ From main run `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. F
 
 After a [dev merge](TEST-RULES.md#catch-up) keep passes only for unchanged reads. Rerun affected and conflict groups, build and types. Stale or unbounded means full.
 
-Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO, read from the event), `landingDecision` and `candidateSha` that round; keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands. Card rules: [lane cards](TEST-RULES.md#lane-cards).
+Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO, read from the event), `landingDecision` and `candidateSha` that round, with `reviewPassedSha` and `suitesPassedSha` (a pass counts for that SHA only); keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands. Card rules: [lane cards](TEST-RULES.md#lane-cards).
 
 Land finished features ON per the [release policy](COORDINATOR-START.md#release-policy). Log failures and OFF reasons. Walk after the service is proven.

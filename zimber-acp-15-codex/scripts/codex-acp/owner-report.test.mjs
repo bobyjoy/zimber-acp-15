@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { count, due, inRange, planStates, table } from './owner-report.mjs'
+
+const p = (id, k) => `.planning/phases/${id.split('-')[0]}-x/${id}-${k}.md`
+const tracks = [{ name: 'A', branches: ['a', 'a-round-2'], phases: ['650-660'] }, { name: 'B', branches: ['b'], phases: ['700'] }]
+const branches = [
+  { branch: 'dev', files: [p('650-01', 'PLAN'), p('650-01', 'SUMMARY'), p('651-01', 'PLAN'), p('700-01', 'PLAN'), p('700-02', 'PLAN'), p('800-01', 'PLAN'), p('12-01', 'PLAN')] },
+  { branch: 'a-round-2', files: [p('650-01', 'SUMMARY'), p('651-01', 'SUMMARY')] },
+  { branch: 'work', files: [p('652-01', 'PLAN'), p('652-01', 'SUMMARY'), p('700-01', 'PROGRESS')] },
+]
+test('o1: each plan has one state: landed, in the track, waits, being built, not started', () => {
+  const by = Object.fromEntries(planStates(branches, tracks, { from: 600 }).map((x) => [x.id, `${x.track}:${x.state}`]))
+  assert.deepEqual(by, { '650-01': 'A:landed', '651-01': 'A:joined', '700-01': 'B:building', '700-02': 'B:open', '800-01': ':open', '652-01': 'A:finished' })
+})
+test('o2: a phase without a track is named, and the change since the last table is shown', () => {
+  const now = count(planStates(branches, tracks, { from: 600 }), tracks)
+  assert.deepEqual(now.nameless, ['800'])
+  const text = table(now, { landed: 0, rows: [{ name: 'A', joined: 0, finished: 2, building: 0, open: 0 }] })
+  assert.match(text, /\| A \| 1 \(\+1\) \| 1 \(-1\) \| 0 \| 0 \|/)
+  assert.match(text, /in dev 1 \(\+1\)/)
+  assert.match(text, /NO TRACK NAMED for phase 800/)
+})
+test('o3: due after the hours, at once after a landing, never at night', () => {
+  const noon = new Date(2026, 11, 23, 12).getTime(), last = { at: noon - 2 * 3600e3, landed: 5 }
+  assert.equal(due({ last, landed: 5, now: noon }), '')
+  assert.match(due({ last, landed: 9, now: noon }), /^4 plans landed/)
+  assert.match(due({ last, landed: 5, now: noon + 2 * 3600e3 }), /4\.0 h old/)
+  assert.equal(due({ last, landed: 9, now: new Date(2026, 11, 24, 3).getTime() }), '')
+  assert.match(due({ last: null, landed: 9, now: noon }), /no table/)
+})
+test('o4: a phase range', () => {
+  assert.equal(inRange('655', '650-660'), true); assert.equal(inRange('661', '650-660'), false); assert.equal(inRange('700', '700'), true)
+})

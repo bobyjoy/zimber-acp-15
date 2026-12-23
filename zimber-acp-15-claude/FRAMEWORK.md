@@ -234,6 +234,8 @@ Then one commit naming the six paths (`git commit -m MSG -- PATHS`), so the fram
 ### What you rewrite yourself
 
 New rules apply to plans written after the re-pull; in-flight plans are grandfathered unless the changelog's action says rewrite. The action phrase per change in `CHANGELOG-ACP.md` (none, re-pull only, rewrite WHAT) is the authority.
+For acp.45 to acp.47 (public 16.6): copy `scripts/codex-acp/` again (it holds the new `light-run.mjs`, `light-types.mjs`, `end-batch.mjs`, `memory-holders.mjs` and `owner-report.mjs`, also for a Claude-only setup). Run small tests through `light-run.mjs` and the changed-files type check through `light-types.mjs`: `gate-slot.sh` now refuses that check (`ACP_ALLOW_QUEUED_TYPES=1` queues it anyway). Exit 77 is neither green nor red. A review or suites pass on a lane card counts only with `reviewPassedSha` or `suitesPassedSha`. See ACP-SETUP.example.md, "Light runs and the programs that are not ours".
+
 For acp.43 and acp.44 (public 16.5): add `planTestFiles` to `.planning/acp-limits.json` (12 without it) and the wake words `LOW LOAD` and `HIGH LOAD` to the Tick wake rules block of your setup file; at the end of a joined round run `stored-copies.mjs --base REF --run --round`, never per plan.
 
 For acp.37 to acp.42 (public 16.5): optional, once per machine, from the main checkout: `node scripts/framework/install-context-guard.mjs` (`--status`, `--remove`) turns on the hook that tells a helper its context size. A helper runs its own list of test files with `node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME`, never with a bash script around the test runner (the gate refuses it). Details: `CHANGELOG-ACP.md`.

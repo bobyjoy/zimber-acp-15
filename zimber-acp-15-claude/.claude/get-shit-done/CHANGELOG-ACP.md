@@ -5,6 +5,51 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.47 (2026-12-24; public Zimber ACP 16.6)
+
+The queue books the memory a job really holds, a small run that grows past its booking steps back, and a joined round is checked
+once. This entry and the two below it came with one public release. action: `FRAMEWORK.md`, What you rewrite yourself.
+
+- `scripts/codex-acp/light-run.mjs`: a small run over its booking stops itself (exit 77) when a queue slot is held and under 5 GB
+  is free; its peak plus a tenth is booked next time, and `end-batch.mjs` repeats it once. No small run starts while an app build
+  holds a slot. A run over 5 minutes gives its place back to the short ones. `--first` puts a landing round at the front.
+- `memory-holders.mjs` adds up all programs of a run in real memory (the smaller of private bytes and working set), in one system call.
+- The heavy queue books a job by that same measure, in new records (`realPeaks`) beside the old ones. Before, about 370 test
+  browsers booked 25 GB and held 9.4, because each counted the shared pages again.
+- A queued job without `--wait-until` now waits for RAM when it is the head (up to 45 minutes, then 75); `--wait-until=<now>` still
+  refuses at once.
+- A review or suites pass counts only with its own SHA (`reviewPassedSha`, `suitesPassedSha`); a time without one reads "no SHA".
+- The walk pause reads a landed lane from the home branch and its lane card, not only from the Codex publisher's file.
+- `coordinator.md`, Tracks rule 1: a joined round that is next for the landing takes no track check of its own. A full processor
+  caps builders and test runs, never the helpers that only read and write.
+- `gate-slot.test.sh` waits for events, and its time limits grow with the measured start time of one small program, so it holds
+  on a full processor. `GATE_ONLY="g17 g19"` repeats single sections.
+- Lessons: a need is measured, not guessed; book by real memory; a wrong booking is paid by its maker; one check at the landing.
+- Source track tools only (not in this package): groups of one check side by side; a check receipt names its machine; a receipt
+  says why a group did not run.
+
+## 1.11.2-acp.46 (2026-12-23)
+
+- `gate-slot.sh` refuses the changed-files type check before any ticket (exit 2) and names `light-types.mjs`. The whole type check
+  stays; `ACP_ALLOW_QUEUED_TYPES=1` queues it anyway.
+- Small runs (`light-run.mjs`) are served first come, first served; one at a time while the queue cannot start, more with much
+  free memory.
+
+## 1.11.2-acp.45 (2026-12-23)
+
+- A waiting ticket costs nothing: one ticket per poll looks at the queue for all, the others sleep inside their own shell
+  without starting a program. A job that starts or ends wakes the next head within about a second. Dead tickets are dropped.
+- A run that never started is never green: a shell that Windows ends from outside gave exit code 0. An unknown option is refused.
+  New test `gate-queue.test.sh`.
+- `light-run.mjs` and `light-types.mjs` (new): the small gate for work outside the queue. It keeps memory free for the queue and for
+  live runs; 75 = not started.
+- `end-batch.mjs` (new): runs a plan's end tests after its builder has handed back; `standard-brief.md` rule 12 sends builders there.
+- `memory-holders.mjs` (new): names a program that is not ours and holds the queue's memory.
+- `owner-report.mjs` (new): plans per track, with the change since the last table, made from the files on the branches.
+- `acp.mjs install`: a file set whose self-tests passed on this machine is not tested again; a self-test out of time is "not proven".
+- `handover.mjs`: a lane handover is looked for in every worktree of another repository, and only a committed file counts.
+- Rule (standard-brief): no link to another checkout's packages inside a folder that git or a cleaning may remove.
+
 ## 1.11.2-acp.44 (2026-12-23; public Zimber ACP 16.5)
 
 Wide tests run once, waiting is measured, and the owner can lift the phase cap for a time. This entry and the ones down to acp.37

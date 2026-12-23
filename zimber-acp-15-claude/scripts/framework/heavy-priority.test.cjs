@@ -47,20 +47,26 @@ for (const kind of ['test-media','split','walk-build','types','walk']) {
     assert.equal(gate(next).ready([]),true)
     assert.equal(readFileSync(join(dir,held),'utf8'),marker)
     if (kind!=='walk') return
-    // Exercise the real measured Bash ordering branch without using a live
+    // Exercise the real measured Bash look (one ticket takes it for all) without using a live
     // gate, starting a job, or touching the production memory ledger.
     const gateFile = join(__dirname,'gate-slot.sh')
     execFileSync(shell,['-n',gateFile],{windowsHide:true})
     const script = readFileSync(gateFile,'utf8')
-    assert.match(script,/for t in \$\(ticket_order\); do/)
-    const block = script.slice(script.indexOf('  local priority'),script.indexOf('  waited=0'))
+    const block = script.slice(script.indexOf('  tick() {'),script.indexOf('  # Not the head: try anyway'))
+    assert.match(block,/\n  take_look\(\) \{/)
     const folder = join(root,'scripts/framework')
     mkdirSync(folder,{recursive:true})
     copyGate(folder)
+    for (const name of ['heavy-ticket.cjs','heavy-run.cjs']) copyFileSync(join(__dirname,name),join(folder,name))
     const selected = join(folder,'order.sh')
-    writeFileSync(selected,'main() {\n  MAX=measured; DIR="$PWD"\n'+block+'  ticket_order\n}\nmain\n')
+    writeFileSync(selected,'main() {\n  MAX=measured; DIR="$PWD"; look="$DIR/look"; frozen="$DIR/scripts/framework"; POLL=5; stale=45; mywin=1\n'+
+      '  waiting_dir=""; ticket="$DIR/queue/'+paused+'"; alive_win() { return 0; }\n'+block+'  take_look; cat "$look"\n}\nmain\n')
     const output = execFileSync(shell,[selected],{cwd:root,windowsHide:true,encoding:'utf8'})
-    assert.deepEqual(output.trim().split(/\r?\n/),[held,next,paused])
+    // The held ticket is no head; the closer one is, before the paused one that came first.
+    assert.equal(output.replace(/^\d+ /,'').split(' ')[0],next)
+    assert.match(output,/ \.\r?\n$/)
+    // The order it was taken from, as every ticket of an older copy still works it out for itself.
+    assert.deepEqual(require('./heavy-run.cjs').look(dir,root).split('\n'),['',held,next,paused])
   })
 }
 

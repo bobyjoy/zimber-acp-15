@@ -103,6 +103,39 @@ function close(id,code,shell=false,signal,typeMemory) {
   try { fs.unlinkSync(active(id)) } catch { /* the terminal record wins */ }
 }
 
+// acp.45: what the caller of a gated run is told (gate-slot.sh front) when its own bash ended with code. Never 0 here, unless this
+// attempt's record says the command ran and ended with 0. A ticket whose bash was ended from outside goes at once, before a
+// try that is still under way can start the job for nobody (queueGate enter needs the ticket).
+async function ended(id,code,slots) {
+  if (!uuid.test(id) || !Number.isInteger(code)) throw Error('Invalid gate exit')
+  const get = file => { try { return read(file) } catch { return undefined } }
+  let done = get(result(id)), row = done ?? get(active(id))
+  const label = row?.label ?? 'this job'
+  if (!done && row) {
+    const queue = path.join(slots,'queue')
+    const ticket = path.join(queue,row.ticket)
+    try {
+      if (!fs.readFileSync(ticket,'utf8').startsWith('gate-held ')) {
+        fs.rmSync(ticket,{force:true})
+        fs.rmSync(path.join(queue,'../look'),{force:true})
+      }
+    } catch { /* gone already */ }
+    for (const end = Date.now()+20000; Date.now()<end; await new Promise(ok=>setTimeout(ok,250))) {
+      row = get(active(id)) ?? row
+      if (row.admittedAt || row.childPid) break
+      close(id,143,true,'SIGTERM') // writes nothing while a try is still under way
+      if (get(result(id))) break
+    }
+    done = get(result(id))
+    row = done ?? row
+  }
+  const ran = Boolean(row?.childPid || row?.childAt)
+  if (done && ran && Number.isInteger(done.code)) { if (done.code) return done.code; if (code===0) return 0 }
+  if (!ran) console.error('gate-slot: '+label+' never started')
+  else console.error('gate-slot: '+label+' ended from outside: its command started, its result is unknown')
+  return code || 70
+}
+
 async function run(id,args) {
   if (!uuid.test(id) || path.basename(__dirname)!=='gate-'+id) throw Error('Unpinned gate')
   const file = active(id)
@@ -143,6 +176,8 @@ async function cli([action,arg,...rest]) {
   if (action==='snapshot') process.stdout.write(snapshot())
   else if (action==='open') process.stdout.write(open(arg,rest[0]))
   else if (action==='close') close(arg,Number(rest[0]),true,rest[1])
+  else if (action==='ended') process.exitCode = await ended(arg,Number(rest[0]),rest[1])
+  else if (action==='look') process.stdout.write(require('./heavy-run.cjs').look(arg,root))
   else if (action==='run') process.exitCode = await run(arg,rest)
   else throw Error('Invalid gate action')
 }
@@ -150,4 +185,4 @@ if (require.main===module) cli(process.argv.slice(2)).catch(error=>{
   console.error('gate-slot:',error.message)
   process.exitCode = 1
 })
-module.exports = { snapshot,open,close,tools,nonstart,linkedGate }
+module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate }

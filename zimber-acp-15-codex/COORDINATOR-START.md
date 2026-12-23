@@ -24,6 +24,8 @@ Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](..
 
 **Load.** Look at the processor too, not only memory and disk: before adding workers and when the queue is long run `node tools/codex-health/self-tick/load-check.mjs` from this package. On HIGH LOAD end wide runs and tickets of ended runs first, then give out work without heavy tests. Waiting must cost nothing: measure one waiter and multiply before many may wait. A timer of yours on Windows needs `Settings.Priority` 5; the default is low and may never finish on a busy PC.
 
+**Memory and small runs.** When jobs wait and none can start, run `node scripts/codex-acp/memory-holders.mjs` first: it names a program that is not ours and holds the memory, with the known help. `light-run.mjs --status` shows the line of small runs. A worker whose only work left is its end tests hands back with a list, and `end-batch.mjs LISTFILE` runs it. A full processor caps builders and test runs, never workers that only read and write.
+
 **No answer.** A tool without an answer asks again, uses the last good answer or stops and says so; it never takes the dearest way (a full copy, a full rerun) by itself. An order to a worker or machine counts only when its first result has been seen.
 
 Daily fix the largest proven delay (gaps need wait evidence). Reconcile orders, machines, accounts and services. Trim cards to 8/5 KB. Automate checks. LESSONS.md is archival.

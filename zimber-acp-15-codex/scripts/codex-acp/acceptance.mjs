@@ -10,7 +10,7 @@ import {appInput} from './lane-admission.mjs'
 import {localClaims} from './lane-activity.mjs'
 import {frameworkFile} from './layout.mjs'
 const {linkedGate,nonstart}=createRequire(import.meta.url)(frameworkFile('heavy-ticket.cjs'))
-const {acpOff}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'))
+const {acpOff,readCard}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'))
 import {dayStart,lastGreen,stepAside,contenders,dispatch,asideLine,independentReviewer} from './step-aside.mjs'
 
 const file=fileURLToPath(import.meta.url)
@@ -149,7 +149,8 @@ export function observedWaits(id,data,until,prior=[]) {
     if(new RegExp('^lead[-_]?'+id+'$','i').test(agent.name)) keep('worker',agent.created,agent.periods?.[0]?.[0])
   }
   const row=data.statuses?.[id]
-  if(['combined','solo'].includes(row?.landingDecision)&&row.sha===data.phases?.rows.find(r=>r.id===id)?.head) {
+  if(['combined','solo'].includes(row?.landingDecision)&&row.sha===data.phases?.rows.find(r=>r.id===id)?.head&&
+    row.reviewPassedSha===row.sha&&row.suitesPassedSha===row.sha) {
     const start=Math.max(Date.parse(row.reviewPassedAt),Date.parse(row.suitesPassedAt))
     const end=Date.parse(row.landingDecisionAt)
     if(end<=Date.parse(row.time)) keep('decision',start,end)
@@ -472,7 +473,32 @@ function beginning(entry,rows,until) {
 
 const claimFile=(root,id,aside)=>join(root,'.deploy-temp','diagnose-'+id+'-'+dayStart(aside.since)+'-'+aside.n+'-'+(aside.release??0))
 
+// acp.47: round-state.json is written only by the Codex round publisher, so a lane that landed since stayed open there and held
+// other lanes' walks. Dev and the lane card say it landed: the card's mergeSha is a first-parent merge of dev and holds
+// the card's sha (a reopened lane has a new sha that no such merge holds). Round state stands for everything else.
+function landedPeers(root,landing,lanes) {
+  const peers={...landing}
+  const git=(...args)=>execFileSync('git',['--no-optional-locks',...args],
+    {cwd:root,windowsHide:true,encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']}).trim()
+  let merges
+  for(const lane of lanes) {
+    if(peers[lane]?.closed) continue
+    const card=readCard(root,lane)
+    if(!/^[a-f0-9]{40}$/.test(card?.mergeSha)||!/^[a-f0-9]{7,40}$/.test(card.sha)) continue
+    try {
+      merges??=new Map(git('log','--first-parent','--merges','--format=%H %ct','-500','dev','--').split('\n').map(l=>l.split(' ')))
+      if(!merges.has(card.mergeSha)) continue
+      git('merge-base','--is-ancestor',card.sha,card.mergeSha)
+    } catch { continue }
+    peers[lane]={...peers[lane],closed:true,arrival:{at:merges.get(card.mergeSha)*1000,commit:card.mergeSha}}
+  }
+  return peers
+}
+
 function policy(root,id,landing,data,first,now,rows,previous,lines) {
+  const lanes=new Set([...Object.keys(landing),...previous?.ahead??[],...rows.flatMap(r=>r.episode?.ahead??[])])
+  lanes.delete(id)
+  landing=landedPeers(root,landing,lanes)
   const green=lastGreen(rows,now)
   const tokens=root===main?agents(id,green,now)?.tokens:undefined
   const slow=now-first>=120*min&&lines!=null&&lines<=50

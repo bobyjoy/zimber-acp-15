@@ -10,6 +10,7 @@
 // Nothing runs it automatically: no hook, no start-up update. Node 22 ESM, builtins only; git and
 // node run as argv arrays (no shell).
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -51,7 +52,9 @@ session's. The home of the framework is the branch dev.
                       on dev change nothing (exit 0). Else: state C archives STATE.md and ROADMAP.md;
                       when behind dev, re-pull the six SHARED paths, run the checks (VERSION, check-sizes,
                       lint-plan, outline, wait-run and usage --self-test, the porcelain) and commit once by
-                      pathspec; a failed step restores the SHARED paths (exit 1). Then print dev's
+                      pathspec; a failed step restores the SHARED paths (exit 1). A file set whose self-tests all
+                      passed on this machine is not tested again (~/.claude/framework-proven-sets.json); a
+                      self-test that ran out of time is "not proven, try later" (exit 1). Then print dev's
                       "For acp.N" lines newer than the old version and the steps left for state B or C.
   --dry-run           with install: print the actions, write nothing
   --ref REF           with install: take the six SHARED paths from REF (a tag, branch or commit; back to
@@ -61,7 +64,7 @@ session's. The home of the framework is the branch dev.
                       without -acp.N, state C, and the index, SHARED-dirty and in-flight guards. The
                       local VERSION equal to REF's: nothing to do. A later plain install returns to dev's.
   --trailer TEXT      with install: the commit trailer (default "${DEFAULT_TRAILER}")
-  --self-test         build a throwaway repo in the OS temp dir, run cases c1-c29, delete it
+  --self-test         build a throwaway repo in the OS temp dir, run cases c1-c31, delete it
 
 The six SHARED paths: ${SHARED.join(' ')}
 Exit 0 on success, 1 on a refusal or a failed step, 2 on bad arguments.`;
@@ -91,10 +94,15 @@ function checkRunner() {
   return process.platform === 'win32' && fs.existsSync(gitBash) ? gitBash : 'bash';
 }
 
-/** Runs a script of the target tree (a .mjs with this node binary, a .sh in Git Bash); a run over 5 minutes is killed (code -1, a timeout message). */
+/** Runs a script of the target tree (a .mjs with this node binary, a .sh in Git Bash); a run over 5 minutes is killed (code -1).
+ *  unproven: why the run says nothing about the script (over its time, never started, ended from outside); else undefined. */
 function nodeRun(cwd, script, args) {
-  const r = spawnSync(script.endsWith('.sh') ? checkRunner() : process.execPath, [script, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: Number(process.env.ACP_NODERUN_TIMEOUT_MS) || 300000 });
-  return { code: r.error ? -1 : r.status, text: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
+  const limit = Number(process.env.ACP_NODERUN_TIMEOUT_MS) || 300000;
+  const r = spawnSync(script.endsWith('.sh') ? checkRunner() : process.execPath, [script, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: limit });
+  const unproven = r.error?.code === 'ETIMEDOUT' ? `did not end within ${limit / 1000} s (more time: ACP_NODERUN_TIMEOUT_MS=900000)`
+    : r.error ? `did not run (${r.error.message})` : r.status === null ? `was ended from outside (${r.signal})`
+      : r.status === 75 ? `had too little free memory or no place to run (exit 75) ${tail(r.stdout ?? '', 1)}` : undefined;
+  return { unproven, code: r.error ? -1 : r.status, text: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
 }
 
 function underShared(p) {
@@ -319,6 +327,32 @@ const CHECKS = [
   ['scripts/framework/gate-slot.test.sh', [], 'gate-slot test', true],
 ];
 
+/** The one check that reads the tree itself: it runs at every install. The others are self-tests of the files they come with. */
+const TREE_CHECK = 'check-sizes';
+
+/** acp.45: the framework file sets whose self-tests all passed on this machine, beside the gate slots, outside git. The set is what Git holds
+ *  for the SHARED paths at the commit, with the self-tests asked of it; one changed byte is another set. */
+const provenFile = () => process.env.ACP_PROVEN_FILE || path.join(os.homedir(), '.claude', 'framework-proven-sets.json');
+function provenSets() {
+  try {
+    const { sets } = JSON.parse(fs.readFileSync(provenFile(), 'utf8'));
+    return Array.isArray(sets) ? sets.filter((s) => typeof s?.id === 'string') : [];
+  } catch { return []; }
+}
+const setId = (top, sha) => createHash('sha256').update(git(top, ['ls-tree', sha, '--', ...SHARED]).stdout)
+  .update(JSON.stringify(CHECKS.filter(([, , label]) => label !== TREE_CHECK))).digest('hex');
+/** Keeps the last 20 sets. A record that cannot be written costs the next install its self-tests, nothing else. */
+function rememberSet(id, version) {
+  const file = provenFile();
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    const sets = [...provenSets().filter((s) => s.id !== id), { id, version, at: new Date().toISOString() }].slice(-20);
+    fs.writeFileSync(tmp, `${JSON.stringify({ sets }, null, 1)}\n`);
+    fs.renameSync(tmp, file);
+    return true;
+  } catch { fs.rmSync(tmp, { force: true }); return false; }
+}
+
 function refuse(err, reason) {
   err(`acp install: refused: ${reason}; ${SEE}`);
   return 1;
@@ -369,12 +403,18 @@ function repull(top, src, porcelainBefore, trailer, out, err) {
   const v = readVersion(top);
   if (v !== src.version) return fail(`check VERSION: ${v ?? 'none'} is not ${src.name}'s ${src.version}`);
   out(`check VERSION ${v}: ok`);
+  const id = setId(top, src.sha);
+  const proven = provenSets().find((s) => s.id === id);
   for (const [script, args, label, optional] of CHECKS) {
+    if (proven && label !== TREE_CHECK) continue;
     if (optional && !fs.existsSync(path.join(top, script))) { out(`check ${label}: skipped (not in ${src.name})`); continue; }
     const r = nodeRun(top, script, args);
+    if (r.unproven) return fail(`not proven, try later: check ${label} ${r.unproven}; this says nothing about the files`);
     if (r.code !== 0) return fail(`check ${label} exited ${r.code}: ${tail(r.text, 5)}`);
     out(`check ${label}: exit 0`);
   }
+  if (proven) out(`self-tests: not run again, this exact file set passed them all on this machine (${proven.at})`);
+  else if (!rememberSet(id, src.version)) out(`self-tests: all passed; the record ${provenFile()} could not be written, the next install runs them again`);
   const before = outsideShared(porcelainBefore);
   const after = outsideShared(porcelainRaw(top));
   if (after !== before) return fail(`check porcelain: it changed outside the six SHARED paths (before: ${before || 'none'}; after: ${after || 'none'})`);
@@ -637,7 +677,7 @@ export function main(argv, { cwd = process.cwd(), out = console.log, err = conso
 }
 
 // ---------------------------------------------------------------------------------------------
-// --self-test: a throwaway repo under os.tmpdir(), cases c1-c29
+// --self-test: a throwaway repo under os.tmpdir(), cases c1-c31
 
 function stubFramework(n) {
   return [
@@ -1128,8 +1168,75 @@ function selfTest(out, err) {
     }
   });
 
+  // The record of the sets whose self-tests passed (c30, c31): acp.45. The stub usage.mjs leaves one line per run.
+  const runsFile = path.join(tmp, '.git', 'self-test-runs');
+  const runs = () => (fs.existsSync(runsFile) ? fs.readFileSync(runsFile, 'utf8').length : 0);
+  const counting = (then) => `process.getBuiltinModule('node:fs').appendFileSync(${JSON.stringify(runsFile)}, 'x');\n${then}`;
+  /** dev = acp.3 with this usage --self-test; each lane is behind it and has nothing else open. */
+  const withUsage = (id, text, lanes, fn) => {
+    const home = branchWith(`dev-${id}`, ids.dev3, [['scripts/framework/usage.mjs', text]]);
+    g('branch', '-f', HOME, home);
+    try {
+      for (const lane of lanes) branchWith(lane, ids.base, [digest(lane)]);
+      fn();
+    } finally {
+      delete process.env.ACP_NODERUN_TIMEOUT_MS;
+      g('checkout', '-q', '-f', 'feat');
+      g('branch', '-f', HOME, ids.dev3);
+    }
+  };
+
+  test('c30', 'a set whose self-tests all passed here is not tested again; another set is; the tree check always runs', (expect) => {
+    fs.rmSync(runsFile, { force: true });
+    withUsage('30', counting('process.exit(0);\n'), ['lane30a', 'lane30b'], () => {
+      g('checkout', '-q', 'lane30a');
+      let r = run(['install']);
+      expect(r.code === 0 && runs() === 1, `first: exit ${r.code}, ${runs()} runs: ${tail(r.text)}`);
+      g('checkout', '-q', 'lane30b');
+      r = run(['install']);
+      expect(r.code === 0 && runs() === 1, `the same set: exit ${r.code}, ${runs()} runs: ${tail(r.text)}`);
+      expect(/self-tests: not run again/.test(r.text) && r.text.includes('check check-sizes: exit 0'), `the same set, the words: ${r.text}`);
+      expect(read(VERSION_PATH).trim() === '1.11.1-acp.3', 'the same set was not installed');
+    });
+    withUsage('30n', counting('process.exit(0); // another set\n'), ['lane30c'], () => {
+      const r = run(['install']);
+      expect(r.code === 0 && runs() === 2, `another set: exit ${r.code}, ${runs()} runs: ${tail(r.text)}`);
+    });
+  });
+
+  test('c31', 'a self-test over its time is "not proven, try later", never failed; it and a red leave no record', (expect) => {
+    fs.rmSync(runsFile, { force: true });
+    withUsage('31', counting('if (!process.env.ACP_STUB_QUICK) setTimeout(() => {}, 20000);\n'), ['lane31'], () => {
+      const before = head();
+      process.env.ACP_NODERUN_TIMEOUT_MS = '1500';
+      let r = run(['install']);
+      delete process.env.ACP_NODERUN_TIMEOUT_MS;
+      expect(r.code === 1 && r.text.includes('not proven, try later') && !/failed|exited/.test(r.text), `over its time: exit ${r.code}: ${r.text}`);
+      expect(head() === before && porcelain() === '', 'over its time: HEAD or porcelain changed');
+      process.env.ACP_STUB_QUICK = '1';
+      fs.rmSync(runsFile, { force: true });
+      try { r = run(['install']); } finally { delete process.env.ACP_STUB_QUICK; }
+      expect(r.code === 0 && runs() === 1, `the next try: exit ${r.code}, ${runs()} runs: ${tail(r.text)}`);
+    });
+    fs.rmSync(runsFile, { force: true });
+    // 75 is a check's own word for it: the gate test whose jobs the memory guard ended.
+    withUsage('31m', counting('process.exit(75);\n'), ['lane31m'], () => {
+      const r = run(['install']);
+      expect(r.code === 1 && r.text.includes('not proven, try later') && !/failed|exited/.test(r.text), `75: exit ${r.code}: ${tail(r.text)}`);
+    });
+    fs.rmSync(runsFile, { force: true });
+    withUsage('31r', counting('process.exit(1);\n'), ['lane31r'], () => {
+      for (const n of [1, 2]) {
+        const r = run(['install']);
+        expect(r.code === 1 && runs() === n && r.text.includes('exited 1'), `red ${n}: exit ${r.code}, ${runs()} runs: ${tail(r.text)}`);
+      }
+    });
+  });
+
   let passed = 0;
   let failed = 0;
+  const provenBefore = process.env.ACP_PROVEN_FILE;
+  process.env.ACP_PROVEN_FILE = path.join(tmp, '.git', 'proven-sets.json');
   try {
     for (const c of cases) {
       const problems = [];
@@ -1144,6 +1251,8 @@ function selfTest(out, err) {
       else { failed++; err(`FAIL ${c.id} ${c.name}: ${problems.join('; ')}`); }
     }
   } finally {
+    if (provenBefore === undefined) delete process.env.ACP_PROVEN_FILE;
+    else process.env.ACP_PROVEN_FILE = provenBefore;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   const gone = !fs.existsSync(tmp);

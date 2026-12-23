@@ -10,6 +10,34 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.6 (24 December 2026)
+
+Short tests no longer wait behind long ones, waiting helpers cost less, and the queue of heavy jobs counts memory correctly. The
+Claude half moves to `1.11.2-acp.47`, the Codex half to `1.11.2-acp.47-codex`.
+
+"Heavy queue" means the shared queue for large test runs and builds. "Small run" means a test or check of about a minute.
+The new scripts are in `zimber-acp-15-codex/scripts/codex-acp/`. In a project they go to `scripts/codex-acp/`, also if you use
+only the Claude half.
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Light line for small runs | `light-run.mjs`, `light-types.mjs` | Both | Small runs start beside the heavy queue, a few at a time, and leave memory for it. The queue now refuses the short type check |
+| A small run gives way | `light-run.mjs`, exit 77 | Both | A small run that grows past the memory it asked for stops itself when a big job needs room. Run it again: it then asks for more |
+| End runs | `end-batch.mjs` | Both (written for Claude helpers) | A helper hands back with a list of its last tests; a program runs them, so no helper waits and pays to reread its context |
+| Memory holders | `memory-holders.mjs` | Both | Says which program holds the memory when jobs cannot start, and what is known to help |
+| Progress table | `owner-report.mjs` | Both (optional) | Plans per track: joined, waiting, being built, not started |
+| Gate books real memory | gate (Claude folder) | Both | Shared memory of many programs is no longer counted once for each of them, so more jobs fit |
+| Waiting costs nothing | `gate-slot.sh` | Both | One waiting job looks at the queue for all; the others start no programs |
+| Never green without a run | `gate-slot.sh`, landing tools | Both | A run stopped from outside no longer reads as passed; a pass counts only for the commit it ran on |
+| One full check at the landing | `coordinator.md`, `TEST-RULES.md` | Both | Plans joined into one round and about to land are tested once, by the landing |
+| Gate test holds on a full processor | `gate-slot.test.sh`, `gate-queue.test.sh` | Both | The test waits for events, not fixed times |
+| New lessons | `LESSONS.example.json` | Claude | For example: measure a memory need, do not guess it; a helper should not wait with a large context |
+
+Needs Windows: the memory measures read Windows process lists. On other systems `memory-holders.mjs` sees no programs.
+
+Not shipped, because they are bound to the source project: the track tools (running the groups of one check side by side,
+check receipts that name their machine) and the link to a second computer.
+
 ## Version 16.5 (23 December 2026)
 
 The shared queue of heavy jobs wastes less time and breaks less, helpers are told when their context grows large, and both

@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { nodeRow, partOf, commandHash, withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
+const { nodeRow, partOf, commandHash, withMemory, canStart, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
   require('./heavy-memory.cjs')
 const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
@@ -255,6 +255,7 @@ function queueGate(ticket, candidate, owner, root, decision) {
   return {
     slot: basename(candidate),
     name: basename(ticket),
+    file: resolve(ticket),
     decision,
     ready(peers) {
       if (reservation) {
@@ -289,9 +290,24 @@ function queueGate(ticket, candidate, owner, root, decision) {
       reservation = job.id
       writeFileSync(ownerFile, owner + ' job=' + reservation + '\n', { flag: 'wx' })
       writeFileSync(ticket, 'gate-held ' + reservation + '\n')
+      // The shared look names this ticket as the head: the next waiter takes a new one at once (gate-slot.sh).
+      try { rmSync(join(dir, 'look'), { force: true }) } catch { /* it is old within one poll */ }
       console.error('gate-slot: ' + job.label + ' got ' + this.slot)
     },
   }
+}
+
+// acp.45: one look at the queue for every waiting ticket (gate-slot.sh takes it once per poll): the order, and which tickets
+// behind the head should try for admission now (heavy-memory canStart), by the rules those tries would meet.
+function look(dir, root) {
+  const order = queueOrder(dir, root)
+  const waiting = order.filter(name => {
+    try { return !/^gate-held [a-f0-9-]{36}\n$/.test(readFileSync(join(dir, name), 'utf8')) } catch { return false }
+  })
+  let tries = '*'
+  try { tries = canStart(root, waiting, { nearest: () => nearestTicket(dir, root) }).join(' ') }
+  catch (e) { console.error('gate-slot: cannot tell who may pass (' + (e?.message ?? e) + '); each ticket tries for itself') }
+  return [tries, ...order].join('\n')
 }
 
 // Emit inside the admission callback so queue time is not charged to a stage.
@@ -436,7 +452,7 @@ async function main(args, onChild, decision, ticket) {
   // --wait-until=<ISO time>: a RAM shortfall before admission waits (exit 76 to
   // gate-slot.sh, which keeps the ticket and polls) until that time, then 75.
   // A bad time (none, no zone, more than 12 hours ahead) is a usage error: 2, as in gate-slot.sh.
-  let wait = {}
+  let wait = { ms: MEMORY_WAIT_MS }
   if (/^--wait-until=/.test(args[0] ?? '')) {
     const text = args[0].slice('--wait-until='.length)
     args = args.slice(1)
@@ -505,7 +521,7 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { main, run, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
+module.exports = { main, look, run, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
   stageHeap, oneWorker, runStages }
 // The lane-to-tree map comes from the lane cards (heavy-priority.cjs cards, treeOf): lane -> tree number for
 // each main-repository card (no repo field) whose tree is a 3- or 4-digit lane folder (acp-lane-<NNN>, as treeOf

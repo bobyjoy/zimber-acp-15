@@ -41,6 +41,9 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    after, and the owner approves the change (an admin setting, folders in ACP-SETUP).
 5. Light work (planning, coding, reviews, reading) never waits for memory or the gate, because only heavy runs need them.
    A small test outside the gate follows the no-slot rules in ACP-SETUP word for word (standard-brief rule 1).
+   When jobs wait and none can start, measure the biggest programs of the whole machine before blaming our own jobs
+   (ACP-SETUP, Programs that are not ours), and shrink the cause at its source: an editor's helper held the queue for over an
+   hour while every meter showed only our jobs.
 6. The self tick runs every 30 minutes under `scripts/framework/tick-watch.mjs`, as a Bash job with `run_in_background` whose exit
    re-invokes the session (never detached: start, nohup or a scheduled task wakes nothing); it wakes the coordinator only on a
    wake line (the setup file's Tick wake rules), a failed tick or after 4 quiet hours; on each watcher wake the coordinator
@@ -81,6 +84,9 @@ would expire unused.
    more landings an hour: join finished phases in bigger rounds, and prefer work with light checks when the queue is long.
 5. More helpers must not mean more tests: a plan runs its few own tests, the wide run is done once on the joined code
    (read-contract, Gate economy).
+   A full processor caps builders and test runs, never the helpers that only read and write: a fresh reading review of each joined
+   round before its landing, the release runbook, the map of owed looks and paid checks, research for the riskiest open question, plan
+   checks. Under the minimum start these in the same turn and tell the other sessions to do the same.
 6. Helpers stay small: one plan or one area each, a card, a fresh helper past the context limit. Allowance to spare is no reason for waste.
 
 ## Landing a lane
@@ -125,7 +131,8 @@ would expire unused.
    train: lanes ready when a turn starts ride on it (at most the train size in ACP-SETUP); the turn holder merges them into
    its branch (their owners resolve any conflict first), runs the gates once and lands them as one merge; a red goes to the
    lane whose paths the failing group reads (sweep-catchup impact), that lane leaves the train, and the others keep the green
-   groups, because one gate round per train replaces one round per lane. A card's LANDED write refreshes suitesPassedAt,
+   groups, because one gate round per train replaces one round per lane. A pass time is written with the SHA it ran on
+   (reviewPassedSha, suitesPassedSha), and counts for that SHA only. A card's LANDED write refreshes suitesPassedAt,
    mergeSha and landedCandidate, because a lane landing twice kept its first landing's values (seen in the source project: observers measured
    2235 minutes from green to merge instead of 276).
 11. A red file that passes alone on the same SHA (load red), or fails the same way on the home branch (base red), reruns alone
@@ -145,6 +152,10 @@ keeps the same steps.
    reach costs minutes and the daily landing's full sweep backs it up. A group whose whole run was measured over ten minutes runs only the test files
    that use a changed file themselves; the plan line says how many of its files wait for the landing. The check is for the change, the landing is
    for the whole: never run a full group on a track to be safe, and never skip one at the landing.
+   A joined round (several plans in one branch) whose bounded check would reach most groups, and that is next for the landing,
+   takes no track check: with its end lists, types, impact and stored copies green it is merged into the landing branch, whose
+   full run is its check, and a red is placed with `--blame`. Because the landing runs every group again: one round's check took
+   2 h 39 min, and the landing then ran the same groups for two hours (measured). Rounds that are ready together share one landing.
 2. Tracks reach the home branch only by the daily landing. The self tick runs `node scripts/codex-acp/track-train.mjs --tick`
    every 30 minutes and acts on its lines, because the script decides when a track is ready and the coordinator only acts:
    - JOIN and NEXT LANDING: `track-train.mjs --start` (the landing branch in the landing tree, the joining tracks merged

@@ -438,6 +438,14 @@ function nodeRow(args, cwd = process.cwd()) {
   const dirs = [...new Set(files.map(file => relative(root, dirname(resolve(cwd, file))).replaceAll('\\', '/') || '.'))].sort()
   return { procs: Math.min(limit, files.length), files: files.length, dirs }
 }
+// Two measures of a job's memory, never mixed. data.peaks holds working sets added up (each browser counts the pages it
+// shares again: measured: 25 GB for 9.4 in real memory); data.realPeaks holds real memory (heavy-run.ps1 Sum), each record marked
+// measure: REAL. A run writes both. A key plans from the new records once one of them measures it (its own, a selection or a node
+// row that covers it, the default run for one worker), and exactly as before until then: estimates from other commands
+// (typicalPeak, rows of a folder, a last part) and the baselines below stay with the old records, which are complete.
+const REAL = 'real'
+const realOf = data => ({ ...data, real: true, peaks: Object.fromEntries(Object.entries(data.realPeaks ?? {})
+  .filter(([, record]) => record?.measure === REAL)) })
 // A node:test row's key hashes its file list, so one new test file makes a new, unmeasured key. It always gets a size:
 // 1. The largest measured row that covers it (its folders, up to SET_COVERS times its files, as many processes at once),
 //    times SET_MARGIN; of several, one that ran the fewest processes at once (measured: one 4.01 GiB row
@@ -461,16 +469,26 @@ function nodeRowPeak(data, type, row) {
   const covers = row?.dirs && ranked(key => key.startsWith('node-test:')).filter(({ row: r }) => r?.dirs && row.files <= r.files * SET_COVERS &&
     row.procs <= r.procs && row.dirs.every(dir => r.dirs.includes(dir))).sort((a, b) => a.row.procs - b.row.procs)[0]
   if (covers) return planned(covers, 1, suite)
+  if (data.real) return
   // Several processes at once were always bounded by the largest row of their own folder: they still are.
   if (row && own.length) return planned(own[own.length - Math.ceil(own.length * 0.9)], row.procs, (row.procs > 1 ? own[0] : undefined) ?? suite)
   if (row && !typical.guess) return planned(typical, row.procs, suite)
   return own[0] ?? suite ?? { ...typical, bytes: TYPICAL_GIB * GiB, guess: true }
 }
 function peakFor(data,type,row) {
+  const real = peakIn(realOf(data),type,row)
+  return needFor(real) ? real : peakIn(data,type,row)
+}
+// The same in one measure: data, or the view of its new records (realOf).
+function peakIn(data,type,row) {
   const measured = data.peaks[type] ?? (/^node-test:/.test(type) ? nodeRowPeak(data,type,row) : undefined)
   // The newest passed run of a suite replaces its baseline (measured: a suite was slimmed and its old baseline stayed at 7.07 GiB); a
   // red run after it still books no less. Not for a type check: any project's whole tsc has the one key typescript@whole.
-  const passed = /^(?:test|vitest):/.test(type) && sweepBaselines[type] && data.runs?.[type]?.findLast(run => run.bytes)
+  const bytes = data.real ? 'real' : 'bytes'
+  const run = /^(?:test|vitest):/.test(type) && sweepBaselines[type] && data.runs?.[type]?.findLast(run => run[bytes])
+  const passed = run && { ...run, bytes: run[bytes] }
+  // The baselines are working sets: only a passed run in the new measure replaces one there.
+  if (data.real && sweepBaselines[type] && !passed) return
   const baseline = passed || sweepBaselines[type]
   return needFor(baseline) > needFor(measured) ? baseline : measured
 }
@@ -478,22 +496,28 @@ function peakFor(data,type,row) {
 // The peak a job plans from, and where it comes from: own is a measurement under the job's plan key (a cap, a part, a worker
 // count), bound a measurement that bounds some files of one config (partOf).
 function plannedPeak(data, type, heap) {
+  const real = planIn(realOf(data), type, heap)
+  return needFor(real.peak) ? { ...real, real: true } : planIn(data, type, heap)
+}
+function planIn(data, type, heap) {
   const key = peakKey(type, heap)
   // A capped run, a part or a worker count plans from its own measurement once it has one,
   // before that from the whole check or the default run (a cap, if lower).
-  const own = key !== type && needFor(peakFor(data,key)) ? peakFor(data,key) : undefined
+  const own = key !== type && [peakIn(data,key)].find(needFor) || undefined
   // A default run of a no-script config (no worker flag) never plans from the one-worker sweep rows' peak of the same type.
   // Some files of a config: the first measured whole run bounds them; none measured: the typical size of a command.
   // A config that only ever runs in part has no whole peak: its last measured part stands in, and the live floor guards it.
   // A selection covered by measured selections of its config books from them (setPeak), capped by the whole peak.
-  const whole = heap.within && heap.within.keys.map(k => peakFor(data, k)).find(needFor)
+  const whole = heap.within && heap.within.keys.map(k => peakIn(data, k)).find(needFor)
   const set = heap.within && setPeak(data.peaks[key], heap.within)
   const bound = heap.within && (set ? (whole && needFor(whole) < needFor(set) ? whole : set)
-    : whole ?? [peakFor(data, key)].find(needFor))
+    : whole ?? (data.real ? undefined : [peakIn(data, key)].find(needFor)))
   // One worker never needs more than the default run of the same suite, whichever of the two was measured on a day with room to
   // spare (measured: test:kb booked 4.85 GiB with one worker and 3.10 with all, and three 35-second runs waited an hour).
   const all = heap.workers === 1 && own && [data.peaks[type]].find(p => needFor(p) && !p.stopped && !p.oom && needFor(p) < needFor(own))
-  const peak = heap.within ? bound ?? typicalPeak(data) : heap.command ? own ?? typicalPeak(data) : heap.dflt ? own : all || (own ?? peakFor(data,type,heap.row))
+  // In the new measure a record of another key counts only where it is a bound: the default run for one worker.
+  const peak = data.real ? (heap.within ? bound : all || (own ?? (key === type || heap.workers === 1 ? peakIn(data,type,heap.row) : undefined)))
+    : heap.within ? bound ?? typicalPeak(data) : heap.command ? own ?? typicalPeak(data) : heap.dflt ? own : all || (own ?? peakIn(data,type,heap.row))
   return { key, heap, own, bound, peak }
 }
 // The plan of the same vitest job with one worker (heap.one, heavy-run oneWorker), when the planned one does not fit
@@ -503,6 +527,22 @@ function oneWorkerPlan(data, type, heap, plan, room) {
   if (!heap.one || !(needFor(plan.peak) > room)) return
   const one = plannedPeak(data, type, heap.one.heap), need = needFor(one.peak)
   if (need > 0 && need < needFor(plan.peak) && need <= room && !one.peak.stopped && !one.peak.oom && !one.peak.lower) return one
+}
+
+// What a plan (plannedPeak, oneWorkerPlan) books, and whether that job may run beside others: one answer for the admission and
+// for the shared look at the queue (canStart). It never says more than the admission would: withMemory explains and records.
+function sizeOf(data, type, { key, heap, own, bound, peak }, { full, solo } = {}) {
+  let need = needFor(peak)
+  if (heap.capMiB && !own) need = Math.min(need || Infinity, (heap.capMiB + HEAP_OVERHEAD_MIB) * MiB)
+  if (type === NEXT_START_WALK && !need) need = needFor(WALK_BASELINE)
+  // acp.30 P1: a measured no-script config (vitest:NAME), package suite (npm-test:PKG) or node:test row shares like a
+  // test:NAME suite; unmeasured, or named e2e, playwright, walk, build or watch, it stays exclusive.
+  // The changed-files type check (key typescript, never a whole or a landing one) is one small process: 1.4 GiB, under 30 s
+  // in 16 runs. As an exclusive head it held the whole queue behind a one-hour suite.
+  const light = type === 'typescript' && key === 'typescript' && !full && needFor(data.peaks[type]) > 0
+  // Some files of one config (partOf) share too once that config is measured: its whole peak bounds them.
+  const shared = !solo && !peak?.guess && (SHARED_TYPE.test(type) || !!bound || light) && !EXCLUSIVE_WORDS.test(type + ' ' + (heap.within?.name ?? '')) && need > 0
+  return { need, shared }
 }
 
 // Measured in the source project, allocated outputs in three lanes. Largest suite report + log
@@ -588,6 +628,12 @@ function waitUntil(text, now = Date.now()) {
     ' hours ahead; the latest is ' + new Date(now + WAIT_UNTIL_MAX_MS).toISOString())
   return at
 }
+// acp.47: the gate's own entry (heavy-run.cjs) gives a queued job without --wait-until this long, from its first RAM shortfall as
+// the head, before it is refused: an at-once 75 cost an agent a classify-and-resubmit round each time.
+const MEMORY_WAIT_MS = 45 * 60000
+function softUntil(root, ticket) {
+  try { const row = read(join(waiting(root), ticket + '.json'), undefined); if (row?.ticket === ticket) return row.softUntil } catch { /* none */ }
+}
 // A queued ticket that waits for memory leaves a marker named after its queue
 // ticket (gate-slot.sh checks the head's marker before a pass attempt). A waiter
 // re-checks every poll; one silent for a minute, or past its time, is not passed.
@@ -638,6 +684,7 @@ function noteUse(root, id, row) {
     write(useFile(root, id), { id, ...row, at: Date.now() })
   } catch { /* a reader that finds nothing new counts the whole booking */ }
 }
+// The use is in the measure of the booking (job.measure), or a new, smaller use would leave an old booking half open.
 function stillTakes(root, peer, now = Date.now()) {
   const need = peer.need || 0
   let row
@@ -716,6 +763,114 @@ function backfill(data, job, key, peers, head, now = Date.now()) {
     runs: own.runs }
 }
 
+// acp.45: a ticket behind the head notes what it runs at each try (TICKET.bid.json beside the markers). One ticket's look at the
+// queue then answers for all of them which could start now (canStart), so the others need no try of their own to find out: on
+// Measured: 70 waiting tickets each started node, git and PowerShell every few seconds and took the whole PC.
+const bidFile = (root, ticket) => join(waiting(root), ticket + '.bid.json')
+function bid(root, ticket, row) {
+  try {
+    fs.mkdirSync(waiting(root), { recursive: true })
+    write(bidFile(root, ticket), { ticket, at: Date.now(), every: Number(process.env.GATE_PASS_EVERY || 30) * 1000, backfills: backfillOn(), ...row })
+  } catch { /* a ticket with no bid tries for itself every 30 s, as before */ }
+}
+function unbid(root, ticket) {
+  try { fs.rmSync(bidFile(root, ticket), { force: true }) } catch { /* gate-slot.sh removes it at the end */ }
+}
+function bidOf(root, ticket) {
+  let row
+  try { row = read(bidFile(root, ticket), undefined) } catch { return }
+  if (row?.ticket === ticket && typeof row.type === 'string' && row.heap && row.stopGiB > 0) return row
+}
+// What a bid books now, with today's ledger: its size as the admission works it out beside what runs (held).
+function bidSize(data, { type, heap, full, solo, stopGiB }, held, free) {
+  const plan = plannedPeak(data, type, heap)
+  const by = !full && !solo && oneWorkerPlan(data, type, heap, plan, free() - held - stopGiB * GiB) || plan
+  return { ...sizeOf(data, type, by, { full, solo }), key: by.key }
+}
+// The tickets of a queue that wait for memory: the head by its marker, one behind it by its bid, because it no longer tries just to
+// renew a marker: short of memory now is a waiter, as its next try would say. Only while its waiter still touches the ticket.
+// Each ticket is read once per call of waiters().
+function waiters(root, data, peers, free) {
+  const held = peers.reduce((sum, p) => sum + stillTakes(root, p), 0), seen = new Map()
+  const find = ticket => {
+    const own = bidOf(root, ticket)
+    try {
+      if (!own?.file || Date.now() - fs.statSync(own.file).mtimeMs > WAITER_FRESH_MS) return waiter(root, ticket)
+      const { need } = bidSize(data, own, held, free)
+      if (!(need > 0) || free() >= need + held + own.stopGiB * GiB) return
+      const { helperGain, gainAt, resumedAt } = waiter(root, ticket, true) ?? {}
+      return { ticket, label: own.label, need, reserveGiB: own.reserveGiB, helperGain, gainAt, resumedAt }
+    } catch { return waiter(root, ticket) }
+  }
+  return ticket => { if (!seen.has(ticket)) seen.set(ticket, find(ticket)); return seen.get(ticket) }
+}
+
+// May a ticket that is not the head start now? One rule for the admission (withMemory) and for the shared look (canStart).
+// A smaller job that fits may pass tickets that wait for memory, never a ticket that is not a waiter, and
+// never the nearest lane (by queueOrder) while a measured job runs or while that lane's waiter would fit
+// (fitsAlone). acp.29: on an idle gate a nearest waiter that cannot fit keeps its place and the next chance,
+// and the next smaller job that fits runs (measured: a 15.5 GiB head held the whole queue for 20 minutes).
+// Returns why not, or fill (a backfill record) or passedNearest; rows: the markers of the tickets ahead; takeBack: what
+// helpers a waiter resumed a moment ago take back (the largest, as waiters share helpers): the job must fit beside it.
+function passRule(root, data, job, key, peers, ahead, { free, nearest, failed, backfills = backfillOn(), waits = waiters(root, data, peers, free) }) {
+  // The first ticket also counts by a marker it left while it was not the first: it may be passed until its own try says otherwise.
+  const rows = (ahead || []).map((ticket, i) => waits(ticket) || (i ? undefined : waiter(root, ticket)))
+  const behind = ahead ? 'is queued behind ' + ahead.length + ' earlier ticket' + (ahead.length > 1 ? 's' : '') :
+    'is not at the head of the queue'
+  const now = Date.now()
+  const takeBack = Math.max(0, ...rows.filter(Boolean).map(w => now - w.resumedAt < RESUME_SETTLE_MS &&
+    Number.isSafeInteger(w.helperGain) && w.helperGain > 0 ? w.helperGain : 0))
+  // acp.30: a backfill beside the jobs that block the head (backfill() above holds the rules); else the acp.29 pass.
+  const blocked = ahead?.length && backfills ? blockedHead(root, ahead[0]) : undefined
+  const fill = blocked && backfill(data, job, key, peers, blocked)
+  if (fill) return { rows, takeBack, fill }
+  // Only the first ticket must be a waiter. A later one with no marker (no size, a size like the head's, an older gate copy)
+  // starts after the head anyway, so it holds nothing back once it had a minute to try for itself (measured: 44 of the 78
+  // minutes the queue stood still while a small job that fitted waited behind one). The nearest lane is never passed so.
+  const settled = (ticket, i) => rows[i] || (i > 0 && Date.now() - Number(/^\d{13}(?=\d{6}-)/.exec(ticket)?.[0]) > WAITER_FRESH_MS)
+  if (!ahead || !ahead.every(settled) || !(job.need > 0) || rows.some(w => w && !(job.need < w.need))) return { rows, takeBack, why: behind }
+  let first
+  try { first = nearest?.() } catch (error) { failed(error); return { rows, takeBack, why: behind } }
+  const at = ahead.indexOf(first), near = rows[at]
+  if (at >= 0 && !near) return { rows, takeBack, why: 'is queued behind the nearest lane, which does not wait for memory' }
+  if (near && (peers.length || fitsAlone(root, near, free))) return { rows, takeBack, why: 'is queued behind the nearest lane ' + near.label }
+  return { rows, takeBack, ...(near && { passedNearest: near.label }) }
+}
+
+// The tickets behind the head (order: the unreleased tickets, head first) that should try for admission now. A ticket with no
+// readable bid is always named. Of the others, those the admission would let in by the same rules, first come first; at most
+// CAN_START_MAX a look, because each start changes the answer for the rest and brings the next look at once. One that
+// tried within its own pass interval is left out, so a wrong yes never keeps its place. The admission itself decides, under its lock.
+const CAN_START_MAX = 3
+function canStart(root, order, { free = freemem, nearest, now = Date.now() } = {}) {
+  if (order.length < 2) return []
+  const data = state(root), peers = running(data), waits = waiters(root, data, peers, free)
+  if (!waits(order[0]) && !waiter(root, order[0]) && !blockedHead(root, order[0])) return []
+  const held = peers.reduce((sum, p) => sum + stillTakes(root, p), 0)
+  let first, asked = false
+  const near = () => { if (!asked) { first = nearest?.(); asked = true } return first }
+  const names = []
+  let picked = 0
+  for (const [i, ticket] of order.entries()) {
+    if (!i) continue
+    const row = bidOf(root, ticket)
+    if (!row) { names.push(ticket); continue }
+    if (picked >= CAN_START_MAX || (now >= row.at && now - row.at < row.every)) continue
+    try {
+      const job = bidSize(data, row, held, free), required = job.need + held + row.stopGiB * GiB
+      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need))) continue
+      if (free() < required) continue
+      let failed = false
+      const rule = passRule(root, data, job, job.key, peers, order.slice(0, i),
+        { free, nearest: near, failed: () => { failed = true }, backfills: row.backfills !== false, waits })
+      if (failed || rule.why || free() < required + rule.takeBack) continue
+    } catch { /* cannot tell: its own try can */ }
+    names.push(ticket)
+    picked++
+  }
+  return names
+}
+
 // wait.until (ms, from --wait-until): a RAM shortfall keeps the queued ticket and
 // re-checks at every poll (WAIT) until free RAM fits or the time passes, then
 // refuses (75) with the reason. A disk shortfall stays terminal at once.
@@ -732,23 +887,34 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
   let key = peakKey(type, heap)
   if (key !== type) Object.assign(job, { peakKey: key }, heap.capMiB && { capMiB: heap.capMiB }, heap.part && { part: heap.part },
     heap.workers && { workers: heap.workers })
-  const until = Number.isFinite(wait?.until) ? wait.until : undefined
-  const name = until !== undefined && typeof gate?.name === 'string' ? gate.name : undefined
-  let code = 1, peak = 0, registered = false, ran = false
+  let until = Number.isFinite(wait?.until) ? wait.until : undefined, soft = false
+  let name = until !== undefined && typeof gate?.name === 'string' ? gate.name : undefined
+  // peak and booked: working sets, and what the job books in them; real: the same peak in real memory.
+  let code = 1, peak = 0, real = 0, booked = 0, registered = false, ran = false
   try {
     prewarm(root)
     const status = await locked(root, async data => {
       const peers = running(data)
-      const late = until !== undefined && Date.now() >= until
       const head = !gate || gate.ready(peers)
+      // Without --wait-until only the head's own memory shortfall gets the default wait: any other turn is as before.
+      if (until === undefined && wait?.ms >= 0 && head && typeof gate?.name === 'string') {
+        soft = true; name = gate.name
+        until = softUntil(root, name) ?? Date.now() + wait.ms
+      }
+      const late = until !== undefined && Date.now() >= until
       // Not the head: the tickets before it, when every slot is accounted for. An error there is no pass.
       let ahead
       if (!head) try { ahead = gate.pass?.(peers) } catch (error) { passFailed(root, gate.name, 'pass check', error) }
       // Only the head keeps a head marker (acp.30): a ticket that is not the head drops one it left as the head.
-      if (!head && typeof gate?.name === 'string') headUnmark(root, gate.name)
+      if (typeof gate?.name === 'string') {
+        if (!head) headUnmark(root, gate.name)
+        if (head) unbid(root, gate.name)
+        else bid(root, gate.name, { type, heap: { ...heap, ...(heap.one && { one: { heap: heap.one.heap } }) }, full, solo, stopGiB,
+          reserveGiB: aloneGiB, label, file: gate.file })
+      }
       // Why this attempt did not start, for its receipt (heavy-ticket.cjs keeps the last few): a wait nobody can explain comes back.
       const explain = why => gate?.decision?.held?.({ why, need: job.need, free: free(),
-        unmarked: (ahead || []).filter(ticket => !waiter(root, ticket)).slice(0, 5) })
+        unmarked: (ahead || []).filter(ticket => !waiter(root, ticket) && !bidOf(root, ticket)).slice(0, 5) })
       if (!head && !ahead && until === undefined) { explain('is not at the head of the queue, or a slot has no known owner'); return WAIT }
       function refuse(resource, shortfall, reason) {
         job.refusal = { resource, shortfall, reason, refusedAt: stamp() }
@@ -768,29 +934,28 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         delete job.peakKey
         Object.assign(job, key !== type && { peakKey: key }, heap.workers && { workers: heap.workers })
       }
-      const { own, bound, peak } = one || plan
+      const { own, bound, peak, real: measured } = one || plan
+      const kept = measured ? data.realPeaks : data.peaks
+      if (measured) job.measure = REAL
+      else delete job.measure
       // A plan from a baseline, not a measurement under the planning key, prints and records it (the whole tsc's seed too).
-      if (heap.within ? bound : own ? own !== data.peaks[key] : peak !== data.peaks[type]) job.baseline = peak
+      if (heap.within ? bound : own ? own !== kept[key] : peak !== kept[type]) job.baseline = peak
+      const size = sizeOf(data, type, one || plan, { full, solo })
       job.need = needFor(peak)
       if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
       if (heap.workers && !own) console.error('gate-slot: ' + key + ' plans from ' + type + ' until it has its own peak')
       if (heap.capMiB && !own) {
-        job.need = Math.min(job.need || Infinity, (heap.capMiB + HEAP_OVERHEAD_MIB) * MiB)
+        job.need = size.need
         console.error('gate-slot: ' + key + ' plans from its heap cap ' + heap.capMiB + ' MiB + ' + HEAP_OVERHEAD_MIB +
           ' MiB non-heap estimate, or the measured whole check if lower, until it has its own peak')
       }
       if (solo && !job.need) throw Error('Missing measured peak for exclusive job: ' + type)
       if (type === NEXT_START_WALK && !job.need) {
-        job.need = needFor(WALK_BASELINE)
+        job.need = size.need
         job.baseline = WALK_BASELINE
       }
-      // acp.30 P1: a measured no-script config (vitest:NAME), package suite (npm-test:PKG) or node:test row shares like a
-      // test:NAME suite; unmeasured, or named e2e, playwright, walk, build or watch, it stays exclusive.
-      // The changed-files type check (key typescript, never a whole or a landing one) is one small process: 1.4 GiB, under 30 s
-      // in 16 runs. As an exclusive head it held the whole queue behind a one-hour suite.
-      const light = type === 'typescript' && key === 'typescript' && !full && needFor(data.peaks[type]) > 0
-      // Some files of one config (partOf) share too once that config is measured: its whole peak bounds them.
-      job.shared = !solo && !peak?.guess && (SHARED_TYPE.test(type) || !!bound || light) && !EXCLUSIVE_WORDS.test(type + ' ' + (heap.within?.name ?? '')) && job.need > 0
+      job.shared = size.shared
+      booked = measured ? sizeOf(data, type, planIn(data, type, heap), { full, solo }).need : job.need
       const short = (extra = 0) => job.need + held + stopGiB * GiB + extra - free()
       const more = bytes => 'needs ' + (Math.ceil(bytes / GiB * 100) / 100).toFixed(2) + ' GiB more'
       const deadline = until !== undefined && new Date(until).toISOString()
@@ -821,10 +986,12 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           }
           return WAIT
         }
-        if (!late) {
+        // The default wait ends only a memory shortfall: any other hold waits on, and its clock starts again.
+        if (!late || (soft && !memory)) {
           if (name && memory) {
             if (!prior) console.error('gate-slot: ' + label + ' ' + why + ', waiting until ' + deadline)
             mark(root, name, { ticket: name, label, type, need: job.need, reserveGiB: aloneGiB, until, at: Date.now(),
+              ...(soft && { softUntil: until }),
               ...(gain && { helperGain: gain.bytes, gainAt: gain.at }),
               ...(Number.isFinite(prior?.resumedAt) && { resumedAt: prior.resumedAt }) })
           } else if (name) unmark(root, name)
@@ -839,49 +1006,24 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         }
         return result
       }
-      // A smaller job that fits may pass tickets that wait for memory, never a ticket that is not a waiter, and
-      // never the nearest lane (by queueOrder) while a measured job runs or while that lane's waiter would fit
-      // (fitsAlone). acp.29: on an idle gate a nearest waiter that cannot fit keeps its place and the next chance,
-      // and the next smaller job that fits runs.
       let passing = false, takeBack = 0, fill
       if (!head) {
-        const rows = (ahead || []).map(ticket => waiter(root, ticket))
-        const extra = rows.reduce((sum, w) => sum + (w?.need || 0), 0)
-        const behind = ahead ? 'is queued behind ' + ahead.length + ' earlier ticket' + (ahead.length > 1 ? 's' : '') :
-          'is not at the head of the queue'
-        // acp.30: a backfill beside the jobs that block the head (backfill() above holds the rules); else the acp.29 pass.
-        const blocked = ahead?.length && backfillOn() ? blockedHead(root, ahead[0]) : undefined
-        fill = blocked && backfill(data, job, key, peers, blocked)
-        if (!fill) {
-          // Only the first ticket must be a waiter. A later one with no marker (no size, a size like the head's, an older gate copy)
-          // starts after the head anyway, so it holds nothing back once it had a minute to try for itself (measured: 44 of the 78
-          // minutes the queue stood still while a small job that fitted waited behind one). The nearest lane is never passed so.
-          const settled = (ticket, i) => rows[i] || (i > 0 && Date.now() - Number(/^\d{13}(?=\d{6}-)/.exec(ticket)?.[0]) > WAITER_FRESH_MS)
-          if (!ahead || !ahead.every(settled) || !(job.need > 0) || rows.some(w => w && !(job.need < w.need)))
-            return hold(behind, short(extra), short() > 0, 'queue')
-          let nearest
-          try { nearest = gate.nearest?.() } catch (error) {
-            passFailed(root, gate.name, 'nearest lane check', error)
-            return hold(behind, short(extra), short() > 0, 'queue')
-          }
-          const at = ahead.indexOf(nearest), near = rows[at]
-          if (at >= 0 && !near) return hold('is queued behind the nearest lane, which does not wait for memory', short(extra), short() > 0, 'queue')
-          if (near && (peers.length || fitsAlone(root, near, free)))
-            return hold('is queued behind the nearest lane ' + near.label, short(extra), short() > 0, 'queue')
-          if (near) job.passedNearest = near.label
-        }
+        const rule = passRule(root, data, job, key, peers, ahead, { free, nearest: gate.nearest && (() => gate.nearest()),
+          failed: error => passFailed(root, gate.name, 'nearest lane check', error) })
+        const extra = rule.rows.reduce((sum, w) => sum + (w?.need || 0), 0)
+        if (rule.why) return hold(rule.why, short(extra), short() > 0, 'queue')
+        fill = rule.fill
+        if (rule.passedNearest) job.passedNearest = rule.passedNearest
         passing = true
-        // Helpers a waiter resumed a moment ago take that memory back: fit beside it (the largest, as they share helpers).
-        const now = Date.now()
-        takeBack = Math.max(0, ...rows.filter(Boolean).map(w => now - w.resumedAt < RESUME_SETTLE_MS &&
-          Number.isSafeInteger(w.helperGain) && w.helperGain > 0 ? w.helperGain : 0))
+        // Helpers a waiter resumed a moment ago take that memory back: fit beside it.
+        takeBack = rule.takeBack
         if (takeBack) job.helperTakeBack = takeBack
       }
       if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need)))
         return hold('waits for ' + peers.length + ' running job' + (peers.length > 1 ? 's' : '') + ' it cannot share with',
           short(), false)
       // What the running jobs may still take (stillTakes), the full booking of those that have only just started.
-      const booked = peers.reduce((sum, p) => sum + p.need, 0)
+      const peersBooked = peers.reduce((sum, p) => sum + p.need, 0)
       job.reserved = held
       let required = job.need + job.reserved + stopGiB * GiB + takeBack
       const besideHelpers = takeBack ? ' beside ' + Math.ceil(takeBack / MiB) + ' MiB resumed helpers take back' : ''
@@ -939,11 +1081,13 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         return refuse('disk', job.disk.shortfall, job.disk.reason)
       }
       if (job.freeStart < required) {
-        const reason = label + ' ' + more(required - job.freeStart) + (late ? '; --wait-until ' + deadline + ' passed' : '')
+        const reason = label + ' ' + more(required - job.freeStart) + (!late ? '' :
+          soft ? '; waited ' + Math.round(wait.ms / 60000) + ' min for memory' : '; --wait-until ' + deadline + ' passed')
         console.error('gate-slot: ' + reason + '. Open programs: ' + programs())
         return refuse('ram', required - job.freeStart, reason)
       }
       if (gate) gate.enter(job)
+      if (typeof gate?.name === 'string') unbid(root, gate.name)
       if (typeof gate?.name === 'string') unmark(root, gate.name)
       if (typeof gate?.name === 'string') headUnmark(root, gate.name)
       job.admittedAt = stamp()
@@ -961,7 +1105,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
         (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') +
         ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + stopGiB + ' GiB' +
-        (booked > job.reserved ? ', peers booked ' + (booked/GiB).toFixed(2) + ' GiB' : '') +
+        (peersBooked > job.reserved ? ', peers booked ' + (peersBooked/GiB).toFixed(2) + ' GiB' : '') +
         ', disk after projected writes ' + ((job.disk.free-job.disk.growth-job.disk.reserved)/GiB).toFixed(2) + ' GiB')
       return 0
     })
@@ -978,11 +1122,13 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
     }
     if (full) job.typeMemory = {minFreeBytes:null, sampleCount:0, maxGapMs:0}
     try {
-      code = await execute((bytes, now) => {
+      code = await execute((bytes, now, realBytes, realNow) => {
         peak = Math.max(peak, bytes || 0)
+        real = Math.max(real, realBytes || 0)
         if (Date.now() < next) return
         next = Date.now() + 1000
-        if (now > 0) noteUse(root, job.id, { now, peak, since: since ??= Date.now() })
+        const use = job.measure ? { now: realNow, peak: real } : { now, peak }
+        if (use.now > 0) noteUse(root, job.id, { ...use, since: since ??= Date.now() })
         observeDisk()
       }, stopGiB, job.typeMemory, !!job.oneWorker)
       ran = true
@@ -1009,17 +1155,18 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         console.error('gate-slot: ' + key + ' ran out of heap (exit ' + code + '): failed, never a pass. ' +
           'Raise the cap or split the check.')
       }
-      // An unrecognised command that failed below its booking measured nothing sure (an early crash): it keeps what it had.
-      if (peak && !(heap.command && code !== 0 && code !== 125 && peak <= job.need)) {
-        const last = data.peaks[key]
-        const record = { bytes: peak, stopped: code === 125, label, time: stamp(),
+      // What this run teaches the records of one measure (peaks). bytes: its peak, need: what it was booked at, both in that measure.
+      const time = stamp()
+      const learn = (peaks, bytes, need, mark) => {
+        const last = peaks[key]
+        const record = { bytes, stopped: code === 125, label, time, ...mark,
           ...(heap.capMiB && { capMiB: heap.capMiB }), ...(job.oom && { oom: true }) }
         // What a node:test row ran sizes other file lists once it completed (nodeRowPeak). A guard stop never records below what
         // the stopped run was booked at. Any other failed run (an early crash measures nothing) never lowers such a record.
         if (heap.row?.dirs && (code === 0 || record.stopped || last?.row)) {
           record.row = heap.row
-          if (record.stopped) record.bytes = Math.max(peak, Math.ceil((job.need || 0) / SET_MARGIN))
-          else if (code !== 0 && last.bytes > peak) Object.assign(record, { bytes: last.bytes, stopped: last.stopped })
+          if (record.stopped) record.bytes = Math.max(bytes, Math.ceil((need || 0) / SET_MARGIN))
+          else if (code !== 0 && last.bytes > bytes) Object.assign(record, { bytes: last.bytes, stopped: last.stopped })
         }
         // A stopped run (or a heap-limit exit) can raise its key's need, never lower it below the last completed
         // peak (one suite completed at 1,330 MiB, then a stop at 961 MiB kept 1,330). A completed run may lower it.
@@ -1029,10 +1176,19 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
             record.completed = { bytes: completed.bytes, label: completed.label, time: completed.time }
         }
         if (heap.within) {
-          const sets = keptSets(last?.sets, heap.within, code, peak, job.need, label, record.time)
+          const sets = keptSets(last?.sets, heap.within, code, bytes, need, label, time)
           if (sets) record.sets = sets
         }
-        data.peaks[key] = record
+        peaks[key] = record
+      }
+      // An unrecognised command that failed below its booking measured nothing sure (an early crash): it keeps what it had.
+      const sure = code === 0 || code === 125 || !heap.command
+      if (peak && (sure || peak > booked)) learn(data.peaks, peak, booked)
+      // A stopped run (or a heap-limit exit) measured a lower bound: it raises a booking made in the new measure, and never makes
+      // the first record there; it raises the old record, which the job was booked from.
+      if (real && (job.measure ? sure || real > job.need : sure && code !== 125 && !job.oom))
+        learn(data.realPeaks ??= {}, real, job.measure ? job.need : 0, { measure: REAL })
+      if (peak) {
         if (job.baseline && type === NEXT_START_WALK) {
           data.walkProfileChanges ??= []
           data.walkProfileChanges.push({
@@ -1047,7 +1203,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       const ms = Date.now() - Date.parse(job.admittedAt)
       if (ran && code === 0 && Number.isSafeInteger(ms) && ms > 0) {
         data.runs ??= {}
-        data.runs[key] = [...(Array.isArray(data.runs[key]) ? data.runs[key] : []), { ms, label, time: stamp(), ...(peak && { bytes: peak }) }]
+        data.runs[key] = [...(Array.isArray(data.runs[key]) ? data.runs[key] : []), { ms, label, time, ...(peak && { bytes: peak }), ...(real && { real }) }]
           .slice(-RUNS_KEPT)
       }
       if (job.admittedAt || code !== WAIT) data.last = { ...job, endedAt: stamp(), code }
@@ -1101,5 +1257,5 @@ async function supervise(root, label, distance, start) {
 
 module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
   typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
-  WAIT_UNTIL_MAX_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, nodeTestKey, nodeRow, partOf, commandHash, stillTakes, noteUse,
+  WAIT_UNTIL_MAX_MS, MEMORY_WAIT_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, canStart, nodeTestKey, nodeRow, partOf, commandHash, stillTakes, noteUse,
   replaceFile }

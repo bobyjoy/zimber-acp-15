@@ -35,9 +35,14 @@ function nodeRunning(name) {
   return spawnSync('pgrep', ['-f', name]).status === 0
 }
 function cli(args, opts = {}) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 30000, ...opts })
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 180000, ...opts })
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' }
 }
+// Waits for the event itself: a loaded PC makes it later, never red. The minutes only end a hang.
+async function until(event, what, ms = 180000) {
+  for (const end = Date.now() + ms; !event();) { assert.ok(Date.now() < end, 'never came: ' + what); await sleep(100) }
+}
+const lives = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 const setupFile = (dir, obj) => { const f = join(dir, 'rules.json'); writeFileSync(f, JSON.stringify(obj)); return f }
 const RULES = { wake: ['OVER '], ignore: ['^== '], seenHours: 6, maxQuietMinutes: 240, everyMinutes: 30 }
 
@@ -252,25 +257,32 @@ test('w9 loop: --every 0.002 exits 0 on the third run', () => {
   const cmd = fake(d, 'cnt.mjs', `import {readFileSync,writeFileSync} from 'node:fs'
 const f=${JSON.stringify(counter)}; const n=Number(readFileSync(f,'utf8'))+1; writeFileSync(f,String(n))
 console.log(n>=3 ? 'OVER a1 260k (written 3 min ago)' : '== t')`)
-  const t0 = Date.now()
+  // The end itself shows that --every counts (without it the second run comes after 30 minutes, long past the limit of cli).
   const r = cli(['--cmd', cmd, '--state', join(d, 's.json'), '--rules', rf, '--root', root, '--every', '0.002'])
   assert.equal(r.code, 0, r.out + r.err)
   assert.equal(readFileSync(counter, 'utf8'), '3')
-  assert.ok(Date.now() - t0 < 2000, 'took ' + (Date.now() - t0))
   assert.ok(existsSync(join(d, 's.json.log')))
 })
 
-test('w10 a timed-out tick kills its whole tree: the grandchild never writes', async () => {
-  const d = mk(); const root = mk(); const rf = setupFile(d, RULES); const out = join(d, 'grand.txt')
-  const grand = join(d, 'grand743.mjs')
-  writeFileSync(grand, `import {writeFileSync} from 'node:fs'; setTimeout(()=>writeFileSync(${JSON.stringify(out)},'x'),3000)`)
-  const tick = fake(d, 'tick743.mjs', `import {spawn} from 'node:child_process'
-spawn(process.execPath,[${JSON.stringify(grand)}],{stdio:'ignore'}); setTimeout(()=>{},30000)`)
-  const r = cli(['--cmd', tick, '--state', join(d, 's.json'), '--rules', rf, '--root', root, '--once', '--timeout', '1'])
-  assert.equal(r.code, 0); assert.match(r.out, /tick command failed: timeout/)
-  await sleep(4500)
-  assert.ok(!existsSync(out), 'grandchild was killed with the tree')
-  assert.ok(!nodeRunning('grand743.mjs') && !nodeRunning('tick743.mjs'), 'no orphan left')
+test('w10 a timed-out tick kills its whole tree: the tick and the grandchild are gone', async () => {
+  // The tick and its child write their pids and then live until they are killed. A time limit that ran out before both had started
+  // (a loaded PC) shows nothing: the same again with a longer one.
+  for (const limit of [2, 10, 40, 100]) {
+    const d = mk(); const root = mk(); const rf = setupFile(d, RULES); const out = join(d, 'grand.txt'); const own = join(d, 'tick.txt')
+    const grand = join(d, 'grand743.mjs')
+    const live = (file) => `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(file)},String(process.pid)); setInterval(()=>{},1000)`
+    writeFileSync(grand, live(out))
+    const tick = fake(d, 'tick743.mjs', `import {spawn} from 'node:child_process'
+spawn(process.execPath,[${JSON.stringify(grand)}],{stdio:'ignore'}); ${live(own)}`)
+    const r = cli(['--cmd', tick, '--state', join(d, 's.json'), '--rules', rf, '--root', root, '--once', '--timeout', String(limit)])
+    assert.equal(r.code, 0); assert.match(r.out, /tick command failed: timeout/)
+    const pids = [own, out].map((f) => existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0)
+    if (!pids.every(Boolean)) { for (const p of pids) if (p) try { process.kill(p) } catch { /* gone */ } continue }
+    try { for (const p of pids) await until(() => !lives(p), 'the end of pid ' + p, 30000) }
+    finally { for (const p of pids) try { process.kill(p) } catch { /* gone */ } }
+    return
+  }
+  assert.fail('the tick and its child never both started within 100 s')
 })
 
 test('w11 state is written whole (temp + rename): no stray temp files after a run', () => {

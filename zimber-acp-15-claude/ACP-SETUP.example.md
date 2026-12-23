@@ -30,6 +30,28 @@ the decision that moves it, named on its line.
 - Alone (example): the production build, signed-in walks, the slowest full browser-test configs.
 - Disk (example): 50 GiB free on the system drive plus the projected growth of the job and its peers (`heavy-memory.cjs`).
 
+## Light runs and the programs that are not ours (acp.45 to acp.47)
+
+The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they live in `scripts/codex-acp/`. Both sides use them.
+
+- Light gate (standard-brief rule 1): `node scripts/codex-acp/light-run.mjs [--need-gb=3] -- COMMAND` for a small direct test
+  run and `node scripts/codex-acp/light-types.mjs --base=REF --label=NAME` for the changed-files type check; both keep memory for
+  the heavy queue. Exit 75 = not started, 77 = gave way to the queue over its own booking: neither is green or red. A
+  changed-files type check is never a ticket in the heavy queue (`gate-slot.sh` refuses it). Off: run such work as before and
+  set `ACP_ALLOW_QUEUED_TYPES=1`.
+- End runs (standard-brief rule 12): `node scripts/codex-acp/end-batch.mjs LISTFILE` runs a plan's end tests after its helper
+  handed back. Off: the helper runs them itself.
+- Programs that are not ours: `node scripts/codex-acp/memory-holders.mjs` runs in the self tick and prints HIGH LOAD with the
+  known help when one program holds over 2.5 GB, many of one name over 4 GB, or a run of ours over 1.5 times what it asked for,
+  and the queue has no room. Add your own known programs to `HINTS` in the script.
+- Progress table (optional): `node scripts/codex-acp/owner-report.mjs` prints plans per track from the files on the branches.
+  Settings in `.planning/workstreams/dev/OWNER-REPORT.json`, made-up example:
+  `{"tracks":[{"name":"A","branches":["track-a"],"phases":["700-710"]}],"landed":"dev","due":{"everyHours":3,"day":[9,24]}}`.
+  The self tick says when one is due. Off: no settings file.
+- The gate books a job by the real memory of its programs (`realPeaks` in `HEAVY-PAUSES.json`, beside the older `peaks`, which
+  count for a label until it has a new record). The older sum counted shared pages again and was a hidden margin: watch the first
+  days for jobs that the memory guard stops.
+
 ## Machines
 
 - Scheduled tasks (Windows): Task Scheduler starts a task at priority 7 unless told otherwise, which is below normal processor

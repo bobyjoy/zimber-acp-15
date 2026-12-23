@@ -32,7 +32,7 @@ test('decide on both exact-tip passes, retain first ready through fixes and meas
   const head='a'.repeat(40), candidateSha='b'.repeat(40);
   const iso=ms=>new Date(ms).toISOString();
   const stamp=Date.parse('2026-12-15T08:00:00Z');
-  const status={sha:head,reviewPassedAt:iso(stamp-hour),suitesPassedAt:iso(stamp),time:iso(stamp),mergeReady:false};
+  const status={sha:head,reviewPassedSha:head,suitesPassedSha:head,reviewPassedAt:iso(stamp-hour),suitesPassedAt:iso(stamp),time:iso(stamp),mergeReady:false};
   const rows=['617','624','625','626','631'].map(id=>({id,head}));
   const statuses={617:status,624:{...status,reviewPassedAt:undefined,mergeReady:true},
     625:{...status,sha:candidateSha},626:{...status,landingDecision:'combined',candidateSha},
@@ -55,9 +55,20 @@ test('decide on both exact-tip passes, retain first ready through fixes and meas
   assert.match(fourth.report,/617 dev@bbbbbbbbbb 181m MISS/);
 });
 
+test('a pass time counts only for the SHA it passed on (acp.47)',()=>{
+  const head='a'.repeat(40), old='b'.repeat(40), iso=ms=>new Date(ms).toISOString(), stamp=Date.parse('2026-12-15T08:00:00Z')
+  const times={sha:head,time:iso(stamp),reviewPassedAt:iso(stamp-hour),suitesPassedAt:iso(stamp),mergeReady:false}
+  const sample=status=>render({...fixture,now:stamp+hour,data:{...data,statuses:{617:status},phases:{rows:[{id:'617',head}],missing:[]}}})
+  const reopened=sample({...times,reviewPassedSha:old,suitesPassedSha:old})
+  assert.match(reopened.report,/missing review\/suites 617/)
+  assert.equal(reopened.state.landing[617].allGreenAt,undefined)
+  assert.match(sample(times).report,/617\(review,suites: no SHA\)/)
+  assert.equal(sample({...times,reviewPassedSha:head,suitesPassedSha:head}).state.landing[617].allGreenAt,stamp)
+})
+
 test('all-green clock uses exact 624 suite evidence and one actionable overdue landing blocker',()=>{
   const head='1234567890abcdef1234567890abcdef12345678', id='624'
-  const row={lane:id,sha:head,time:'2026-12-17T14:24:00+03:00',reviewPassedAt:'2026-12-17T07:45:52.721Z',
+  const row={lane:id,sha:head,reviewPassedSha:head,suitesPassedSha:head,time:'2026-12-17T14:24:00+03:00',reviewPassedAt:'2026-12-17T07:45:52.721Z',
     suitesPassedAt:'2026-12-17T10:19:56.633Z',beforeLanding:['Jobs'],beforeRelease:['R1','R2','R3']}
   const due=Date.parse(row.suitesPassedAt)+2*hour
   const prior={landing:{624:{first:1797487170522}}}
@@ -82,7 +93,7 @@ test('all-green clock uses exact 624 suite evidence and one actionable overdue l
   const tip='d'.repeat(40)
   for (const previous of [closed.state,{}]) {
     const after=render({...fixture,now:due+100,previous,data:{...data,statuses:{624:{sha:tip,time:row.time,
-      landedCandidate:{sha:head,reviewPassedAt:row.reviewPassedAt,suitesPassedAt:row.suitesPassedAt}}},
+      landedCandidate:{sha:head,reviewPassedSha:head,suitesPassedSha:head,reviewPassedAt:row.reviewPassedAt,suitesPassedAt:row.suitesPassedAt}}},
       phases:{rows:[{id,head:tip,followup:{arrival}}]}}})
     assert.match(after.report,/624 dev@cccccccccc 119m met/)
     assert.doesNotMatch(after.report,/624 open|land now/)

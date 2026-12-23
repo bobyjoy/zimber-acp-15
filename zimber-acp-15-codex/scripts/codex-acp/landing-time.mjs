@@ -15,10 +15,11 @@ function stamp(value,now) {
 
 // Keep first readiness for throughput and step-aside. A different tip's
 // earlier ready event is not the start of this candidate's two-hour clock.
+// acp.47: a pass counts only for the SHA it ran on (reviewPassedSha, suitesPassedSha): a reopened card keeps the old times.
 function progress(row,head,prior,now,end=now) {
   const recorded=sha(head)&&row?.sha===head&&stamp(row.time,now);
-  const review=recorded&&stamp(row.reviewPassedAt,Math.min(recorded,end));
-  const suites=recorded&&stamp(row.suitesPassedAt,Math.min(recorded,end));
+  const review=recorded&&row.reviewPassedSha===head&&stamp(row.reviewPassedAt,Math.min(recorded,end));
+  const suites=recorded&&row.suitesPassedSha===head&&stamp(row.suitesPassedAt,Math.min(recorded,end));
   const saved=prior?.allGreenSha===head&&prior?.allGreenAt;
   const at=Math.min(saved>0&&saved<=end?saved:Infinity,review&&suites?Math.max(review,suites):Infinity);
   return {recorded,review,suites,green:Number.isFinite(at)?{allGreenSha:head,allGreenAt:at}:{}};
@@ -83,7 +84,9 @@ export function landingSummary({phases,statuses,claims,remote},previous={},now,a
       ready.push(id);
       items.push(id+' READY '+decision+' candidate='+candidate+' before landing='+(remaining(row)??'?'));
     } else {
-      missing.push(id+(!recorded?'@HEAD':!review&&!suites?'':!review?'(review)':'(suites)'));
+      const unsigned=['review','suites'].filter(k=>row?.[k+'PassedAt']&&!sha(row[k+'PassedSha']));
+      missing.push(id+(!recorded?'@HEAD':unsigned.length?'('+unsigned.join(',')+': no SHA)':
+        !review&&!suites?'':!review?'(review)':'(suites)'));
     }
   }
   const elapsed=[],legacy=[];

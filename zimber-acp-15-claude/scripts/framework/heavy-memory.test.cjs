@@ -1699,3 +1699,202 @@ test('a shared file another program holds for a moment is replaced a little late
     assert.equal(direct.length, tool === 'heavy-memory' ? 1 : 0, tool)
   }
 })
+
+// acp.45: one look at the queue answers for every waiting ticket (canStart) from the bid each left at its first try.
+const { canStart } = require('./heavy-memory.cjs')
+function queueOf(t, root, every = '0') {
+  const old = process.env.GATE_PASS_EVERY
+  process.env.GATE_PASS_EVERY = every
+  t.after(() => { if (old === undefined) delete process.env.GATE_PASS_EVERY; else process.env.GATE_PASS_EVERY = old })
+  const dir = join(root,'queue')
+  fs.mkdirSync(dir,{recursive:true})
+  const seed = peaks => {
+    const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), data = JSON.parse(fs.readFileSync(file,'utf8'))
+    Object.assign(data.peaks, peaks)
+    fs.writeFileSync(file, JSON.stringify(data))
+  }
+  // One try of a waiting ticket behind ahead, as gate-slot.sh starts it.
+  const tryIt = (name, type, free, ahead, nearest, execute = async () => 0) => {
+    fs.writeFileSync(join(dir,name),'x winpid=1 v=3\n')
+    return withMemory(root,name,type,execute,() => free,()=>'',
+      {name, file:join(dir,name), ready:()=>false, pass:()=>ahead, nearest:()=>nearest, enter(){}},{available:()=>floor+GiB})
+  }
+  return {seed, tryIt, dir}
+}
+const nth = n => '179735460000000000' + n + '-700' + n
+
+test('acp.45 (a): the look names a ticket exactly when its own try would be admitted', async t => {
+  const {root} = ledger(t), {seed, tryIt} = queueOf(t, root)
+  seed({'test:c':{bytes:3*GiB}, 'test:b':{bytes:20*GiB}})
+  const me = nth(2)
+  let yes = 0, no = 0
+  const agree = async (what, free, nearest) => {
+    assert.equal(await tryIt(me,'test:c',4*GiB,[HEAD]),76) // leaves its bid
+    const named = canStart(root,[HEAD,me],{free:()=>free,nearest:()=>nearest}).includes(me)
+    const code = await tryIt(me,'test:c',free,[HEAD],nearest)
+    assert.equal(named, code === 0, what)
+    if (named) yes++; else no++
+  }
+  await agree('no marker of the head: nobody passes', 9*GiB)
+  putWaiter(root,HEAD,{reserveGiB:4})
+  await agree('fits beside the reserve', 7*GiB)
+  await agree('one byte short', 7*GiB-1)
+  await agree('the nearest lane cannot fit', 11*GiB, HEAD)
+  await agree('the nearest lane would fit', 12*GiB, HEAD)
+  putWaiter(root,HEAD,{reserveGiB:4, helperGain:2*GiB, gainAt:Date.now(), resumedAt:Date.now()})
+  await agree('helpers take memory back', 8*GiB)
+  await agree('fits beside what helpers take back', 9*GiB)
+  putWaiter(root,HEAD,{reserveGiB:4, need:2*GiB})
+  await agree('not smaller than the waiter', 9*GiB)
+  fs.rmSync(join(waitingDir(root),HEAD+'.json'))
+  seed({'test:b':{bytes:200}})
+  await beside(root, async () => {
+    seedRuns(root,{'test:a':600000,'test:b':900000,'test:c':300000}); putHead(root)
+    await agree('a backfill that ends in time', ram())
+    seedRuns(root,{'test:a':600000,'test:b':900000,'test:c':1000000}); putHead(root)
+    await agree('a backfill that ends too late', ram())
+  })
+  assert.ok(yes >= 4 && no >= 5, yes+' yes, '+no+' no')
+})
+
+test('acp.45 (b): the nearest lane behind the head stays a memory waiter without renewing its marker, while its waiter lives', async t => {
+  const {root} = ledger(t), {seed, tryIt, dir} = queueOf(t, root)
+  seed({'test:c':{bytes:3*GiB}, 'test:d':{bytes:6*GiB}})
+  putWaiter(root,HEAD,{reserveGiB:4})
+  const near = nth(2), me = nth(3)
+  assert.equal(await tryIt(near,'test:d',4*GiB,[HEAD]),76)
+  assert.equal(await tryIt(me,'test:c',4*GiB,[HEAD,near]),76)
+  const marker = join(waitingDir(root),near+'.json'), row = JSON.parse(fs.readFileSync(marker,'utf8'))
+  fs.writeFileSync(marker,JSON.stringify({...row, at:Date.now()-120000, until:Date.now()-60000}))
+  const look = () => canStart(root,[HEAD,near,me],{free:()=>8*GiB,nearest:()=>near})
+  assert.deepEqual(look(),[me])
+  // Its ticket was not touched for over a minute: it counts for nothing, as an old marker does.
+  const past = new Date(Date.now()-90000)
+  fs.utimesSync(join(dir,near),past,past)
+  assert.deepEqual(look(),[])
+  const now = new Date()
+  fs.utimesSync(join(dir,near),now,now)
+  assert.equal(await tryIt(me,'test:c',8*GiB,[HEAD,near],near),0)
+})
+
+test('acp.45 (c): a ticket without a bid is always named; at most three others a look, first come first, none that just tried', async t => {
+  const {root} = ledger(t), {seed, tryIt} = queueOf(t, root)
+  seed({'test:c':{bytes:GiB}})
+  putWaiter(root,HEAD,{reserveGiB:4})
+  const all = [2,3,4,5,6].map(nth)
+  for (const name of all) assert.equal(await tryIt(name,'test:c',4*GiB,[HEAD]),76)
+  const look = () => canStart(root,[HEAD,...all,nth(7)],{free:()=>9*GiB})
+  assert.deepEqual(look(),[...all.slice(0,3),nth(7)])
+  process.env.GATE_PASS_EVERY = '30'
+  assert.equal(await tryIt(all[0],'test:c',4*GiB,[HEAD]),76)
+  assert.deepEqual(look(),[...all.slice(1,4),nth(7)])
+  assert.deepEqual(canStart(root,[HEAD],{free:()=>9*GiB}),[])
+  // An admitted ticket leaves no bid.
+  assert.equal(await tryIt(all[1],'test:c',9*GiB,[HEAD]),0)
+  assert.equal(fs.existsSync(join(waitingDir(root),all[1]+'.bid.json')),false)
+})
+
+test('no --wait-until, the gate entry\'s default wait (acp.47): the head waits for memory for the bound from its first shortfall, then 75', async t => {
+  const {marker,attempt,decisions} = waitFixture(t)
+  const wait = {ms:4000}, kept = () => JSON.parse(fs.readFileSync(marker,'utf8')).softUntil
+  assert.equal(await attempt(4*GiB+99,wait),76)
+  const until = kept()
+  assert.equal(await attempt(4*GiB+99,wait),76)
+  assert.equal(kept(),until,'the clock starts at the first shortfall')
+  await new Promise(resolve => setTimeout(resolve, until - Date.now() + 20))
+  assert.equal(await attempt(4*GiB+99,wait),75)
+  assert.match(decisions.at(-1).reason,/^W needs 0\.01 GiB more; waited \d+ min for memory$/)
+  assert.equal(fs.existsSync(marker),false)
+})
+
+// Real memory beside the working sets. A run reports (peak, now, real peak, real now); heavy-run.ps1 makes the four numbers.
+function measures(t, data) {
+  const {root,read} = ledger(t), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  fs.writeFileSync(file, JSON.stringify({pauses:[], ...data}))
+  const run = (type, bytes, {code = 0, free = 40*GiB, heap = {}, during} = {}) => withMemory(root,type,type,async observe => {
+    const {need, measure, reserved} = [read().active, ...(read().peers ?? [])].findLast(job => job.label === type)
+    run.job = {need:need/GiB, measure, reserved:reserved/GiB}
+    observe(...bytes.map(gib => Math.round(gib*GiB)))
+    await during?.()
+    return code
+  },()=>free,()=>'',undefined,{available:()=>floor+GiB},heap)
+  return {root, read, run}
+}
+const gib = record => record?.bytes / GiB
+test('real memory: an old record books as before until a run of the label is measured anew, then the new one wins at once', async t => {
+  const old = {bytes:25*GiB,label:'old',time:'2026-12-23T18:00:00.000Z',stopped:false}
+  const {read,run} = measures(t,{peaks:{'test:kb':old}})
+  assert.equal(needFor(peakFor(read(),'test:kb')),25*GiB)
+  assert.equal(await run('test:kb',[25,25,9.5,9.5]),0)
+  assert.deepEqual(run.job,{need:25,measure:undefined,reserved:0})
+  // The old measure keeps its own record: never deleted, never compared with the new one.
+  assert.equal(gib(read().peaks['test:kb']),25)
+  assert.equal(read().peaks['test:kb'].measure,undefined)
+  assert.equal(gib(read().realPeaks['test:kb']),9.5)
+  assert.equal(read().realPeaks['test:kb'].measure,'real')
+  assert.equal(needFor(peakFor(read(),'test:kb')),9.5*GiB)
+  assert.equal(await run('test:kb',[24,24,10,10],{free:13.5*GiB}),0,'25 GiB would not fit')
+  assert.deepEqual(run.job,{need:9.5,measure:'real',reserved:0})
+  assert.deepEqual([gib(read().peaks['test:kb']),gib(read().realPeaks['test:kb'])],[24,10])
+  assert.deepEqual(read().runs['test:kb'].map(r => [r.bytes/GiB,r.real/GiB]),[[25,9.5],[24,10]])
+  // A record without the mark is no new record, wherever it stands.
+  assert.equal(needFor(peakFor({peaks:{a:{bytes:9}},realPeaks:{a:{bytes:3}}},'a')),9)
+})
+test('real memory: a running job is compared in the measure it was booked in', async t => {
+  // It uses its whole old booking (8 of 8 GiB), 3 GiB in real memory: nothing more to come, as before. Booked anew at 4 it may take 1.
+  for (const [data,reserved] of [[{peaks:{'test:a':{bytes:8*GiB},'test:b':{bytes:GiB}}},0],
+    [{peaks:{'test:a':{bytes:8*GiB},'test:b':{bytes:GiB}},realPeaks:{'test:a':{bytes:4*GiB,measure:'real'}}},1]]) {
+    const {root,read,run} = measures(t,data)
+    const use = join(root,'.deploy-temp','managed-work','use')
+    assert.equal(await run('test:a',[8,8,3,3],{during: async () => {
+      const file = join(use,read().active.id+'.json'), row = JSON.parse(fs.readFileSync(file,'utf8'))
+      fs.writeFileSync(file,JSON.stringify({...row,since:row.since-61000}))
+      assert.equal(await run('test:b',[1,1,1,1]),0)
+    }}),0)
+    assert.equal(run.job.reserved,reserved)
+  }
+})
+test('real memory: a stopped run raises the record it was booked from, and is never the first new one', async t => {
+  const {read,run} = measures(t,{peaks:{'test:a':{bytes:8*GiB}}})
+  assert.equal(await run('test:a',[9,9,3,3],{code:125}),125)
+  assert.equal(read().realPeaks,undefined)
+  assert.equal(needFor(peakFor(read(),'test:a')),Math.ceil(9*GiB*1.1))
+  assert.equal(await run('test:a',[8,8,3,3]),0)
+  assert.equal(needFor(peakFor(read(),'test:a')),3*GiB)
+  // Booked anew, stopped above that: 10% over what it held, and never under the last completed peak.
+  assert.equal(await run('test:a',[9,9,5,5],{code:125}),125)
+  assert.equal(run.job.measure,'real')
+  assert.equal(needFor(peakFor(read(),'test:a')),Math.ceil(5*GiB*1.1))
+  assert.equal(await run('test:a',[2,2,1,1],{code:125}),125)
+  assert.equal(needFor(peakFor(read(),'test:a')),3*GiB)
+  // An unrecognised command that crashed early measured nothing sure, in either measure.
+  const heap = {command:'0123456789'}
+  assert.equal(await run('suite',[0.2,0.2,0.1,0.1],{code:1,heap}),1)
+  assert.deepEqual([read().peaks['suite#0123456789'],read().realPeaks['suite#0123456789']],[undefined,undefined])
+})
+test('real memory: a selection books from the new sets once one covers it, with the same margin', async t => {
+  const within = (files,workers = 0) => ({within:{name:'kb',keys:['test:kb'],files,workers}})
+  const {read,run} = measures(t,{peaks:{'suite@of-kb':{bytes:6*GiB,sets:{'d-3':{bytes:6*GiB,workers:0,files:10}}}}})
+  assert.equal(await run('suite',[6,6,2,2],{heap:within(10)}),0)
+  assert.equal(run.job.need.toFixed(2),'7.80')
+  assert.equal(await run('suite',[6,6,2,2],{heap:within(10)}),0)
+  assert.deepEqual([run.job.need.toFixed(2),run.job.measure],['2.60','real'])
+  // 20 files: no new set covers them, so the old records answer as before (6 GiB, the last part).
+  assert.equal(await run('suite',[6,6,2,2],{heap:within(20)}),0)
+  assert.deepEqual([run.job.need,run.job.measure],[6,undefined])
+  assert.equal(read().peaks['suite@of-kb'].sets['d-3'].bytes,6*GiB)
+})
+test('real memory: what no new record measures is planned from the old records, exactly as before', () => {
+  const real = bytes => ({bytes,measure:'real'}), row = {procs:4,files:4,dirs:['scripts']}
+  const peaks = {'typescript':{bytes:1.5*GiB},'test:x':{bytes:5*GiB},'node-test:scripts#aaaaaaaaaa':{bytes:GiB,row:{procs:1,files:1,dirs:['scripts']}}}
+  const small = {'typescript':real(GiB),'test:scenarios':real(GiB),'suite#1111111111':real(MiB),'suite#2222222222':real(MiB),
+    'suite#3333333333':real(MiB),'node-test:scripts#bbbbbbbbbb':real(MiB)}
+  for (const [key,at] of [['typescript@whole'],['test:scenarios'],['test:x'],['node-test:scripts#cccccccccc',row],['test:never']])
+    assert.deepEqual(peakFor({peaks,realPeaks:small},key,at),peakFor({peaks},key,at),key)
+  assert.equal(peakFor({peaks,realPeaks:small},'typescript').bytes,GiB)
+  // A passed run in the new measure replaces a baseline there; a red one after it books no less.
+  assert.equal(peakFor({peaks,realPeaks:small,runs:{'test:scenarios':[{bytes:4*GiB,real:3*GiB}]}},'test:scenarios').bytes,3*GiB)
+  // A new row that covers a new file list sizes it, with the margin.
+  const covered = {...small,'node-test:scripts#dddddddddd':{...real(0.5*GiB),row}}
+  assert.equal(peakFor({peaks,realPeaks:covered},'node-test:scripts#cccccccccc',row).bytes,Math.ceil(0.5*GiB*1.3))
+})

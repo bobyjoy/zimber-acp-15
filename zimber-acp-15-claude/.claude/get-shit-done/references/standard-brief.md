@@ -8,11 +8,13 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 
 1. A gate expected to end within 170 s runs in the foreground; output to files, counts by grep (read-contract section 5). A
    run expected over 170 s starts in the background (rule 2): the harness moves a Bash call over about 180 s to the
-   background anyway. A heavy run (a whole test config, a type check, a build, a browser suite) goes through the project's
+   background anyway. A heavy run (a whole test config, a whole type check, a build, a browser suite) goes through the project's
    gate when it has one (`.planning/ACP-SETUP.md`): it admits a run by its measured memory peak plus a reserve, lets suites
    overlap, runs builds, walks and the slowest full browser-test configs alone, and gives the next turn to the lane closest
    to landing, so fixed memory floors and first-come order no longer apply. Never hold a slot while waiting for something else. Light work
-   (reading, editing, reviewing) never waits for memory or the gate. A quick check never queues behind a long one. A small diagnostic test outside the gate (one file, or a
+   (reading, editing, reviewing) never waits for memory or the gate. A quick check never queues behind a long one: work of about
+   a minute (the changed-files type check, a few test files) goes through the project's light gate (ACP-SETUP), never the queue. Its exit 75 (not started) and 77 (gave way: it held more
+   memory than it booked) are neither green nor red: run it again unchanged, after a second 77 alone or through the gate. A small diagnostic test outside the gate (one file, or a
    light row of at most three) follows the project's no-slot rules (`.planning/ACP-SETUP.md`) word for word, because a
    worker ran three-file checks beside an admitted build. A test-name filter passed through the gate (vitest `-t`) holds no
    `|`, no space and no `[`, `*` or `?`, because the gate's shell globs such an argument and strips its backslashes (a
@@ -76,6 +78,9 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     long test run for the executor or the coordinator instead of waiting for it. The
     coordinator measures it with `node scripts/framework/usage.mjs --context` on the helper's transcript or, for a
     background helper, its harness task-output file (`<id>.output`).
+    End runs: when only the plan's end tests are left, do not wait for them. Commit, write the list (`tree=`, `label=`, `name :: command`
+    lines; the head of `scripts/codex-acp/end-batch.mjs` shows the form) and hand back with `END RUNS: <path>`. The coordinator
+    runs the list in the background, and only a red gets a small fresh helper.
 
 ## Tests and orders
 
