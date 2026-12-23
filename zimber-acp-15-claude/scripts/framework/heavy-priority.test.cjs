@@ -635,6 +635,24 @@ test('track-land: a run with 2 rows left goes before one with 20 left, though it
   assert.match(status(root).reason,/^track-land run of lane 738 /) // the first of the tied runs moves; the tie keeps arrival
 })
 
+// A run files one row at a time, so each of its 38 rows joined the end of the queue behind every small lane
+// test that arrived while the row before it ran. A row keeps the place its run took when it started (at in plan.json).
+test('track-land: a later row goes before tickets that arrived after its run started, never before earlier ones',t=>{
+  const {add,order,run,verdict,root}=tracked(t)
+  const long=run('631','a'.repeat(40),20)
+  const early=add('644-sync-scenarios',1), late=add('658-02-after-node',2), row=add(long.label(3),3)
+  const started=at=>writeFileSync(long.plan,JSON.stringify({...JSON.parse(readFileSync(long.plan,'utf8')),at}))
+  assert.deepEqual(order(),[early,late,row]) // a plan without a start time: arrival, as before
+  const ms=name=>Number(/^\d{13}/.exec(name)[0])
+  assert.ok(ms(early)<ms(late))
+  started(new Date(ms(early)).toISOString())
+  assert.deepEqual(order(),[early,row,late])
+  assert.equal(status(root).order,'priority')
+  assert.equal(verdict(row),'track-land: 17 of 20 rows left')
+  started('not a time')
+  assert.deepEqual(order(),[early,late,row])
+})
+
 test('track-land: a run whose plan cannot be read is not ranked, says why and never throws; arrival order stands',t=>{
   const {add,order,run,card,verdict,root}=tracked(t)
   const a=run('731','a'.repeat(40),20), b=run('738','b'.repeat(40),20)

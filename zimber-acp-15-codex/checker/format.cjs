@@ -1,5 +1,6 @@
 'use strict'
 const {read,own,repo,digest,ms}=require('./collect.cjs')
+const S=require('./settings.cjs')
 const ref='.claude/get-shit-done/references/peer-monitor.md'
 function format(){
  const b=read(own('BRIEF.md')).trim(),p=read(repo+'/'+ref),next=read(own('NEXT-CHECK.md'))
@@ -9,22 +10,24 @@ function format(){
  return {revision:Number(b.match(/revision (\d+)/)?.[1]||1),brief:digest(b),rules:digest(p),priorList:next?digest(next):null,dig,acp,
    instruction:b.split('\n').filter(x=>/^(Only major issues|Include Good)/.test(x)).join(' ')}
 }
-const measures={restart:'first input tokens after compaction',reads:'reads of one file per chat in 30 minutes',start:'initial helper input tokens',peak:'peak helper input tokens',input:'coordinator input tokens per hour',stall:'minutes since the last coordinator write',disk:'GiB below the free disk floor'}
-function measure(k,r){return measures[k]||r.measure}
+const measures={restart:'first input tokens after compaction',reads:'reads of one file per chat in one check',start:'initial helper input tokens',peak:'peak helper input tokens',input:'coordinator input tokens per hour',stall:'minutes since the last coordinator write',disk:'GiB below the free disk floor',
+ queueIdle:'minutes with nothing running while work waited',queueAlone:'minutes with one job alone while others waited and memory was free',
+ queueRepeat:'jobs waiting beside the same label',queueEmpty:'jobs that ran no test'}
+function measure(k,r){return k.startsWith('joinClock')?'minutes qualified work waits without a landing':measures[k]||r.measure}
 function goal(k,r){
- if(k==='disk')return 'Free disk space stays at or above '+require('./settings.cjs').limits.diskFloorGiB+' GiB.'
+ if(k==='disk')return 'Free disk space stays at or above '+S.limits.diskFloorGiB+' GiB.'
  return 'Keep '+measure(k,r)+' at or below '+(r.target??r.max)+'.'
 }
 function benchmark(s,a){
  const mins=Math.round((ms(s.through)-ms(s.from))/60000)
- const complete=mins>=28&&mins<=32&&!a.sample.capped
+ const complete=Math.abs(mins-S.everyMinutes)<=Math.max(2,S.everyMinutes*0.07)&&!a.sample.capped
  return {commitsHour:s.flow.codeCommitsHour,coordinatorInput:complete?a.sample.input:null,watcherMin:s.flow.selfTick.ageMin,alarms:Object.keys(a.problems),at:s.through}
 }
 function effects(start,after,key){
  if(!start||!after)return 'No comparable baseline yet.'
  const pair=(a,b)=>(a??'unknown')+' to '+(b??'unknown')
  const newFlags=after.alarms.filter(x=>x!==key&&!start.alarms.includes(x))
- return 'Code commits/h '+pair(start.commitsHour,after.commitsHour)+', coordinator input/30 min '+pair(start.coordinatorInput,after.coordinatorInput)+', tick age in minutes '+pair(start.watcherMin,after.watcherMin)+'. New flags to verify '+(newFlags.join(', ')||'none')+'.'
+ return 'Code commits/h '+pair(start.commitsHour,after.commitsHour)+', coordinator input/'+S.everyMinutes+' min '+pair(start.coordinatorInput,after.coordinatorInput)+', tick age in minutes '+pair(start.watcherMin,after.watcherMin)+'. New flags to verify '+(newFlags.join(', ')||'none')+'.'
 }
 function tracker(t,pace,when){
  const out=['# Peer follow-up · '+when,'','Code commits per hour across all branches '+pace.commitsHour+'. Compare like windows. Concurrent changes alone do not prove harm.']

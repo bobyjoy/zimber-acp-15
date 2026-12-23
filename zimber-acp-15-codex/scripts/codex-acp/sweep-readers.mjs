@@ -46,10 +46,15 @@ function parse(file,text) {
   return tree
 }
 
-function properties(node,allowed) {
+function properties(node,allowed,short=[]) {
   if (!node || !ts.isObjectLiteralExpression(node)) throw Error('nonliteral config')
   const result=Object.create(null)
   for (const p of node.properties) {
+    // A shorthand (env,) only where the caller names it: the reach grammar's env constant.
+    if (ts.isShorthandPropertyAssignment(p) && short.includes(p.name.text) && !p.objectAssignmentInitializer && !(p.name.text in result)) {
+      result[p.name.text]=p.name
+      continue
+    }
     if (!ts.isPropertyAssignment(p) || !allowed.includes(p.name.text) || p.name.text in result)
       throw Error('unknown config option')
     result[p.name.text]=p.initializer
@@ -57,21 +62,65 @@ function properties(node,allowed) {
   return result
 }
 
-function selection(config,text) {
-  const statements=[...parse(config,text).statements],last=statements.pop()
-  if (!last || !ts.isExportAssignment(last) || !ts.isCallExpression(last.expression) ||
-      last.expression.expression.getText()!=='defineConfig' || last.expression.arguments.length!==1)
+// The extra shapes only the landing's reach selection reads (wide): the config held in a const and
+// extended by config.test!.include!.push lines before export default config, and env constants filled
+// by vite's loadEnv. Each is matched whole; any other statement still refuses the config.
+const envRead=/^process\.env\.[A-Z_][A-Z0-9_]*===$/
+function envCondition(node,flags) {
+  if (ts.isIdentifier(node)) return flags.has(node.text)
+  if (!ts.isBinaryExpression(node)) return false
+  if (node.operatorToken.kind===ts.SyntaxKind.BarBarToken)
+    return envCondition(node.left,flags) && envCondition(node.right,flags)
+  return envRead.test(node.left.getText()+node.operatorToken.getText()) && ts.isStringLiteral(node.right)
+}
+function wideShape(statements,last) {
+  const flags=new Set(), envs=new Set(), imports=[], pushed=[]
+  let call=last.expression, name=null
+  for (const node of statements) {
+    if (ts.isImportDeclaration(node) && !name && !flags.size && !envs.size) { imports.push(node); continue }
+    if (ts.isVariableStatement(node) && !name && !node.modifiers && node.declarationList.flags&ts.NodeFlags.Const &&
+        node.declarationList.declarations.length===1) {
+      const {name:id,type,initializer:value}=node.declarationList.declarations[0]
+      if (ts.isIdentifier(id) && !type && value && !flags.has(id.text) && !envs.has(id.text)) {
+        if (ts.isCallExpression(value) && value.expression.getText()==='defineConfig') { name=id.text; call=value; continue }
+        if (ts.isConditionalExpression(value) && envCondition(value.condition,flags) &&
+            value.whenTrue.getText()==="loadEnv('development', __dirname, '')" && value.whenFalse.getText()==='{}') {
+          envs.add(id.text); continue
+        }
+        if (envCondition(value,flags)) { flags.add(id.text); continue }
+      }
+    }
+    if (name && ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) &&
+        node.expression.expression.getText()===name+'.test!.include!.push' && node.expression.arguments.length) {
+      pushed.push(...node.expression.arguments); continue
+    }
     throw Error('dynamic config')
-  const imports=statements.map(node=>{
+  }
+  if (name && (!ts.isIdentifier(call=last.expression) || call.text!==name)) throw Error('dynamic config')
+  if (name) call=statements.find(n=>ts.isVariableStatement(n) && n.declarationList.declarations[0].name.text===name)
+    .declarationList.declarations[0].initializer
+  return {call,imports,pushed,envs}
+}
+
+function selection(config,text,wide=false) {
+  const statements=[...parse(config,text).statements],last=statements.pop()
+  if (!last || !ts.isExportAssignment(last)) throw Error('dynamic config')
+  const shape=wide ? wideShape(statements,last) : {call:last.expression,imports:statements,pushed:[],envs:new Set()}
+  if (!ts.isCallExpression(shape.call) || shape.call.expression.getText()!=='defineConfig' || shape.call.arguments.length!==1)
+    throw Error('dynamic config')
+  const imports=shape.imports.map(node=>{
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) throw Error('config imports')
     return node.importClause?.getText().replace(/\s/g,'')+' '+node.moduleSpecifier.text
   })
   if (!imports.includes('{defineConfig} vitest/config') ||
-      imports.some(s=>!['{defineConfig} vitest/config','path node:path'].includes(s))) throw Error('config imports')
-  const {test,resolve}=properties(last.expression.arguments[0],['test','resolve'])
-  const {environment,include,testTimeout,fileParallelism,pool,execArgv}=properties(test,
-    ['environment','include','testTimeout','fileParallelism','pool','execArgv'])
-  if (!environment || !ts.isStringLiteral(environment) || environment.text!=='node' ||
+      imports.some(s=>!['{defineConfig} vitest/config','path node:path',...(wide ? ['{loadEnv} vite'] : [])].includes(s)))
+    throw Error('config imports')
+  const {test,resolve}=properties(shape.call.arguments[0],['test','resolve'])
+  const {environment,include,testTimeout,fileParallelism,pool,execArgv,exclude,env,hookTimeout}=properties(test,
+    ['environment','include','testTimeout','fileParallelism','pool','execArgv',...(wide ? ['exclude','env','hookTimeout'] : [])],wide ? ['env'] : [])
+  if (env && !(ts.isIdentifier(env) && shape.envs.has(env.text)) || hookTimeout && !ts.isNumericLiteral(hookTimeout) ||
+      exclude && !ts.isArrayLiteralExpression(exclude) ||
+      !environment || !ts.isStringLiteral(environment) || environment.text!=='node' ||
       testTimeout && !ts.isNumericLiteral(testTimeout) ||
       pool && (!ts.isStringLiteral(pool) || pool.text!=='forks') ||
       fileParallelism && !['true','false'].includes(fileParallelism.getText()) ||
@@ -92,7 +141,7 @@ function selection(config,text) {
       aliases.set(name,target)
     }
   }
-  const globs=include.elements.map(e=>{
+  const glob=(e,flags)=>{
     if (!ts.isStringLiteral(e) || !/^[\w./*-]+$/.test(e.text) || e.text.includes('..') ||
         e.text.startsWith('/') || e.text.includes('//') || e.text.includes('***'))
       throw Error('unknown selection')
@@ -103,12 +152,19 @@ function selection(config,text) {
       if (part.includes('**')) throw Error('unknown glob')
       return part.replaceAll('.','\\.').replaceAll('*','[^/]*')+(i===all.length-1?'':'/')
     }).join('')
-    return new RegExp('^'+pattern+'$','i')
-  })
-  return {globs,aliases}
+    return new RegExp('^'+pattern+'$',flags)
+  }
+  const globs=[...include.elements,...shape.pushed].map(e=>glob(e,'i'))
+  if (!exclude) return {globs,aliases}
+  // Case-sensitive: an exclude that matches too little only runs a file more.
+  const out=exclude.elements.map(e=>ts.isStringLiteral(e) && e.text==='**/node_modules/**' ? /(?:^|\/)node_modules\// : glob(e,''))
+  return {globs:globs.map(g=>({test:file=>g.test(file) && !out.some(x=>x.test(file))})),aliases}
 }
 // The include grammar alone, for tools that map a set to its test files.
 export const includeGlobs=(config,text)=>selection(config,text).globs
+// The wider grammar of the landing's lenient reach only. The strict carries (inspectReaders, the
+// strict survey of a landing that keeps earlier passes) keep includeGlobs.
+export const reachGlobs=(config,text)=>selection(config,text,true).globs
 
 // Limit external imports to modules whose tested surface has no project-file
 // discovery. Unknown packages, subprocesses, globbing and indirect fs calls run.
@@ -651,11 +707,22 @@ function prepare(ctx,roots) {
   }
 }
 
+// acp.39: files whose run-time paths a person proved bounded, each at one exact blob. At another blob the entry is ignored and the
+// file is cannot-judge again. clears names the reasons it answers: any other reason of the file, and every reason of another file,
+// stays. root is a folder name: the file's reads lie in such a folder at the tree root or beside one of the file's parent folders.
+// To renew one after an edit: read every path the file can open, and every caller that passes it one, then store the new blob.
+// Empty in this package. An entry looks like this (values made up):
+//   {file:'src/render/fonts.ts',blob:'<the 40 characters of git rev-parse HEAD:src/render/fonts.ts>',root:'node_modules',
+//    clears:['fs path known only at run time (existsSync)'],why:'both reads lie in the installed font package; no exported function takes a path'}
+export const BOUNDED_READS=[]
+
 // The reach of many test files at once: path -> {paths, always, why}. paths holds the closure's files, literal read
 // paths and folder prefixes (ending in /); a changed path meets the reach when it equals one or lies under one.
 // strict (for a landing that keeps earlier passes): a child process counts anywhere in the closure, and files lists the closure itself.
-export function fileReaches(root,testFiles,ctx=reachContext(root),{strict=false}={}) {
+export function fileReaches(root,testFiles,ctx=reachContext(root),{strict=false,bounded=BOUNDED_READS}={}) {
   prepare(ctx,testFiles)
+  // The landing's strict carry takes no such entry: it stays the net under a wrong one.
+  const judged=new Map(strict ? [] : bounded.filter(b=>ctx.blob.get(b.file)===b.blob).map(b=>[b.file,b]))
   const result=new Map()
   for (const testFile of testFiles) {
     const seen=new Set(), paths=new Set(), why=[]
@@ -667,7 +734,13 @@ export function fileReaches(root,testFiles,ctx=reachContext(root),{strict=false}
       paths.add(file)
       if (file===testFile) paths.add(path.dirname(file)+'/__snapshots__/')
       const facts=ctx.facts.get(file)
+      const known=judged.get(file)
+      if (known) for (let dir=path.dirname(file);;dir=path.dirname(dir)) {
+        paths.add(path.join(dir,known.root)+'/')
+        if (dir==='.') break
+      }
       for (const reason of facts.always) {
+        if (known?.clears.includes(reason)) continue
         if (file===testFile) why.push(reason)
         else if (strict || !PROCESS_REASONS.has(reason) || TEST_HELPER.test(file)) why.push(reason+' in '+file)
       }

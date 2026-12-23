@@ -5,11 +5,13 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
+const { replaceFile } = require('./heavy-memory.cjs')
 const root = path.resolve(__dirname, '../..')
 const dir = path.join(root, '.deploy-temp/heavy-completions')
 const tools = ['gate-slot.sh','heavy-ticket.cjs','heavy-run.cjs','heavy-run.ps1','heavy-memory.cjs',
   'heavy-priority.cjs','heavy-tsc-changes.cjs','next-16-typecheck.cjs']
 const stamp = () => new Date().toISOString()
+const HOLDS_KEPT = 12
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const active = id => path.join(dir,id+'.gate.running.json')
 const result = id => path.join(dir,id+'.gate.json')
@@ -17,7 +19,7 @@ const read = file => JSON.parse(fs.readFileSync(file,'utf8'))
 function atomic(file,row) {
   const tmp = file+'.'+randomUUID()+'.tmp'
   fs.writeFileSync(tmp,JSON.stringify(row)+'\n',{flag:'wx',flush:true})
-  fs.renameSync(tmp,file)
+  replaceFile(tmp,file)
 }
 
 function snapshot() {
@@ -117,6 +119,15 @@ async function run(id,args) {
     if (row.admittedAt || row.childPid) return
     Object.assign(row,info)
     atomic(file,row)
+  }
+  // The reasons an attempt had to wait, newest last, at most HOLDS_KEPT: one row while the reason stays the same but for its numbers.
+  decision.held = info => {
+    if (row.admittedAt || row.childPid) return
+    const holds = row.holds ??= [], last = holds.at(-1), at = stamp(), plain = why => why.replace(/\d+(\.\d+)?/g,'N')
+    if (last && plain(last.why)===plain(info.why)) Object.assign(last,info,{to:at,times:last.times+1})
+    else holds.push({...info,from:at,to:at,times:1})
+    row.holds = holds.slice(-HOLDS_KEPT)
+    try { atomic(file,row) } catch { /* a reason that cannot be written never fails the job */ }
   }
   let code = 1
   try { code = await require('./heavy-run.cjs').main(args,child,decision,row) }

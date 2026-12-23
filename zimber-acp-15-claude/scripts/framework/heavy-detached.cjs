@@ -18,7 +18,7 @@ const { createHash, randomUUID } = require('node:crypto')
 const { freemem } = require('node:os')
 const { supported, stageKey, reuseCheck, startCheck, certifyCheck } = require('./heavy-evidence.cjs')
 const { linkedGate, nonstart } = require('./heavy-ticket.cjs')
-const { typesRun, heapExhausted, HEAP_CEILING_MIB, OOM_EXIT } = require('./heavy-memory.cjs')
+const { replaceFile, typesRun, heapExhausted, HEAP_CEILING_MIB, OOM_EXIT } = require('./heavy-memory.cjs')
 const root = path.resolve(__dirname, '../..')
 const completions = path.join(root, '.deploy-temp/heavy-completions')
 const ledger = path.join(root, '.planning/workstreams/dev/HEAVY-PAUSES.json')
@@ -39,7 +39,7 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 function atomic(file, data) {
   const tmp = file + '.' + randomUUID() + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', flush: true })
-  fs.renameSync(tmp, file)
+  replaceFile(tmp, file)
 }
 function check(ok) { if (!ok) throw Error('Invalid detached run') }
 

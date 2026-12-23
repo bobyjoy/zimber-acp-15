@@ -15,6 +15,10 @@ const shared=['scripts/check-collaboration-inbox','scripts/codex-collaboration-m
   'scripts/e2e-autotest/walk-requests.','scripts/__tests__/walk-requests.'];
 const executable=/\.(?:[cm]?[jt]s|ps1|sh|py|vbs)$/;
 
+// How many node:test files run at once. The codex-acp tests each build their own temp folder, repository and records
+// and open no port, so three of them run together; any other selection keeps one at a time.
+export const nodeTestConcurrency=files=>'--test-concurrency='+(files.length && files.every(f=>f.startsWith(tools)) ? 3 : 1);
+
 export function isAcpFile(relativePath) {
   if (typeof relativePath!=='string') return false;
   const file=relativePath.replaceAll('\\','/');

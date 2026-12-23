@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
+const { replaceFile } = require('./heavy-memory.cjs')
 const digest = data => createHash('sha256').update(data).digest('hex')
 const check = ok => { if (!ok) throw Error('Incomplete landing evidence') }
 function bytes(file) {
@@ -13,7 +14,7 @@ function bytes(file) {
   return fs.readFileSync(file)
 }
 
-// Examples from the source project: lanes 626 and 617 each had one tracked, full walk script, and realScreens()
+// Examples from the source project: two lanes each had one tracked, full walk script, and realScreens()
 // checks the evidence files those scripts write. Register your own walks and checks here.
 // These two tracked, full walks save evidence of the changed screens. A dry
 // login, a control, a single device or the separate paid routes never qualify.
@@ -171,7 +172,7 @@ const source = ({ id,evidence })=>JSON.stringify({ id,evidence })
 function startCheck(job) {
   const tmp = path.join(job.evidence,'check.tmp')
   fs.writeFileSync(tmp,source(job),{ flag:'wx' })
-  fs.renameSync(tmp,pointer(job))
+  replaceFile(tmp,pointer(job))
 }
 function certifyCheck(job) {
   try {

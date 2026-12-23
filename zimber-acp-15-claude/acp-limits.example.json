@@ -1,5 +1,13 @@
 {
   "transcripts": [],
   "testRows": ".deploy-temp/heavy-completions",
+  "checkReports": null,
+  "contextGuard": {
+    "first": 150000,
+    "step": 40000,
+    "quiet": [
+      "gsd-plan-checker"
+    ]
+  },
   "limits": {}
 }

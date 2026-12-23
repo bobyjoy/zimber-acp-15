@@ -4,12 +4,12 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
-const { withMemory, supervise, diskPlan, jobType, peakFor, needFor, partOf, peakKey } = require('./heavy-memory.cjs')
+const { withMemory, supervise, diskPlan, jobType, peakFor, needFor, partOf, peakKey, noteUse } = require('./heavy-memory.cjs')
 
 const MiB = 1024 ** 2, GiB = 1024 ** 3, floor = 50 * GiB
 const ram = () => 10 * GiB
 test('direct Vitest sweep profiles keep generic suites separate and retain measured needs', async t => {
-  for (const [name,bytes] of [['owner-fixes',1653366784],['user-media',1357430784]]) {
+  for (const [name,bytes] of [['bug-fixes',1653366784],['user-media',1357430784]]) {
     const type = 'vitest:'+name
     const args = ['node','node_modules/vitest/vitest.mjs','run','--config','vitest.'+name+'.config.ts',
       '--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
@@ -197,9 +197,10 @@ test('a worker count is its own peak key: it plans from the default run until me
   assert.equal(peakKey('test:kb',{workers:4}),'test:kb@workers4')
   assert.deepEqual(stageHeap('test:kb',['npm','run','test:kb']),{})
   assert.deepEqual(stageHeap('npm-test:worker-service',['npm','--prefix','worker-service','test','--','--maxWorkers=2']),{workers:2})
-  // The exact owner-fixes sweep keeps its key (always one worker); builds and walks never take a worker part.
-  assert.deepEqual(stageHeap('vitest:owner-fixes',['node','node_modules/vitest/vitest.mjs','--maxWorkers=1']),{})
-  assert.deepEqual(stageHeap('build',['npx','next','build','--maxWorkers=1']),{})
+  // The exact bug-fixes sweep keeps its key (always one worker); builds and walks never take a worker part.
+  assert.deepEqual(stageHeap('vitest:bug-fixes',['node','node_modules/vitest/vitest.mjs','--maxWorkers=1']),{})
+  // Every build command has its own size too (the one key build held a knowledge row's).
+  assert.deepEqual(Object.keys(stageHeap('build',['npx','next','build','--maxWorkers=1'])),['command'])
   assert.equal(workerCount(['npm','run','test:kb']),undefined)
   const {root,read} = ledger(t)
   const data = read()
@@ -449,7 +450,7 @@ test('acp.29: on an idle gate a smaller job that fits passes a nearest-lane wait
     {available:()=>floor+GiB})
   // The nearest lane's waiter needs 8 GiB plus the 4 GiB it keeps alone (12 GiB); test:a needs 100 bytes + 4 GiB.
   putWaiter(root, ahead, {reserveGiB:4})
-  // 20 Dec: nothing measured runs and the head lacks memory: the next ticket that fits runs; the head keeps its marker.
+  // Nothing measured runs and the head lacks memory: the next ticket that fits runs; the head keeps its marker.
   assert.equal(await attempt(12*GiB-1, async () => {
     // While that job runs, another smaller job never passes the nearest lane, however short it is.
     assert.equal(await attempt(12*GiB-1, assert.fail, 'Q'),76)
@@ -606,6 +607,71 @@ test('admission reserves every active peer, releases only the denied job and pre
   assert.equal(state.diskPeaks,undefined)
   assert.equal(state.peaks['test:a'].bytes,400)
   assert.equal(state.peaks['test:b'].bytes,300)
+})
+
+// acp.40. test:a runs, booked at 3 GiB; test:b needs 2 GiB. use: what test:a's monitor last wrote (its age in ms, now and peak in
+// bytes). Returns the exit code of test:b with that much free, and what admission reserved for test:a.
+async function besideUse(t, use, free, needs = [3*GiB, 2*GiB]) {
+  const {root,read} = ledger(t), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), dir = join(root,'.deploy-temp','managed-work','use')
+  fs.writeFileSync(file, JSON.stringify({peaks:{'test:a':{bytes:needs[0]},'test:b':{bytes:needs[1]}},pauses:[]}))
+  const run = (type, fn, bytes) => withMemory(root,type,type,fn,()=>bytes,()=>'',undefined,{available:()=>floor+GiB})
+  let code, reserved
+  assert.equal(await run('test:a', async () => {
+    const id = read().active.id
+    if (use) {
+      noteUse(root,id,{now:use.now,peak:use.peak ?? use.now,since:Date.now()-use.age})
+      const row = JSON.parse(fs.readFileSync(join(dir,id+'.json'),'utf8'))
+      assert.equal(row.id,id)
+      if (use.text !== undefined || use.old) fs.writeFileSync(join(dir,id+'.json'), use.text ?? JSON.stringify({...row,at:row.at-use.old}))
+    }
+    code = await run('test:b', async () => { reserved = read().peers[0].reserved; return 0 }, free)
+    return 0
+  }, 20*GiB), 0)
+  assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], [], 'a job that ended leaves no use file')
+  return {code, reserved}
+}
+test('acp.40: a running job reserves only what it may still take, so its use is not counted twice', async t => {
+  // It uses 2.5 of its 3 GiB: free memory lacks those already, so test:b needs 2 + 0.5 + 4.
+  const use = {now:2.5*GiB, age:61000}
+  assert.deepEqual(await besideUse(t,use,6.5*GiB),{code:0,reserved:0.5*GiB})
+  assert.equal((await besideUse(t,use,6.5*GiB-1)).code,76)
+  // Exactly its booking: nothing more to come, never below zero.
+  assert.deepEqual(await besideUse(t,{now:3*GiB,age:61000},6*GiB),{code:0,reserved:0})
+  // It fell back from its peak: it may climb there again.
+  assert.deepEqual(await besideUse(t,{now:GiB,peak:3*GiB,age:61000},8*GiB),{code:0,reserved:2*GiB})
+  assert.equal((await besideUse(t,{now:GiB,peak:3*GiB,age:61000},8*GiB-1)).code,76)
+})
+test('acp.40: the whole booking stays for a young job and for a use that is missing, old or unreadable', async t => {
+  for (const use of [undefined, {now:2.5*GiB,age:55000}, {now:2.5*GiB,age:61000,old:11000}, {now:2.5*GiB,age:61000,text:'{"id":'},
+    {now:2.5*GiB,age:61000,text:'{}'}, {now:0,age:61000}, {now:NaN,age:61000}]) {
+    assert.equal((await besideUse(t,use,9*GiB-1)).code,76,JSON.stringify(use))
+    assert.deepEqual(await besideUse(t,use,9*GiB),{code:0,reserved:3*GiB},JSON.stringify(use))
+  }
+})
+test('acp.40: a job that used more than it was booked at keeps its whole booking (723-06-n2: 2.29 GiB booked, 5.48 used)', async t => {
+  const booked = Math.round(2.29*GiB), needs = [booked, 2*GiB]
+  for (const now of [5.48, 2.4, 1].map(gib => Math.round(gib*GiB))) {
+    const use = {now, peak:Math.round(5.48*GiB), age:600000}
+    assert.equal((await besideUse(t,use,booked+6*GiB-1,needs)).code,76)
+    assert.deepEqual(await besideUse(t,use,booked+6*GiB,needs),{code:0,reserved:booked})
+  }
+})
+test('acp.40: the monitor writes what the job uses now for the others, and its peak stays the ledger record', async t => {
+  const {root,read} = ledger(t), dir = join(root,'.deploy-temp','managed-work','use')
+  assert.equal(await withMemory(root,'A','test:a',async observe => {
+    observe(300,250)
+    const name = read().active.id+'.json'
+    assert.deepEqual(fs.readdirSync(dir),[name])
+    const row = JSON.parse(fs.readFileSync(join(dir,name),'utf8'))
+    assert.equal(row.now,250)
+    assert.equal(row.peak,300)
+    assert.ok(Date.now()-row.since < 5000 && Date.now()-row.at < 5000)
+    observe(400,100) // within the same second: the peak counts, no second write
+    assert.equal(JSON.parse(fs.readFileSync(join(dir,name),'utf8')).now,250)
+    return 0
+  },ram,()=>'',undefined,{available:()=>floor+GiB}),0)
+  assert.equal(read().peaks['test:a'].bytes,400)
+  assert.deepEqual(fs.readdirSync(dir),[])
 })
 
 test('after a helper pause recheck disk under admission and automatically resume even on statfs error', async t => {
@@ -818,8 +884,8 @@ test('a stopped run never lowers its key below the last completed peak; a larger
   assert.equal(needFor({bytes:1000, stopped:true}), 1100)
 })
 
-test('acp.26: a 4-digit landing lane (9900) types the owner-fixes and user-media batch rows like a 3-digit lane', () => {
-  for (const name of ['owner-fixes','user-media']) {
+test('acp.26: a 4-digit landing lane (9900) types the bug-fixes and user-media batch rows like a 3-digit lane', () => {
+  for (const name of ['bug-fixes','user-media']) {
     const args = ['node','node_modules/vitest/vitest.mjs','run','--config','vitest.'+name+'.config.ts',
       '--no-cache','--allowOnly=false','--maxWorkers=1','--testTimeout=240000','--reporter=default','--reporter=json']
     for (const lane of ['701','9900']) {
@@ -1001,7 +1067,7 @@ test('acp.30: the head marks itself only while measured suites block it, and dro
   },head),0)
 })
 
-test('acp.30 P1: a node:test row keys by its folder in the tree and its arguments; e2e, walk, build or watch rows do not', t => {
+test('acp.30 P1: a node:test row keys by its folder in the tree and its arguments; e2e, walk, build or watch commands do not', t => {
   const { nodeTestKey } = require('./heavy-memory.cjs')
   const tree = fs.mkdtempSync(join(tmpdir(), 'node-test-key-'))
   t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
@@ -1017,8 +1083,8 @@ test('acp.30 P1: a node:test row keys by its folder in the tree and its argument
   assert.notEqual(jobType(false,[...row,'--test-concurrency=1'],{},join(tree,'service-a')),keyA)
   assert.match(jobType(false,['node','--test','--test-concurrency=1','scripts/framework/heavy-tsc-changes.test.cjs'],{},tree),
     /^node-test:\.#[0-9a-f]{10}$/)
-  for (const other of [['node','--test','tests/e2e/a.test.mjs'],['node','--test','--watch','a.test.mjs'],
-    ['node','--test','landing-build.test.cjs'],['node','a.test.mjs'],['bash','-c','node --test a.test.mjs']])
+  for (const other of [['node','--test','tests/e2e/*.test.mjs'],['node','--test','--watch','a.test.mjs'],
+    ['node','a.test.mjs'],['bash','-c','node --test a.test.mjs']])
     assert.equal(nodeTestKey(other,tree),undefined,other.join(' '))
 })
 
@@ -1132,12 +1198,31 @@ test('acp.30 review 4: only exit 0 runs join a key run-time history', async t =>
   assert.equal(read().runs['test:c'].length,4)
 })
 
+test('23 Dec: a short file name is a selection of its config, and one worker never books more than the default run', async t => {
+  const pick = (...more) => partOf(['npx','vitest','run','--config','vitest.drafts.config.ts','--maxWorkers=1',...more,'--reporter=json'])
+  const short = pick('gate-slot-no-such-file', 'src/a.test.ts')
+  assert.deepEqual([short.name, short.files, short.workers], ['drafts', 2, 1], 'a name that matches nothing counts as one file')
+  assert.equal(peakKey('suite', { within: short }), 'suite@of-drafts')
+  assert.equal(partOf(['npx','vitest','run','--config','vitest.drafts.config.ts','-t','x']), undefined, 'a test name filter is not a file')
+  const go = async peaks => {
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let need
+    await withMemory(root,'one','test:c',() => { need = read().active.need; return 0 },() => 12*GiB,() => '',undefined,{available:() => floor+GiB},{workers:1})
+    return need
+  }
+  const one = { bytes: 5*GiB, label: 'one worker' }
+  assert.equal(await go({ 'test:c@workers1': one, 'test:c': { bytes: 3*GiB, label: 'all' } }), 3*GiB)
+  assert.equal(await go({ 'test:c@workers1': one, 'test:c': { bytes: 3*GiB, stopped: true, label: 'all' } }), 5*GiB, 'a stopped default run bounds nothing')
+  assert.equal(await go({ 'test:c@workers1': one, 'test:c': { bytes: 6*GiB, label: 'all' } }), 5*GiB)
+})
+
 test('some files of a config plan from its whole measured peak, never from whatever generic job ran last', async t => {
   const scripts = { 'test:small': 'vitest run --config vitest.small.config.ts' }
   const part = (...more) => ['npx.cmd','vitest','run','--config','vitest.drafts.config.ts','src/a.test.ts','src/b.test.tsx',...more]
-  assert.deepEqual(partOf(part('--reporter=json')), { name: 'drafts', keys: ['vitest:drafts@default'] })
+  assert.deepEqual(partOf(part('--reporter=json')), { name: 'drafts', files: 2, workers: 0, keys: ['vitest:drafts@default'] })
   assert.deepEqual(partOf(part('--maxWorkers=1').map(a => a.replace('drafts','small')), scripts).keys,
-    ['test:small@workers1','vitest:small@workers1','test:small','vitest:small@default'])
+    ['test:small@workers1','vitest:small','test:small','vitest:small@default'])
   for (const other of [['npx.cmd','vitest','run','--config','vitest.drafts.config.ts'],part('--watch'),part('--pool=forks'),part('-t','x'),
     ['node','scripts/x.mjs','src/a.test.ts'],['npx.cmd','vitest','run','src/a.test.ts']]) assert.equal(partOf(other), undefined, other.join(' '))
   const within = partOf(part()), key = peakKey('suite', { within }); assert.equal(key, 'suite@of-drafts')
@@ -1181,12 +1266,20 @@ test('a node:test row may name a watch unit file; a new file list plans from its
   const key = (...files) => nodeTestKey(['node','--test','--test-concurrency=1',...files])
   assert.match(key('scripts/codex-acp/capacity-watch.test.mjs','scripts/framework/tick-watch.test.mjs'), /^node-test:/)
   assert.equal(key('--watch','scripts/a.test.mjs'), undefined)
-  assert.equal(key('scripts/e2e/a-e2e.test.mjs'), undefined)
-  assert.equal(key('scripts/landing-build.test.cjs'), undefined)
+  // Were undefined. Every word counts only in the command, never in the name of a listed file.
+  assert.match(key('scripts/e2e/a-e2e.test.mjs'), /^node-test:/)
+  assert.match(key('scripts/landing-build.test.cjs'), /^node-test:/)
+  assert.equal(key('scripts/e2e/*.test.mjs'), undefined, 'a glob names a group, not a file')
   const data = { peaks: { 'node-test:.#aaaaaaaaaa': { bytes: 500 }, 'node-test:.#bbbbbbbbbb': { bytes: 900 }, 'node-test:sub#cccccccccc': { bytes: 5000 } } }
   assert.equal(needFor(peakFor(data,'node-test:.#dddddddddd')), 900)
   assert.equal(needFor(peakFor(data,'node-test:.#aaaaaaaaaa')), 500)
-  assert.equal(needFor(peakFor(data,'node-test:other#dddddddddd')), 0)
+  // A folder with nothing measured books a guess, so it always has a size, and never a stranger's.
+  data.peaks['npm-test:sub'] = { bytes: 7000 }
+  data.peaks['test:scenarios'] = { bytes: 9000 }
+  assert.equal(needFor(peakFor(data,'node-test:other#dddddddddd')), 2.5*GiB)
+  assert.equal(needFor(peakFor({ peaks: {} },'node-test:other#dddddddddd')), 2.5*GiB)
+  data.peaks['npm-test:other'] = { bytes: 3000 }
+  assert.equal(needFor(peakFor(data,'node-test:other#dddddddddd')), 3000, 'its own package suite')
 })
 
 test('files of one config are a suite whatever their names say', () => {
@@ -1204,4 +1297,405 @@ test('a suite never plans the disk growth of other work beside it; a build or wa
   assert.equal(growth('test:kb'), 200 * 1024 ** 2)
   assert.equal(growth('build-compile'), 3 * GiB)
   assert.equal(growth('test:kb:e2e'), 3 * GiB)
+})
+
+// A selection of a config books its own measured peak, not the whole config's (bug-fixes 5.86 GiB booked, 0.46 used).
+function selections(t, peaks = { 'vitest:drafts@default': { bytes: 5*GiB, label: 'whole drafts' } }) {
+  const { root, read } = ledger(t); const data = read(); data.peaks = { ...peaks }
+  fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+  const run = async (files, { used = GiB/2, code = 0, workers, free = 20*GiB } = {}) => {
+    const args = ['npx.cmd','vitest','run','--config','vitest.drafts.config.ts',
+      ...Array.from({length:files}, (_, i) => 'src/f' + i + '.test.ts'), ...(workers ? ['--maxWorkers=1'] : [])]
+    let need
+    const exit = await withMemory(root,'part','suite',sample => { need = read().active.need; sample(used); return code },
+      () => free,() => '',undefined,{available:() => floor+GiB},{within: partOf(args)})
+    return { exit, need }
+  }
+  return { run, read }
+}
+test('a selection plans from measured selections of its config: up to 1.5 times the files, times 1.3, never over the whole', async t => {
+  const { run } = selections(t)
+  assert.equal((await run(10, { used: GiB })).need, 5*GiB, 'no record: the whole peak')
+  assert.equal((await run(10)).need, Math.ceil(GiB*1.3))
+  assert.equal((await run(15)).need, Math.ceil(GiB*1.3), '1.5 times a recorded count is covered by the larger peak kept')
+  assert.equal((await run(30)).need, 5*GiB, 'more files than any record covers: the whole peak')
+  // Was: 5 GiB, another worker flag is another record. Measured: one worker never needs more than the many-worker run of as many files.
+  assert.equal((await run(10, { workers: 1 })).need, Math.ceil(GiB*1.3), 'one worker: bounded by the default record')
+  assert.equal((await run(10, { workers: 1 })).need, Math.ceil(GiB/2*1.3), 'its own record once it has one')
+})
+test('a default selection never books from a one-worker record', async t => {
+  const { run } = selections(t)
+  await run(10, { workers: 1 })
+  assert.equal((await run(10)).need, 5*GiB)
+})
+test('a selection record never books more than the whole config', async t => {
+  const { run } = selections(t)
+  await run(4, { used: 4.5*GiB })
+  assert.equal((await run(4)).need, 5*GiB)
+})
+test('the largest peak per doubling of the file count is kept, and a smaller run never lowers it', async t => {
+  const { run, read } = selections(t)
+  await run(9, { used: GiB })
+  await run(15)
+  for (const n of [1, 2, 3]) await run(n)
+  const sets = read().peaks['suite@of-drafts'].sets
+  assert.ok(Object.keys(sets).length <= 3, JSON.stringify(sets))
+  assert.equal((await run(9)).need, Math.ceil(GiB*1.3))
+  assert.equal((await run(22)).need, Math.ceil(GiB*1.3), 'the bucket covers its largest count, 15')
+})
+test('a selection the guard stopped raises its record', async t => {
+  const { run } = selections(t)
+  await run(10, { used: GiB })
+  await run(10, { used: GiB/2 })
+  const before = (await run(10, { used: GiB/4, code: 125 })).need
+  assert.equal(before, Math.ceil(GiB*1.3))
+  const after = (await run(10)).need
+  assert.ok(after >= Math.ceil(before*1.1), after + ' after a stop at ' + before)
+})
+test('a stopped selection with no record never books less than it was planned at', async t => {
+  const { run } = selections(t)
+  await run(10, { used: GiB/4, code: 125 })
+  assert.equal((await run(10)).need, 5*GiB)
+})
+test('an old selection record without a file count is not trusted', async t => {
+  const { run } = selections(t, { 'vitest:drafts@default': { bytes: 5*GiB, label: 'whole' }, 'suite@of-drafts': { bytes: GiB, label: 'old' } })
+  assert.equal((await run(2)).need, 5*GiB)
+})
+
+// A ticket without --wait-until that lacks memory leaves the memory-wait marker too.
+test('no --wait-until: a ticket short of memory leaves a marker a smaller job passes; refusing is unchanged', async t => {
+  const { root, gate, marker, attempt } = waitFixture(t)
+  putWaiter(root, 'unused')
+  await withMemory(root,'peer','test:b',async () => {
+    gate.ready = () => true
+    assert.equal(await attempt(4*GiB+99,{}),76)
+    const row = JSON.parse(fs.readFileSync(marker,'utf8'))
+    assert.equal(row.need,100)
+    const small = { name:'1797354600000000001-5353', ready:()=>false, pass:()=>[gate.name], nearest:()=>undefined, enter(){} }
+    const data = JSON.parse(fs.readFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),'utf8'))
+    data.peaks['test:c'] = { bytes: 50 }
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    assert.equal(await withMemory(root,'c','test:c',async () => 0,()=>4*GiB+300,()=>'',small,{available:()=>floor+GiB}),0)
+    return 0
+  },()=>10*GiB,()=>'',undefined,{available:()=>floor+GiB})
+  // Alone and still short: refused at once, as before, and the marker goes.
+  assert.equal(await attempt(4*GiB+99,{}),75)
+  assert.equal(fs.existsSync(marker),false)
+})
+test('no --wait-until: a ticket that waits for jobs it cannot share leaves no marker', async t => {
+  const { root, gate, marker, attempt } = waitFixture(t)
+  const data = JSON.parse(fs.readFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),'utf8'))
+  data.peaks.build = { bytes: 100 }
+  fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+  await withMemory(root,'b','build',async () => {
+    gate.ready = () => true
+    assert.equal(await attempt(4*GiB+99,{}),76)
+    assert.equal(fs.existsSync(marker),false)
+    return 0
+  },()=>10*GiB,()=>'',undefined,{available:()=>floor+GiB})
+})
+
+test('23 Dec (C): an unmeasured node:test row of a package folder plans from the package suite peak and shares', async t => {
+  const tree = fs.mkdtempSync(join(tmpdir(), 'node-row-')); t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git')); fs.mkdirSync(join(tree,'service-a','motion'),{recursive:true})
+  const row = jobType(false, ['node','--test','--test-concurrency=1','test/a.test.mjs'], {}, join(tree,'service-a','motion'))
+  assert.match(row, /^node-test:service-a\/motion#/)
+  const go = async peaks => {
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let seen
+    await withMemory(root,'row',row,() => { seen = read().active; return 0 },() => 20*GiB,() => '',undefined,{available:() => floor+GiB})
+    return [seen.need, seen.shared]
+  }
+  assert.deepEqual(await go({ 'npm-test:service-a/motion': { bytes: 2*GiB, label: 'motion' } }), [2*GiB, true])
+  const folder = 'node-test:service-a/motion#0000000000'
+  assert.deepEqual(await go({ [folder]: { bytes: GiB, label: 'row' }, 'npm-test:service-a/motion': { bytes: 2*GiB, label: 'motion' } }),
+    [GiB, true], 'a measured row of the folder comes first')
+  assert.deepEqual(await go({ 'npm-test:service-a': { bytes: 2*GiB, label: 'other package' } }), [2.5*GiB, false],
+    'another package never sizes it: a guess, alone')
+  assert.deepEqual(await go({}), [2.5*GiB, false])
+})
+
+// One node row of 4.01 GiB sized every new small file list of its folder.
+test('23 Dec: a new node:test selection books from measured rows of the same test folders; one heavy row never sizes the rest', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const tree = fs.mkdtempSync(join(tmpdir(), 'node-dirs-')); t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git')); fs.mkdirSync(join(tree,'pkg'))
+  const { root, read } = ledger(t), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const go = async (dir, names, { used = GiB/2, code = 0, cwd = tree, flags = ['--test-concurrency=1'] } = {}) => {
+    const args = ['node','--test',...flags,...names.split(' ').map(n => (dir ? dir + '/' : '') + n + '.test.mjs')], type = jobType(false, args, {}, cwd)
+    let need
+    await withMemory(root,'row',type,sample => { need = read().active.need; sample(used); return code },() => 90*GiB,() => '',undefined,
+      {available:() => floor+GiB},stageHeap(type,args,cwd))
+    return need / GiB
+  }
+  const near = (value, want, why) => assert.ok(Math.abs(value - want) < 1e-6, why + ': ' + value + ' not ' + want)
+  await go('heavy','a b c',{ used: 4*GiB })
+  near(await go('light','a b'), 4*1.3, 'nothing of this test folder yet: the rows of the package')
+  near(await go('light','c d'), 0.5*1.3, 'the rows of its own test folder')
+  near(await go('light','c e f'), 0.5*1.3, 'three files are covered by a row of two')
+  near(await go('light','c e f g h i j'), 4*1.3, 'seven files are not')
+  near(await go('heavy','a b d'), 4*1.3, 'a heavy folder stays heavy')
+  near(await go('test','a',{ cwd: join(tree,'pkg'), used: 2*GiB }), 0.5*1.3, 'the first row of a package: the typical row')
+  near(await go('pkg/test','b'), 2*1.3, 'the same folder from the tree root')
+  near(await go('light','x y',{ flags: [] }), 4, 'two processes at once are not covered by one at a time')
+  // A stopped row sizes its own list again, never another one. It sized its whole folder.
+  await go('light','q r',{ code: 125, used: 3*GiB })
+  near(await go('light','s t'), 0.5*1.3, 'the completed rows of the folder')
+  near(await go('light','q r'), 3*1.1, 'its own list keeps the stop')
+  // A run that measured nothing sizes no other: an early crash, or a guard stop before it grew.
+  await go('crash','a',{ code: 1, used: GiB/100 })
+  assert.ok(await go('crash','b') > 0.1, 'an early crash')
+  await go('crash','b',{ code: 1, used: GiB/100 })
+  near(await go('crash','c'), 0.5*1.3, 'a crash never lowers a completed row')
+  await go('early','a',{ code: 125, used: GiB/100 })
+  assert.ok(await go('early','b') > 0.1, 'a guard stop before it grew')
+  // Without a covering row: the 90th percentile, so one heavy row of ten sizes nothing.
+  const data = read()
+  data.peaks = Object.fromEntries(Array.from({length:10}, (_, i) => ['node-test:.#' + String(i).repeat(10), { bytes: (i ? 0.5 : 4)*GiB, label: 'r' + i }]))
+  fs.writeFileSync(file, JSON.stringify(data))
+  near(await go('new','a b'), 0.5*1.3, 'the outlier of ten rows')
+})
+
+// Six bug-fixes files with one worker booked the many-worker peak (5.86 GiB) though one worker is measured at 1.51.
+test('23 Dec: a one-worker selection of a config with no npm script books its one-worker peak; a default one never does', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const go = async (name, peaks, ...rest) => {
+    const args = ['npx.cmd','vitest','run','--config','vitest.' + name + '.config.ts','src/a.test.ts','src/b.test.ts',...rest]
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let need
+    await withMemory(root,'part',jobType(false,args,{}),() => { need = read().active.need; return 0 },() => 20*GiB,() => '',undefined,
+      {available:() => floor+GiB},stageHeap('suite',args))
+    return need
+  }
+  for (const name of ['bug-fixes','user-media']) {
+    const both = { ['vitest:' + name]: { bytes: 2*GiB, label: 'one' }, ['vitest:' + name + '@default']: { bytes: 6*GiB, label: 'many' } }
+    assert.equal(await go(name, both, '--maxWorkers=1'), 2*GiB)
+    assert.equal(await go(name, both), 6*GiB)
+    assert.equal(await go(name, both, '--maxWorkers=3'), 6*GiB, 'another count is bound by the default run')
+  }
+  assert.equal(await go('drafts', { 'vitest:drafts@default': { bytes: 6*GiB, label: 'many' } }, '--maxWorkers=1'), 6*GiB)
+})
+
+// Five service-a files with --test-concurrency=1 booked the whole package suite, 6.49 GiB, and could not start.
+test('23 Dec: an unmeasured node:test selection books by the file processes it runs at once, never over its package suite', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const tree = fs.mkdtempSync(join(tmpdir(), 'node-size-')); t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git')); fs.mkdirSync(join(tree,'service-a'))
+  const files = n => Array.from({length:n}, (_, i) => 'test/f' + i + '.test.mjs')
+  const go = async (peaks, ...rest) => {
+    const args = ['node','--test',...rest], type = jobType(false, args, {}, join(tree,'service-a'))
+    const { root, read } = ledger(t); const data = read(); data.peaks = peaks
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+    let seen
+    await withMemory(root,'row',type,() => { seen = read().active; return 0 },() => 40*GiB,() => '',undefined,
+      {available:() => floor+GiB},stageHeap(type,args,join(tree,'service-a')))
+    return [seen.need, seen.shared]
+  }
+  const suite = { bytes: 6.5*GiB, label: 'package' }, row = { bytes: GiB, label: 'row' }, times = n => [Math.ceil(GiB*1.3*n), true]
+  const other = { 'node-test:.#aaaaaaaaaa': row, 'node-test:.#bbbbbbbbbb': { bytes: GiB/2, label: 'less' }, 'node-test:x#eeeeeeeeee': { bytes: 9*GiB, label: 'heavy' }, 'npm-test:service-a': suite }
+  assert.deepEqual(await go(other,'--test-concurrency=1',...files(5)), times(1), 'one process at a time: the typical row times 1.3')
+  assert.deepEqual(await go(other,...files(1)), times(1), 'one file is one process')
+  assert.deepEqual(await go(other,...files(3)), times(3), 'three files at once')
+  assert.deepEqual(await go(other,'--test-concurrency=2',...files(9)), times(2))
+  assert.deepEqual(await go(other,...files(9)), [6.5*GiB, true], 'never over the package suite')
+  assert.deepEqual(await go(other,'test/*.test.mjs'), [6.5*GiB, true], 'a glob has no known count')
+  assert.deepEqual(await go(other,'--test-isolation=none','--test-concurrency=1',...files(5)), [6.5*GiB, true], 'all files in one process')
+  const own = { ...other, 'node-test:service-a#cccccccccc': { bytes: 2*GiB, label: 'own' } }
+  assert.deepEqual(await go(own,'--test-concurrency=1',...files(5)), [Math.ceil(2*GiB*1.3), true], 'the row of its own folder first')
+  const stop = { bytes: 10.4*GiB, stopped: true, label: '723-04-end', row: { procs: 1, files: 1, dirs: ['service-a/test'] } }
+  assert.deepEqual(await go({ ...other, 'node-test:service-a#dddddddddd': stop },'--test-concurrency=1',...files(1)), times(1),
+    'a stopped row sizes no other list')
+  assert.deepEqual(await go({ ...other, 'node-test:service-a#dddddddddd': { ...stop, completed: { bytes: 2*GiB, label: 'before' } } },
+    '--test-concurrency=1',...files(1)), [Math.ceil(2*GiB*1.3), true], 'its last completed size does')
+  // Thirty files at once took 10.08 GiB, and then one file booked the package suite.
+  const at = (procs, files, gib) => ({ bytes: gib*GiB, label: 'p' + procs, row: { procs, files, dirs: ['service-a/test'] } })
+  const wide = { 'node-test:service-a#1111111111': at(30, 30, 10), 'npm-test:service-a': suite }
+  assert.deepEqual(await go({ ...wide, 'node-test:service-a#2222222222': at(1, 5, 1) },...files(1)), times(1),
+    'the covering row with the fewest processes at once')
+  assert.deepEqual(await go({ ...wide, 'node-test:service-a#2222222222': at(1, 5, 1) },...files(9)), [6.5*GiB, true], 'nine at once need the wide one')
+  assert.deepEqual(await go({ ...other, 'npm-test:service-a': { ...suite, bytes: GiB, stopped: true } },...files(3)), times(3),
+    'a stopped package suite is no upper bound')
+  assert.deepEqual(await go({ 'npm-test:sub': suite },'--test-concurrency=1',...files(5)), [2.5*GiB, false], 'no row anywhere: a guess, alone')
+})
+
+
+// 723-04-mem0 (6.32 GiB, a bash wrapper) held the one generic key, and every other unrecognised command booked it.
+test('23 Dec: an unrecognised command keeps its own size; its first run books a typical one, never the last stranger', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const { root, read } = ledger(t), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const tree = fs.mkdtempSync(join(tmpdir(), 'line-')); t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git'))
+  const old = { bytes: 6.32*GiB, stopped: false, label: '723-04-mem0' }
+  fs.writeFileSync(file, JSON.stringify({ peaks: { suite: old }, pauses: [] }))
+  const go = async (args, { used = GiB, code = 0 } = {}) => {
+    const type = jobType(false, args, {}, tree)
+    assert.equal(type, 'suite', args.join(' '))
+    let seen
+    await withMemory(root,'job',type,sample => { seen = read().active; sample(used); return code },() => 40*GiB,() => '',undefined,
+      {available:() => floor+GiB},stageHeap(type,args,tree))
+    assert.equal(seen.shared, false, 'an unrecognised command still runs alone')
+    return seen.need / GiB
+  }
+  const bash = ['bash','-c','cd service-a && node --test test/slide.test.mjs > .deploy-temp/723-04/mem0.log 2>&1']
+  const sel = n => ['npx','vitest','run','--config','.deploy-temp/9337-04b/vitest.sel.config.ts','src/a.test.ts','--maxWorkers=1',
+    '--no-file-parallelism','--reporter=json','--outputFile=.deploy-temp/9337-04b/' + n + '.json']
+  const quote = ['npx','vitest','run','--config','vitest.user-media.config.ts','src/lib/user-media/__tests__/quote-charge.9334.test.ts',
+    '--maxWorkers=1','--no-file-parallelism']
+  assert.equal(await go(bash, { used: 6*GiB }), 2.5, 'the old generic size is not used')
+  assert.equal(await go(sel('before'), { used: 0.5*GiB }), 2.5, 'nor the last stranger')
+  assert.equal(await go(sel('after')), 0.5, 'the second run books its own size, whatever its report is called')
+  assert.equal(await go(['bash','-c',bash[2].replace('mem0','mem1')]), 6, 'so does the wrapper, whatever its log is called')
+  assert.equal(await go(['bash',tree.replaceAll('\\','/') + '/x.sh'], { used: 0.75*GiB }), 2.5)
+  assert.equal(await go(['bash','x.sh']), 0.75, 'the tree folder is no part of the command')
+  // Three completed sizes (1, 1 and 1 GiB by now): the median. A stop, or an early crash, is none.
+  await go(sel('big').map(a => a.replace('src/a','src/b')), { used: 9*GiB, code: 125 })
+  await go(sel('big').map(a => a.replace('src/a','src/c')), { used: GiB/100, code: 1 })
+  assert.equal(await go(quote, { used: GiB/100, code: 1 }), 1)
+  assert.equal(await go(quote, { used: 3*GiB, code: 1 }), 1, 'a crash that measured nothing is no size')
+  assert.equal(await go(quote), 3, 'a failed run that grew past its booking is')
+  assert.deepEqual(read().peaks.suite, old)
+})
+
+test('23 Dec: a selection of a config with no measurement books the typical size, not the last stranger', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const args = ['npx.cmd','vitest','run','--config','vitest.drafts.config.ts','src/a.test.ts']
+  const { root, read } = ledger(t); const data = read(); data.peaks = { suite: { bytes: 6.32*GiB, label: '723-04-mem0' } }
+  fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+  let need
+  await withMemory(root,'part','suite',() => { need = read().active.need; return 0 },() => 40*GiB,() => '',undefined,
+    {available:() => floor+GiB},stageHeap('suite',args))
+  assert.equal(need, 2.5*GiB)
+})
+
+// The whole row of one package fell to the generic key for one file name, and a knowledge row to the build key.
+test('23 Dec: a word in the name of a listed test file never makes a node:test row generic', () => {
+  const type = (...files) => jobType(false, ['node','--test','--test-concurrency=1',...files], {})
+  assert.match(type('test/engine.test.mjs','test/e2e.test.mjs','test/encode.test.mjs'), /^node-test:/)
+  assert.match(type('knowledge/scripts/lib/build.test.mjs'), /^node-test:/)
+  assert.equal(type('--watch','test/engine.test.mjs'), 'suite')
+})
+
+// An old baseline of test:scenarios (7.07 GiB) outlived the slimming of its largest file.
+test('23 Dec: a newer passed run of a suite replaces its baseline; a red run or a whole tsc does not', async t => {
+  const { root, read } = ledger(t)
+  const go = async (type, heap, used, code = 0) => {
+    let need
+    await withMemory(root,'job',type,sample => { need = read().active.need; sample(used); return code },() => 40*GiB,() => '',undefined,
+      {available:() => floor+GiB},heap)
+    return need
+  }
+  for (const heap of [{}, { workers: 1 }]) {
+    assert.equal(await go('test:scenarios',heap,GiB/2,1), 7588843520)
+    assert.equal(await go('test:scenarios',heap,3*GiB), 7588843520, 'a red run measured no whole suite')
+    assert.equal(await go('test:scenarios',heap,GiB/2,1), 3*GiB, 'the passed run')
+    assert.equal(await go('test:scenarios',heap,4*GiB), 3*GiB, 'and a red one after it never books less')
+    const data = read(); data.peaks = {}; data.runs = {}
+    fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), JSON.stringify(data))
+  }
+  // typescript@whole is any whole tsc: a small project's (633-02b-tsc, 0.64 GiB in 8 s) says nothing about the app's.
+  assert.equal(await go('typescript',{ whole: true },0.64*GiB), 10472169472)
+  assert.equal(await go('typescript',{ whole: true },0.64*GiB), 10472169472)
+})
+
+test('23 Dec: a ticket with no memory marker between the waiting head and a small job does not hold that job back', async t => {
+  const {root} = ledger(t)
+  const old = s => String(Date.now() - s * 1000) + '000000-', head = old(600) + '7680', between = old(120) + '18016'
+  let nearest, ahead = [head, between]
+  const seen = [], decision = Object.assign(() => {}, { held: row => seen.push(row) })
+  const gate = {name:old(60) + '20324', ready:()=>false, pass:()=>ahead, nearest:()=>nearest, enter(){}, decision}
+  const attempt = (free, execute=assert.fail) => withMemory(root,'P','test:a',execute,()=>free,()=>'',gate,{available:()=>floor+GiB})
+  const ran = async () => 0
+  // 13 GB free, the head lacked memory, a ticket of an older gate copy (no size, no marker) stood second, and a
+  // 0.69 GiB job behind it waited 12 minutes. The same stood still at 03:51, 04:34 and 06:47 behind an unmeasured or same-size ticket.
+  putWaiter(root, head, {reserveGiB:4})
+  assert.equal(await attempt(11*GiB, ran),0)
+  // It never passes when the head itself has no fresh marker, when the ticket between is the nearest lane, or when it came under a
+  // minute ago and may still try for itself; and it needs its own memory and reserve as before.
+  nearest = between
+  assert.equal(await attempt(11*GiB),76)
+  nearest = undefined
+  ahead = [head, old(20) + '18016']
+  assert.equal(await attempt(11*GiB),76)
+  ahead = [between, head]
+  assert.equal(await attempt(11*GiB),76)
+  ahead = [head, between]
+  assert.equal(await attempt(4*GiB+99),76)
+  // Each hold says why, with what it needed and what was free, and names a ticket ahead without a marker.
+  assert.equal(seen.length,4)
+  assert.match(seen[0].why,/nearest lane/)
+  assert.deepEqual([seen[0].need, seen[0].free, seen[0].unmarked],[100, 11*GiB, [between]])
+  assert.match(seen[3].why,/GiB more/)
+})
+
+// Five faults of one night had one root, and each was fixed where it showed. This is the rule itself.
+test('a heavy record of one command never changes what a different command books', async t => {
+  const { stageHeap } = require('./heavy-run.cjs')
+  const tree = fs.mkdtempSync(join(tmpdir(), 'apart-')); t.after(() => fs.rmSync(tree, {recursive:true, force:true}))
+  fs.mkdirSync(join(tree,'.git')); fs.mkdirSync(join(tree,'pkg'))
+  const commands = {
+    wrapper: ['bash','-c','node --test pkg/x.test.mjs'], script: ['bash','measure.sh'],
+    outside: ['npx','vitest','run','--config','.deploy-temp/a/vitest.sel.config.ts','src/a.test.ts'],
+    build: ['npm','run','build'], 'other build': ['node','scripts/build-cards.mjs'],
+    files: ['npx','vitest','run','--config','vitest.scene3d.config.ts','src/a.test.ts'],
+    'other config': ['npx','vitest','run','--config','vitest.motion.config.ts','src/a.test.ts'],
+    row: ['node','--test','pkg/test/a.test.mjs'], 'other row': ['node','--test','scripts/b.test.mjs'],
+    'package row': ['node','--test','test/*.test.mjs'],
+  }
+  const run = async (root, name, used) => {
+    const args = commands[name], cwd = name === 'package row' ? join(tree,'pkg') : tree, type = jobType(false, args, {}, cwd)
+    let need
+    await withMemory(root,name,type,sample => {
+      need = JSON.parse(fs.readFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),'utf8')).active.need
+      sample(used); return 0
+    },() => 90*GiB,() => '',undefined,{available:() => floor+GiB},stageHeap(type,args,cwd))
+    return need
+  }
+  for (const heavy of Object.keys(commands)) for (const other of Object.keys(commands)) {
+    // Rows of one tree root share a folder rule of their own (nodeRowPeak), so that pair is left out.
+    if (heavy === other || /^(other )?row$/.test(heavy) && /^(other )?row$/.test(other)) continue
+    const { root } = ledger(t), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+    fs.writeFileSync(file, JSON.stringify({ peaks: {}, pauses: [] }))
+    const before = await run(root, other, GiB)
+    fs.writeFileSync(file, JSON.stringify({ peaks: {}, pauses: [] }))
+    await run(root, heavy, 9*GiB)
+    assert.equal(await run(root, other, GiB), before, heavy + ' sizes ' + other)
+    assert.equal(before, 2.5*GiB, other + ' has a size')
+  }
+})
+
+test('a shared file another program holds for a moment is replaced a little later, and the job goes on', async t => {
+  const { replaceFile } = require('./heavy-memory.cjs')
+  const dir = fs.mkdtempSync(join(tmpdir(), 'heavy-replace-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'HEAVY-PAUSES.json'), tmp = file + '.new'
+  fs.writeFileSync(file, 'old'); fs.writeFileSync(tmp, 'new')
+  const real = fs.renameSync
+  const refuse = (code, times) => {
+    let left = times
+    return t.mock.method(fs, 'renameSync', (...args) => {
+      if (left-- > 0) throw Object.assign(Error(code), { code })
+      return real(...args)
+    })
+  }
+  for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
+    fs.writeFileSync(tmp, code)
+    const mock = refuse(code, 3)
+    replaceFile(tmp, file)
+    assert.equal(mock.mock.callCount(), 4)
+    assert.equal(fs.readFileSync(file, 'utf8'), code)
+    mock.mock.restore()
+  }
+  // Any other fault is real: once, and out.
+  fs.writeFileSync(tmp, 'x')
+  const mock = refuse('ENOSPC', 9)
+  assert.throws(() => replaceFile(tmp, file), { code: 'ENOSPC' })
+  assert.equal(mock.mock.callCount(), 1)
+  mock.mock.restore()
+  // No tool of the queue replaces a shared file without it (heavy-priority.cjs drops a status it cannot write).
+  for (const tool of ['heavy-memory', 'heavy-ticket', 'heavy-evidence', 'heavy-detached']) {
+    const direct = fs.readFileSync(join(__dirname, tool + '.cjs'), 'utf8').match(/renameSync\(/g) || []
+    assert.equal(direct.length, tool === 'heavy-memory' ? 1 : 0, tool)
+  }
 })

@@ -222,6 +222,47 @@ function batchCosts(jobs) {
   })
 }
 
+// Queue measures from ended receipts and the slot and ticket files that exist now. Memory is not read here: the caller
+// has one reading per check, so no history of it is made up.
+function queue({jobs,held,waiting,since,now,measured,stretchMin=5,aloneLabels='build|walk|scenarios',alive=()=>null}) {
+  const t=x=>Date.parse(x)||0, mins=(a,b)=>Math.round((b-a)/6000)/10
+  const live=list=>list.map(text=>({label:String(text).trim().split(/\s+/)[0].slice(0,78),start:t(String(text).match(/start=(\S+)/)?.[1]),
+    pid:Number(String(text).match(/winpid=(\d+)/)?.[1])})).filter(x=>x.start&&x.start<=now&&alive(x.pid)!==false)
+  const slots=live(held), tickets=live(waiting)
+  const run=jobs.filter(j=>t(j.admittedAt)).map(j=>[t(j.admittedAt),t(j.endedAt)]).concat(slots.map(x=>[x.start,now]))
+  const waits=jobs.filter(j=>t(j.queuedAt)).map(j=>({job:j,label:j.label,from:t(j.queuedAt),to:t(j.admittedAt)||t(j.endedAt)}))
+    .concat(tickets.map(x=>({label:x.label,from:x.start,to:now})))
+  const union=rows=>rows.filter(([a,b])=>b>a).sort((x,y)=>x[0]-y[0]).reduce((out,[a,b])=>{
+    const last=out.at(-1);if(last&&a<=last[1])last[1]=Math.max(last[1],b);else out.push([a,b]);return out},[])
+  const busy=union(run), idle=[]
+  for(const [a,b] of union(waits.map(w=>[w.from,w.to]))) {
+    let from=a
+    for(const [x,y] of busy) { if(y<=from||x>=b)continue; if(x>from)idle.push([from,x]); from=y }
+    if(from<b)idle.push([from,b])
+  }
+  const idleStretches=idle.filter(([a,b])=>b>since&&mins(a,b)>=stretchMin).map(([a,b])=>({id:new Date(a).toISOString(),minutes:mins(Math.max(a,since),b)}))
+  let alone=null
+  if(slots.length===1&&tickets.length&&!new RegExp(aloneLabels,'i').test(slots[0].label)) {
+    const from=Math.max(slots[0].start,Math.min(...tickets.map(x=>x.start)),...jobs.map(j=>t(j.admittedAt)&&t(j.endedAt)).filter(e=>e&&e<=now))
+    alone={label:slots[0].label,waiting:tickets.length,minutes:mins(from,now)}
+  }
+  const duration=label=>{const d=jobs.filter(j=>j.label===label&&j.code===0&&t(j.admittedAt)).map(j=>mins(t(j.admittedAt),t(j.endedAt))).sort((a,b)=>a-b);return d.length?d[Math.floor(d.length/2)]:null}
+  const repeats=[], byLabel=new Map()
+  for(const w of [...waits].sort((a,b)=>a.from-b.from)) {
+    const before=byLabel.get(w.label)
+    if(before&&w.from<before.to&&w.to>since) {
+      const ran=w.job&&t(w.job.admittedAt)
+      repeats.push({id:w.label+'@'+w.from,label:String(w.label).slice(0,78),minutes:ran?mins(ran,t(w.job.endedAt)):duration(w.label)})
+    }
+    if(!before||w.to>before.to)byLabel.set(w.label,w)
+  }
+  const count=j=>j.tests??j.testCount
+  const empty=jobs.filter(j=>t(j.endedAt)>since&&(count(j)===0||j.outcome==='no-tests'))
+    .map(j=>({id:j.id||j.label+'@'+j.endedAt,label:String(j.label).slice(0,78),code:j.code,minutes:t(j.admittedAt)?mins(t(j.admittedAt),t(j.endedAt)):null}))
+  return {measured,idleStretches,alone,repeats:repeats.slice(0,20),empty:empty.slice(0,20),
+    testsRecorded:jobs.some(j=>Number.isFinite(count(j))||j.outcome==='no-tests')}
+}
+
 // Follow up observations, not diagnoses. Multiple samples of one job are one incident.
 function followUp(snap, previous) {
   const priorSignals=previous?.followUp || (previous?.gate && previous?.rules ? followUp(previous,null) : null)
@@ -249,4 +290,4 @@ function followUp(snap, previous) {
     previous:previous?.number||null}
 }
 
-module.exports={isRule,usage,arrivals,isApp,isCode,pcResult,ramSample,secondPC,batchCosts,groupFlow,followUp,ratio}
+module.exports={isRule,usage,arrivals,isApp,isCode,pcResult,ramSample,secondPC,batchCosts,groupFlow,queue,followUp,ratio}

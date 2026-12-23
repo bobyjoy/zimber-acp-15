@@ -26,7 +26,7 @@ function git(cwd, ...args) {
 function tempRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-weight-'));
   git(dir, 'init', '-q', '-b', 'dev');
-  git(dir, 'config', 'user.email', 't@t.t');
+  git(dir, 'config', 'user.email', 't@example.invalid');
   git(dir, 'config', 'user.name', 't');
   git(dir, 'config', 'core.autocrlf', 'false');
   fs.writeFileSync(path.join(dir, 'README.md'), 'x\n');

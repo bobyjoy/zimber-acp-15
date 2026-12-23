@@ -953,7 +953,10 @@ function selfTest(out, err) {
 
   test('c15', "the REAL FRAMEWORK.md (dev, this script's repo): steps 4-8, no prompt lines", (expect) => {
     const own = path.dirname(import.meta.filename);
-    const text = git(own, ['show', `${HOME}:${FRAMEWORK_PATH}`]).stdout;
+    // A checkout without the home branch (this package before adoption) reads the FRAMEWORK.md shipped beside the scripts.
+    let text;
+    try { text = git(own, ['show', `${HOME}:${FRAMEWORK_PATH}`]).stdout; }
+    catch { text = fs.readFileSync(path.join(own, '..', '..', 'FRAMEWORK.md'), 'utf8'); }
     const steps = adoptSteps(text);
     expect(steps.length > 0 && steps[0].startsWith("4. Take dev's indexes"), `first line ${steps[0]}`);
     expect(['5', '6', '7', '8'].every((n) => steps.some((l) => l.startsWith(`${n}. `))), 'a step of 5-8 missing');

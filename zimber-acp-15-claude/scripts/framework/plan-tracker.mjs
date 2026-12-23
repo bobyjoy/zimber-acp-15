@@ -154,7 +154,7 @@ export function checkVerdict(text, id, own) {
 
 // Lane cards (.planning/workstreams/dev/lanes/<lane>.json): a clause of state, next, decision or blocker that says
 // held, hold or paused and names the plan (744-03, or 03d/04 for lane 743) holds it. The landing decision does not:
-// a lane's landing HOLD says nothing about executing its plans. A time (paused 02:00-04:00) or a date (04 Dec) is no
+// a lane's landing HOLD says nothing about executing its plans. A time (paused 02:00-04:00) or a date (2026-12-04) is no
 // plan number. The card's next field is its newest word: a hold there holds; a next clause that names the plan and
 // says to re-plan, check or execute it lifts a hold sentence in the older fields (state, decision, blocker).
 const HOLD_WORD = /\b(held|hold|paused)\b/i;

@@ -473,7 +473,7 @@ try {
   }
 
   // ══════════════════════════════════════════════════════════════════════════════════════════════
-  // ‼ 155-05 (E1) — RECEIPT_NORMALISED, AND THE TEETH THAT MAKE IT WORTH HAVING
+  // ‼ (E1) — RECEIPT_NORMALISED, AND THE TEETH THAT MAKE IT WORTH HAVING
   // ══════════════════════════════════════════════════════════════════════════════════════════════
   //
   // The classification is worthless without cases that must come out the UNFAVOURABLE way. The
@@ -773,7 +773,9 @@ try {
   //
   // It now measures the corpus BY RUNNING THE REAL SCANNER over a throwaway collaboration root built
   // from byte-exact copies of the live files. No second implementation of the rule exists anywhere.
-  {
+  // These two legs measure the source project's recorded pairs; a checkout without that file has none to measure.
+  const recorded = fs.existsSync(path.resolve(__dirname, '..', '.planning', 'evidence', 'transport-receipt-mismatch-2026-08-16.json'))
+  if (recorded) {
     const repoRoot = path.resolve(__dirname, '..')
     const evidencePath = path.join(repoRoot, '.planning', 'evidence', 'transport-receipt-mismatch-2026-08-16.json')
     const evidence = JSON.parse(fs.readFileSync(evidencePath, 'utf8'))
@@ -783,7 +785,7 @@ try {
     // file, so any byte sequence that is not valid UTF-8 would have been compared as U+FFFD instead of
     // as itself — a lossy comparison standing in for a byte comparison.
     //
-    // ‼ 518-01: THE RAW COUNT DEPENDS ON THE CHECKOUT, SO THE LEG NO LONGER ASSERTS 16. `.gitattributes`
+    // ‼ THE RAW COUNT DEPENDS ON THE CHECKOUT, SO THE LEG NO LONGER ASSERTS 16. `.gitattributes`
     // (lines 63-66) pins `Codex out/**` and `Claude in/**` to `text eol=lf`, so a fresh checkout has LF on
     // BOTH sides (0 pairs differ raw), while a Windows working tree that was written CRLF has 16. The leg
     // used to assert 16 and went red on every fresh checkout. Protocol: `Codex in/000-TRANSPORT-NEWLINE-INTEGRITY-r01.md`.
@@ -829,7 +831,7 @@ try {
   }
 
   // ══════════════════════════════════════════════════════════════════════════════════════════════
-  // ‼ 155-05 (E3) — WHICH DIRECTION THE TOMBSTONE PATH COVERS, ESTABLISHED FROM THE CODE
+  // ‼ (E3) — WHICH DIRECTION THE TOMBSTONE PATH COVERS, ESTABLISHED FROM THE CODE
   // ══════════════════════════════════════════════════════════════════════════════════════════════
   //
   // The register says "loadTombstones() returns empty unless the role is codex … all 16 live
@@ -855,7 +857,7 @@ try {
     // 3. WHERE THE 16 LIVE MISMATCHES ACTUALLY ARE — under "Codex out", receipted into "Claude in".
     //    They are packets CODEX authored and CLAUDE receipted. The register's phrase "the Claude
     //    direction" is ambiguous and, on the natural reading (packets Claude SENT), wrong.
-    {
+    if (recorded) {
       const repoRoot = path.resolve(__dirname, '..')
       const evidence = JSON.parse(
         fs.readFileSync(path.join(repoRoot, '.planning', 'evidence', 'transport-receipt-mismatch-2026-08-16.json'), 'utf8')
@@ -873,7 +875,7 @@ try {
 
     // 4. AND THE FINDING IS RECORDED AT THE GUARD ITSELF, so the next reader inherits the answer
     //    rather than the question.
-    assert.ok(scannerSrc.includes('155-05 (E3)'))
+    assert.ok(scannerSrc.includes('(E3)'))
     results.push('e3_the_finding_is_recorded_in_source_at_the_guard')
   }
 
@@ -923,7 +925,7 @@ try {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
-// ‼ 155-05 (E2) — THE HARNESS NOW GATES SOMETHING. IT USED TO GATE NOTHING.
+// ‼ (E2) — THE HARNESS NOW GATES SOMETHING. IT USED TO GATE NOTHING.
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 //
 // ══ THE ITEM ════════════════════════════════════════════════════════════════════════════════════
@@ -935,7 +937,7 @@ try {
 //
 // ══ WHY THE HARNESS ADAPTS AND THE CONFIG DOES NOT ══════════════════════════════════════════════
 // Vitest refuses a file with no registered suite ("No test suite found"), so an `include` glob alone
-// would turn this file into an ERROR rather than a gate. 155-05's plan says: *"if the harness's
+// would turn this file into an ERROR rather than a gate. The plan says: *"if the harness's
 // assertion style is not vitest-compatible, adapt the harness rather than the config, and keep every
 // one of its 40 existing checks."*
 //
@@ -953,7 +955,7 @@ try {
  * The count this harness reports. A DROP is a check that stopped running, which is invisible to a
  * pass/fail list and perfectly visible to a number that moved.
  *
- * ‼ It was 40 before 155-05. This plan adds SEVEN E1 legs (the normalisation rule and its teeth)
+ * ‼ It was 40 once. The E1 change adds SEVEN E1 legs (the normalisation rule and its teeth)
  * and FOUR E3 legs (the direction finding, pinned from the code) = 51. The old value is recorded
  * here so the diff shows what moved and by how much.
  *
@@ -979,7 +981,7 @@ const vitestApi =
 
 if (vitestApi) {
   const { describe, it, expect } = vitestApi
-  describe('155-05 (E2) — scripts/check-collaboration-inbox.test.js, finally under a runner', () => {
+  describe('(E2) — scripts/check-collaboration-inbox.test.js, finally under a runner', () => {
     it(`‼ THE CHECK COUNT — ${EXPECTED_CHECK_COUNT} checks ran, none silently skipped`, () => {
       // A count, not a boolean. A check that stops running is invisible to a pass/fail list and
       // perfectly visible to a number that moved.

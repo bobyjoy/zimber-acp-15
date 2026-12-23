@@ -4,9 +4,15 @@ const assert = require('node:assert/strict')
 const { join, dirname } = require('node:path')
 const { tmpdir } = require('node:os')
 const { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } = require('node:fs')
-const ts = require('typescript')
-const { runTypeCheck } = require('next/dist/lib/typescript/runTypeCheck')
-const { checkProject } = require('./next-16-typecheck.cjs')
+// next and typescript are the adopting project's own packages; without them there is nothing to check.
+let ts, checkProject
+try {
+  ts = require('typescript')
+  require.resolve('next/dist/lib/typescript/runTypeCheck')
+  ;({ checkProject } = require('./next-16-typecheck.cjs'))
+} catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error }
+const skip = !checkProject && 'next and typescript are not installed'
+if (skip) { test('next-16 type check', { skip }, () => {}); return }
 
 test('real Next check persists semantic results and invalidates a consumer after a dependency changes', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'next-ts-cache-'))

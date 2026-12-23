@@ -262,7 +262,7 @@ test('capacity windows reject invalid UTC dates, hours, minutes, suffixes and fo
 
 test('e1 cards answer their own tree; a lane with no card falls back to the old map',()=>{
   try {
-    setTreeLanes({499:'624'});          // a 624 card on tree 499; no 626 card on disk
+    setTreeLanes({499:'624'});          // one card; the other lane has none on disk
     assert.equal(ownerLane('499-624-TEST'),'624');
     assert.equal(ownerLane('507-626-TEST'),'626');    // the retired 626 falls back to 507
     assert.throws(()=>ownerLane('499-626-TEST'),/owner/);

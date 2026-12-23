@@ -33,6 +33,12 @@ the note, its reading and the fix cost together? One unclear answer means no not
 answered, in work or declined. A check without a major issue writes only its trace; that is a good result, not an empty one. Judge cost by
 `self-improvement.md`, The goal: waste share first, never tokens per plan.
 
+**A checker must be able to speak.** Silence counts as good only when every kind of finding could have reached the coordinator. For each kind, the
+checker's own test plants one real case and sees the note come out; a kind whose cost cannot be worked out is listed as "seen, not sent". Once a day it
+writes one line, also when all is well: checks done, areas measured, areas not measured, findings kept back. In the source
+project a checker ran 41 times and could send only one of its eight findings, and the queue was not among its measures; its silence was read as a
+clean result. Step: once an hour while work runs well, every 30 minutes after a handover or while a major issue is open.
+
 ## 3. Check areas
 
 1. **Safety:** pushes, deploys, database writes, paid runs and the owner's programs.
@@ -40,6 +46,8 @@ answered, in work or declined. A check without a major issue writes only its tra
 3. **Decisions:** merge order and worker choices. Point out a wrong one with evidence.
 4. **Capacity:**
    - both machines used fully when eligible work exists;
+   - the shared queue: time with nothing running while work waits, time with one job alone while memory is free, tickets whose run has ended,
+     jobs the queue cannot measure, test groups that ran no test;
    - free RAM;
    - free disk against the project's floor. Below it, tell the coordinator first. If that does not help by the next check,
      prune only verified-merged worktrees that no helper has used in the last hour.

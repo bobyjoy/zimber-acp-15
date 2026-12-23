@@ -20,6 +20,9 @@ function fixture(t) {
   const dir=join(root,'.deploy-temp/heavy-completions')
   fs.mkdirSync(folder,{recursive:true})
   fs.mkdirSync(join(root,'.planning/workstreams/dev'),{recursive:true})
+  // An unrecognised command books 2.5 GiB until three such sizes are known: these probes are small, so a busy PC never refuses them.
+  fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),JSON.stringify({pauses:[],
+    peaks:Object.fromEntries(['a','b','c'].map(key=>['suite#'+key,{bytes:1000,label:'fixture'}]))}))
   for (const name of tools) fs.copyFileSync(join(__dirname,name),join(folder,name))
   const gate=join(folder,'gate-slot.sh')
   const body=fs.readFileSync(join(__dirname,'gate-slot.sh'),'utf8')
@@ -161,6 +164,10 @@ test('a trapped TERM while still queued is a withdrawal, never inferred from exi
   const done=json(join(dir,name))
   assert.equal(done.outcome,'withdrawn')
   assert.equal(done.reason,'SIGTERM')
+  // Its receipt keeps why it waited: one row per reason, with the first and last time (seen: 16 minutes nobody could explain).
+  assert.equal(done.holds.length,1)
+  assert.match(done.holds[0].why,/no known owner/)
+  assert.ok(done.holds[0].times>=1 && done.holds[0].free>0 && Date.parse(done.holds[0].from)<=Date.parse(done.holds[0].to))
   assert.equal(done.admittedAt,undefined)
   assert.ok(Date.parse(done.queuedAt)<=Date.parse(done.withdrawnAt))
   assert.equal(fs.existsSync(join(root,'ran')),false)

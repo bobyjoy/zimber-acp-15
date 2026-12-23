@@ -48,11 +48,15 @@ $ready = $env:ACP_JOB_READY
 $env:ACP_JOB_SHELL = $env:ACP_JOB_ARGS = $env:ACP_JOB_READY = $null
 $command = [System.Diagnostics.Process]::Start($start)
 $peak = 0L
+$written = 0L
 do {
+    # "PEAK NOW": the peak for the ledger, the use now for a job that wants to start beside this one (acp.40).
     $current = [Gate.Job]::ResidentBytes()
-    if ($current -gt $peak -or $peak -eq 0) {
-        $peak = $current
-        [System.IO.File]::WriteAllText($ready, $peak.ToString())
+    if ($current -gt $peak -or $peak -eq 0 -or [Math]::Abs($current - $written) -ge 16MB) {
+        if ($current -gt $peak) { $peak = $current }
+        # Another program may hold the file for a moment: that must not end the job. The next sample writes it.
+        try { [System.IO.File]::WriteAllText($ready, $peak.ToString() + ' ' + $current.ToString()); $written = $current }
+        catch { $written = -16MB }
     }
 } until ($command.WaitForExit(500))
 exit $command.ExitCode

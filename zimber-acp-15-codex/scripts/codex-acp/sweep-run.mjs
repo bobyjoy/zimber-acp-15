@@ -49,7 +49,7 @@ export function localGroups(input, scripts, mode='--run', focus=[]) {
     if (!/^[a-z][a-z0-9-]*$/.test(name)) throw Error('Expected a config suffix')
     const config = 'vitest.' + name + '.config.ts'
     // The source project's configs without an npm script (list your own here and in heavy-memory.cjs).
-    if (name === 'owner-fixes' || name === 'user-media') return {id, seconds, name, config, type:'vitest:'+name,
+    if (name === 'bug-fixes' || name === 'user-media') return {id, seconds, name, config, type:'vitest:'+name,
       args:['node','node_modules/vitest/vitest.mjs','run','--config',config]}
     const type = 'test:' + name.replace(/^scenarios-/, 'scenarios:')
     if (scripts[type] !== 'vitest run --config ' + config || scripts['pre'+type] || scripts['post'+type])

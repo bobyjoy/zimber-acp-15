@@ -1,6 +1,6 @@
 # Codex-side checker
 
-Codex watches the Claude side while Claude coordinates. A half-hour timer runs one local script. It measures delivery, the
+Codex watches the Claude side while Claude coordinates. An hourly timer (`everyMinutes`) runs one local script. It measures delivery, the
 test queue, disk, transcripts and follow-up of agreed fixes. It asks a model only when a finding clears the "major issue"
 rule in `BRIEF.md`, and then publishes at most one short note into `Codex out/`. It reads; it never changes boards or trees.
 
@@ -11,7 +11,8 @@ rule in `BRIEF.md`, and then publishes at most one short note into `Codex out/`.
 2. Copy `settings.example.json` to `settings.json` and set your paths. `BRIEF.md` is the monitor's instruction; edit it to fit.
 3. The repository needs `.claude/get-shit-done/references/peer-monitor.md`, and the folders `Codex out/`, `Claude in/`,
    `Claude out/`.
-4. Create a scheduled task with the name in `taskName`, repeating every 30 minutes: `node monitor.cjs tick`.
+4. Create a scheduled task with the name in `taskName`, repeating every `everyMinutes` minutes (default 60; use 30 after a handover or while a major issue is open, and change
+   both): `node monitor.cjs tick`.
 5. `node monitor.cjs check` takes an extra reading inside a window already counted. A file named `STOP` in the folder stops it.
 
 ## Files
@@ -26,4 +27,33 @@ rule in `BRIEF.md`, and then publishes at most one short note into `Codex out/`.
 | `fresh.cjs` | The one model call: a fresh, text-only Codex run that checks the finding and words the lesson |
 | `format.cjs` | The note's and tracker's text |
 | `settings.cjs` | Settings with defaults |
-| `checker.test.cjs` | Smoke test: `node --test checker.test.cjs` (needs the Claude half beside this one) |
+| `checker.test.cjs` | Every finding seen as a note and as a private case: `node --test checker.test.cjs` (needs the Claude half beside this one) |
+
+## What can be sent
+
+Every finding has a cost in one unit. It is sent when it has at least two cases within `caseHours` and its saving is larger
+than writing, reading and fixing a note (`noteCost`). Token findings must also pass `wasteShare` of the sampled input. At most
+one note per check, and never for a topic already sent, answered or agreed, with one exception: a fix that is still open two checks
+after it was agreed, or that came back after it held, gets one reminder that asks why the rule did not hold. Then the checker stays
+silent on it.
+
+| Finding | Cost | A case is |
+|---|---|---|
+| `stall` | minutes open work stood | a missed safety wake |
+| `joinClock<id>` | minutes qualified work waited without a landing | a check step it stood |
+| `queueIdle` | minutes with nothing running while work waited | a stretch of `queueStretchMinutes` or more |
+| `queueAlone` | minutes one job ran alone while others waited and free memory was above `aloneFreeGiB` | a check that saw it |
+| `queueRepeat` | run minutes of the job waiting beside the same label | such a job |
+| `queueEmpty` | run minutes of a job with zero tests | such a job |
+| `disk` | not priced: a risk to data and results | a check below the floor |
+| `input` | tokens above the hourly target | a measured hour |
+| `reads` | reads above the limit times the chat's mean input | one file in one chat |
+| `restart`, `start` | tokens above the limit times the calls that carried them | a compaction, a helper |
+| `peak` | tokens above the limit, summed over the calls | a helper |
+
+Seen, not sent: a repeated label with no finished run to price it, and any finding with one case, a saving under the cost
+of a note, or a topic already handled. `queueEmpty` needs receipts that record `tests`, `testCount` or the outcome
+`no-tests`; without them the daily line says empty runs are not measured. Free memory is read once per check.
+
+Once a day one line goes into `STATUS.md` and, unless `dailyPacket` is false, into one small packet (or onto that check's
+note): checks done, areas measured, areas not measured, findings kept back. It calls no model.

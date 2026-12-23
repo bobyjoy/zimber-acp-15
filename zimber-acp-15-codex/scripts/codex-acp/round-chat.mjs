@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 export const reminderMs=45*60_000;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const warning=/\b(?:LOST|MISS|DOWN|WARN(?:ING)?|FAILED|FAIL|HOLD|OVERDUE|ALARM|UNKNOWN|UNAVAILABLE|INVALID|UNVERIFIED|UNRESOLVED|INCOMPLETE|STALE|BLOCKED|REFUSED|EXPIRED|UNPROVEN|PAUSED|DEBT|DIRTY|CLOSED|FREEZE|STOP|ERROR)\b|check outcome|no replay|guard-stop|startup-failed|interrupted/i;
-const decision=/^(?:QUESTION FOR OWNER |NIGHT \S+ coordinator decides|DECISION\b|OWNER |CAPACITY \S+ open decision|RESUME REQUIRED|RESUME CHECK unavailable|HANDOFF\b|RELEASE\b|Check unresolved inbox bindings)|\b(?:land now|STEP ASIDE|NO NEW WORK|REFILL NOW|OLD PC IDLE|Weekly limit reached)\b|(?:^| \| | \/ )\d{3,4} (?:decision|question)=| \| (?:decision|question)=/i;
+const decision=/^(?:QUESTION FOR OWNER |NIGHT \S+ coordinator decides|DECISION\b|OWNER |CAPACITY \S+ open decision|RESUME REQUIRED|RESUME CHECK unavailable|HANDOFF\b|RELEASE\b|Check unresolved inbox bindings)|\b(?:land now|STEP ASIDE|NO NEW WORK|REFILL NOW|SECOND PC IDLE|Weekly limit reached)\b|(?:^| \| | \/ )\d{3,4} (?:decision|question)=| \| (?:decision|question)=/i;
 const cell=' | ';
 
 // Compare stable facts, not heartbeat timestamps, rising ages or changing

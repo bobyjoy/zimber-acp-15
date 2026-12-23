@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { partOf, withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
+const { nodeRow, partOf, commandHash, withMemory, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK } =
   require('./heavy-memory.cjs')
 const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
@@ -57,11 +57,13 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
     if (!win) {
       try {
         const rows = execFileSync('ps', ['-A', '-o', 'pgid=,rss='], { encoding:'utf8', timeout:1000 })
-        observe(groupBytes(child.pid, rows))
+        const bytes = groupBytes(child.pid, rows)
+        observe(bytes, bytes)
       } catch { /* a missing sample must not disable the live free-memory guard */ }
       return
     }
-    try { observe(Number(readFileSync(ready, 'utf8'))) } catch { /* between samples */ }
+    // "PEAK NOW" (heavy-run.ps1). A half-written file reads smaller, never larger.
+    try { observe(...readFileSync(ready, 'utf8').split(' ').map(Number)) } catch { /* between samples */ }
   }
   return new Promise((resolve, reject) => {
     let stopped = false
@@ -326,12 +328,32 @@ const preflight = stage => {
   return rest.length === 0 || (rest.length === 1 && rest[0] === '--tests')
 }
 // A stage's plan key options: a declared types run (cap, part), a whole tsc (its own key), a suite's worker
-// count (--maxWorkers=N, its own key), else none.
-const stageHeap = (type, stage) =>
+// count (--maxWorkers=N, its own key), what a node:test row runs (nodeRow, no part of its key), some files of one config
+// (partOf), the hash of an unrecognised or build command (commandHash, its own key), else none.
+const stageHeap = (type, stage, cwd) =>
   (type === 'build-types' && typesRun(stage)) || (type === 'typescript' && !preflight(stage) && {whole: true}) ||
   (/^(?:test|npm-test):/.test(type) && workerCount(stage) && {workers: workerCount(stage)}) ||
   (/^vitest:/.test(type) && !workerCount(stage) && {dflt: true}) ||
-  (type === 'suite' && partOf(stage) && {within: partOf(stage)}) || {}
+  (/^node-test:/.test(type) && nodeRow(stage, cwd) && {row: nodeRow(stage, cwd)}) ||
+  (type === 'suite' && (partOf(stage) ? {within: partOf(stage)} : {command: commandHash(stage, cwd)})) ||
+  (type === 'build' && {command: commandHash(stage, cwd)}) || {}
+// The same vitest job with one worker, for a gate short of memory (heavy-memory oneWorkerPlan): its command and plan key
+// options. Only one whole vitest config, its npm script, or some files of one, with no worker flag of its own; any other
+// command (a script that is more than one vitest run, a package suite, a build) has none.
+function oneWorker(type, stage) {
+  const npm = /^test:/.test(type) && /^(?:.*[\\/])?npm(?:\.cmd)?$/i.test(stage[0])
+  if (npm) {
+    try {
+      const { scripts } = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'))
+      if (!/^vitest run --config vitest\.(?:[\w.-]+\.)?config\.ts$/.test(scripts?.[type] ?? '')) return
+    } catch { return }
+  } else if (!/^(?:test|vitest):/.test(type) && !(type === 'suite' && partOf(stage))) return
+  if (workerCount(stage)) return
+  const args = [...stage, ...(npm && !stage.includes('--') ? ['--'] : []), '--maxWorkers=1']
+  const heap = stageHeap(type, args)
+  // The new command must be the same job in the gate's eyes, with exactly one worker.
+  if (jobType(false, args) === type && (heap.workers ?? heap.within?.workers ?? (heap.dflt ? 0 : 1)) === 1) return { args, heap }
+}
 
 function soloConfig(env = process.env) {
   if (!env.ACP_SOLO_LANES) return {}
@@ -470,10 +492,11 @@ async function runStages({ root, label, stages, types, gate, wait = {}, start, f
     const type = types[index]
     const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
     const name = stages.length > 1 ? label.replace(/-(split|walk-build)-/, '$&' + suffix + '-') : label
+    const one = oneWorker(type, stage)
     const code = await withMemory(root, name, type,
-      (observe, stopGiB, stats) => timedStage(type, () => start(stage, observe, stopGiB, stats)),
+      (observe, stopGiB, stats, single) => timedStage(type, () => start(single ? one.args : stage, observe, stopGiB, stats)),
       free, undefined, gate, {...disk, following: types.slice(index + 1)},
-      stageHeap(type, stage), index ? {} : wait)
+      {...stageHeap(type, stage), ...(one && {one})}, index ? {} : wait)
     if (code) return code
   }
   return 0
@@ -483,15 +506,16 @@ if (require.main === module) {
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
 module.exports = { main, run, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
-  stageHeap, runStages }
+  stageHeap, oneWorker, runStages }
 // The lane-to-tree map comes from the lane cards (heavy-priority.cjs cards, treeOf): lane -> tree number for
-// each main-repository card (no repo field) whose tree is a 3-digit lane folder (acp-lane-<NNN>, as treeOf
+// each main-repository card (no repo field) whose tree is a 3- or 4-digit lane folder (acp-lane-<NNN>, as treeOf
 // places it); any other card is skipped. trees.landing lists the lanes of the landing card (track 'landing').
 function laneTrees(root, list = cards(root)) {
   const trees = new Map(), landing = []
   for (const card of list) {
     if (card.repo !== undefined) continue
-    const tree = /(?:^|\/)acp-lane-(\d{3})$/i.exec(treeOf(card, root) ?? '')?.[1]
+    // Four digits too: a lane in a four-digit tree must get the reserve of a build that runs alone.
+    const tree = /(?:^|\/)acp-lane-(\d{3,4})$/i.exec(treeOf(card, root) ?? '')?.[1]
     if (!tree) continue
     trees.set(card.lane, Number(tree))
     if (card.track === 'landing') landing.push(card.lane)

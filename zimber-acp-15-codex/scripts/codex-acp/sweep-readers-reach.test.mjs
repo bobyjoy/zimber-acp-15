@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {execFileSync} from 'node:child_process'
-import {broadInput,reachFacts,reachContext,fileReaches,reachIndex,reachMeets} from './sweep-readers.mjs'
+import {BOUNDED_READS,broadInput,reachFacts,reachContext,fileReaches,reachIndex,reachMeets} from './sweep-readers.mjs'
 
 function repo(files) {
   const root=mkdtempSync(join(tmpdir(),'sr-reach-'))
@@ -91,4 +92,67 @@ test('s1: a child process in a runtime import is lenient by default and cannot-j
     assert.deepEqual(strict.get('src/a/x.test.ts').files.sort(),['src/a/run.ts','src/a/x.test.ts'])
     assert.equal(strict.get('src/a/y.test.ts').always,false)
   } finally { r.done() }
+})
+
+// acp.39: a file whose run-time paths were judged by hand, bound to one blob.
+const FACE="import {existsSync} from 'node:fs'\nconst find=()=>[1].map(n=>existsSync(String(n)))\nexport const face=find\n"
+const UNKNOWN='fs path known only at run time (existsSync)'
+const faces={
+  'vitest.a.config.ts':"import {defineConfig} from 'vitest/config'\nexport default defineConfig({test:{environment:'node',include:['src/a/*.test.ts']}})\n",
+  'src/r/face.ts':FACE,
+  'src/r/other.ts':FACE.replace('face','other'),
+  'src/a/one.test.ts':"import '../r/face'",
+  'src/a/two.test.ts':"import '../r/face'\nimport '../r/other'",
+  'src/a/three.test.ts':"import {existsSync} from 'node:fs'\nimport '../r/face'\n[1].map(n=>existsSync(String(n)))",
+  'src/a/four.test.ts':"import {execFileSync} from 'node:child_process'\nimport '../r/face'\nvoid execFileSync",
+  'src/a/none.test.ts':'export {}',
+}
+const names=['one','two','three','four','none'].map(n=>'src/a/'+n+'.test.ts')
+const context=r=>{ const c=reachContext(r.root); c.cache=join(r.root,'.cache'); return c }
+const entry=(ctx,extra)=>({file:'src/r/face.ts',blob:ctx.blob.get('src/r/face.ts'),root:'node_modules',clears:[UNKNOWN],why:'test',...extra})
+const always=(r,ctx,options)=>{ const m=fileReaches(r.root,names,ctx,options); return names.filter(n=>m.get(n).always).map(n=>n.slice(6,-8)) }
+
+test('k1: an entry at its blob clears that file only; a second reason, in the test or in another file, stays always',()=>{
+  const r=repo(faces)
+  try {
+    const ctx=context(r)
+    assert.deepEqual(always(r,ctx,{bounded:[]}),['one','two','three','four'])
+    assert.deepEqual(always(r,ctx,{bounded:[entry(ctx)]}),['two','three','four'])
+    const two=fileReaches(r.root,names,ctx,{bounded:[entry(ctx)]}).get('src/a/two.test.ts')
+    assert.equal(two.why,UNKNOWN+' in src/r/other.ts')
+  } finally { r.done() }
+})
+test('k2: at another blob the entry is ignored, and a reason it does not name stays',()=>{
+  const r=repo(faces)
+  try {
+    const ctx=context(r)
+    assert.deepEqual(always(r,ctx,{bounded:[entry(ctx,{blob:'0'.repeat(40)})]}),['one','two','three','four'])
+    assert.deepEqual(always(r,ctx,{bounded:[entry(ctx,{clears:['fs path known only at run time (openSync)']})]}),['one','two','three','four'])
+  } finally { r.done() }
+})
+test("k3: the landing's strict carry takes no entry",()=>{
+  const r=repo(faces)
+  try {
+    const ctx=context(r)
+    assert.deepEqual(always(r,ctx,{bounded:[entry(ctx)],strict:true}),['one','two','three','four'])
+  } finally { r.done() }
+})
+test('k4: a lock or package file runs every group whole, a file under the read root reaches the tests that read it',()=>{
+  const r=repo(faces)
+  try {
+    const ctx=context(r), m=fileReaches(r.root,names,ctx,{bounded:[entry(ctx)]})
+    for (const f of ['package.json','package-lock.json','node_modules/some-font/package.json']) assert.equal(broadInput(f),true,f)
+    const met=f=>names.filter(n=>reachMeets(m.get(n).paths,reachIndex([f])))
+    for (const f of ['node_modules/some-font/ttf/Some.ttf','src/node_modules/some-font/ttf/Some.ttf'])
+      assert.deepEqual(met(f),names.filter(n=>!n.includes('none')),f)
+    assert.ok(met('src/r/face.ts').includes('src/a/one.test.ts'))
+  } finally { r.done() }
+})
+test('k5: each stored entry names exactly the reasons its file has at its blob',()=>{
+  const cwd=dirname(fileURLToPath(import.meta.url))
+  for (const b of BOUNDED_READS) {
+    const text=execFileSync('git',['cat-file','blob',b.blob],{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']})
+    assert.deepEqual([...reachFacts(b.file,text).always].sort(),[...b.clears].sort(),b.file)
+    assert.ok(b.why && b.root)
+  }
 })

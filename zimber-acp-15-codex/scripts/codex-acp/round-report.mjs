@@ -685,7 +685,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const issues=data.acceptanceRoot?jobIssues(data.acceptanceRoot):[];
   if (data.acceptanceRoot) issues.push(...legacyGuards(data.acceptanceRoot,data.claims,issues));
   const alerts=jobAlert(issues);
-  // The source project's one-night mode (16 Dec 2026, 00:20-08:00 UTC+3). Set your own window or remove it.
+  // An example of a one-night mode (one window, UTC+3). Set your own window or remove it.
   const morning=Date.parse('2026-12-16T08:00:00+03:00');
   const night=now>=Date.parse('2026-12-16T00:20:00+03:00')&&now<morning;
   const owner=ownerAlert(data,questions,open,night);

@@ -69,7 +69,7 @@ test('an attached branch, a foreign repository or a moved lane cannot stand in f
 test('keeps the original config, gate and test flags and writes reports to the assigned lane',()=>{
   // The original project's package.json script this test needs (a fixture, so the test runs without the app).
   const scripts={'test:media':'vitest run --config vitest.media.config.ts'}
-  const {commands}=localGroups({sets:[{id:'media+owner-fixes',mainPcSeconds:60}]},scripts)
+  const {commands}=localGroups({sets:[{id:'media+bug-fixes',mainPcSeconds:60}]},scripts)
   for (const command of commands) {
     const base='.deploy-temp/626-batch-example/'+command.name
     const [bash,gate,label,...args]=invocation('626',resolve('.'),command)('example',base)

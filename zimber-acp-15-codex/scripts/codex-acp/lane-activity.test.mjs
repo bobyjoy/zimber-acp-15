@@ -92,7 +92,7 @@ test('joint light receipts follow the active lane once and reset idle only on th
   const first='START HOST-test\r\nSTART '+one+' model-tiers HEAD='+a+' RAMMiB=5476\r\n'+stop+
     'START '+one+' references HEAD='+a+'\r\n';
   const between=first+stop+'ACP-END '+one+' HEAD='+a+' exit=0\r\nSTART HOST-test\r\n';
-  const second=between+'START '+two+' owner-fixes HEAD='+b+'\r\nPRIVATE\r\n';
+  const second=between+'START '+two+' bug-fixes HEAD='+b+'\r\nPRIVATE\r\n';
   const done=second+stop+'ACP-END '+two+' HEAD='+b+' exit=0\r\nACP-END '+stem+' exit=0';
   put('heartbeat-secondpc.txt');
   put('jobs-sent/'+key+'.ps1','',12*minute);
@@ -103,7 +103,7 @@ test('joint light receipts follow the active lane once and reset idle only on th
   };
   assert.deepEqual(read(first).running,[{key,lane:'625',suite:'625/references'}]);
   const live=read(second);
-  assert.deepEqual(live.running,[{key,lane:'626',suite:'626/owner-fixes'}]);
+  assert.deepEqual(live.running,[{key,lane:'626',suite:'626/bug-fixes'}]);
   assert.doesNotMatch(JSON.stringify(live),/PRIVATE/);
   assert.deepEqual(read(second,'running',4*minute).uncertain,new Set(['625','626']));
   for (const text of [between,done,second.replaceAll(two,two+'2'),second.replaceAll(b,a)]) {

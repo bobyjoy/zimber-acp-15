@@ -8,19 +8,16 @@ Verify owner, checkout, branch, status, gate, disk and claims. Resume saved work
 
 One return (≤15 lines) on done or a real blocker. Read small files once and keep notes to avoid rereads; each call repeats the whole context. Near 120k hand off between steps with decisions, paths and excluded causes. Save receipts, decisions, evidence paths and excluded causes. Never poll: wait once (≥5 min) or use a timed watcher. Several findings: edit and record each before checking the next.
 
-<!-- acp-covers:2026-12-17-1455 -->
 At 95% weekly only the worker nearest merge continues; others save by path, update cards and stop. Planned handback: no new plans after the cut-off; stop by the agreed time, logging full SHA, passes, next step and blockers.
 
 ## Save and test
 
-<!-- acp-covers:2026-12-15-1822 2026-12-15-2005 -->
 Plans list test data, grants, access, cost and UI automation; verify access early. Match the plan's [test changes](TEST-RULES.md#correct-tests) to the diff and first failures; log and fix misses. Red then green on real code. Search every consumer. Real shapes, derived counts, cached scans. Measure under parallel load.
 
 Start ACCEPT at first prep. Independent review of uncovered work. Prove fixes via `sweep-run.mjs --dev`, then freeze inputs. Exact keys by default.
 
 Balance with `sweep-plan.mjs`; chain whole groups under the guard. Time work, gaps and waits. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work; check its receipts and setup.
 
-<!-- acp-covers:2026-12-15-1533 -->
 Run whole test groups before each commit; on dev every reader of a changed path, docs and knowledge files too. Save ACP edits via `node scripts/codex-acp/acp-save.mjs -- <owned paths>`. Skip generated or unknown work.
 
 - Commit green paths now, later fixes separately. Flag over 30 min unsaved.
@@ -28,12 +25,12 @@ Run whole test groups before each commit; on dev every reader of a changed path,
 - Use the shared gate: nearest lane next, exclusive walks included. Parallel suites by guarded peak. Builds and walks alone.
 - Log command, exit, counts and times. Quote the first failure verbatim and link the full log. No secrets, new fakes or hash archives. Pricing waits for step 8.
 - Base-version tests in a throwaway worktree, never a stash. A mutant's run label names its expected red ([details](TEST-RULES.md#base-runs-mutants-and-ai-path)).
+- Your own list of test files: `node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label NAME` (one gate job per config). Never a bash script around the test runner: the gate refuses it.
 
 Log reasons. Flag [owner blockers](COORDINATOR-START.md#owner-decisions) now and in the lane's `question` with ID, advice, deadline, impact and parallel work. Only the coordinator routes packets.
 
 ## Testing a running app
 
-<!-- acp-covers:2026-12-16-1838 2026-12-16-1859 2026-12-16-2031 -->
 1. Real app, network, sign-in, database, jobs, storage and providers. No private guards, seals, offline or loopback wrappers, address remaps, fake proxies or stubs.
 2. Approved test account in test mode; stored keys through the app. Prove fixes first. Pay only without free proof. Drive the browser walk yourself.
 3. Verify the app responds, the job server lists all functions and a signed-in page shows real data. Test a result checker on good and bad samples before a one-time run.
@@ -51,17 +48,14 @@ STEP ASIDE at 3 h, 3 walks or 70M tokens without a new green. Finish running job
 
 Pin the gate before queueing (`gate-slot.sh` snapshots itself). Log the job ID. Diagnose a LOST job before any retry. Withdrawn or refused = waiting only; a refused start leaves the receipt incomplete, so keep its valid passes and rerun the same selection normally once the cause is fixed (no forced fresh run unless evidence is invalid). Classify a failed, refused or stopped run when its exit arrives; two refusals of the same class end those inputs. Walks count from admission. No resubmit, recovery included, while a coordinator hold stands ([lane cards](TEST-RULES.md#lane-cards)).
 
-<!-- acp-covers:2026-12-16-2326 2026-12-17-1202 -->
 Admit at measured peak (+10% if stopped) plus reserve; stop below the reserve, 4 GiB by default. Signed-in walks and full type checks of `ACP_SOLO_LANES` lanes run alone with 2 GiB; their whole slowest suite and walk build run alone, with 2 GiB only if 4 won't fit. Pause only own jobs. Verify [pauses](../workstreams/dev/HEAVY-PAUSES.json) resume.
 
 ## Order 19 lane catch-up
 
 From main run `node scripts/codex-acp/lane-admission.mjs <lane> <tested-SHA>`. Framework or record drift does not count for app sync. Merge code daily (cheap checks only), on shared edits or >150 behind, and once more at the landing turn before the gates. Resolve conflicts. Honor protected notice and G1/G2.
 
-<!-- acp-covers:2026-12-17-1510 -->
 After a [dev merge](TEST-RULES.md#catch-up) keep passes only for unchanged reads. Rerun affected and conflict groups, build and types. Stale or unbounded means full.
 
-<!-- acp-covers:2026-12-17-1424 -->
 Only its owner edits the lane JSON: scope, step, proof and remaining checks in `beforeLanding` or `beforeRelease` ([which goes where](TEST-RULES.md#landing-and-release)). Per full SHA renew `reviewPassedAt`, `suitesPassedAt` (zoned ISO, read from the event), `landingDecision` and `candidateSha` that round; keep proof age. Land within 2 h or log `landingBlocker` (check, owner, at). Only the coordinator lands. Card rules: [lane cards](TEST-RULES.md#lane-cards).
 
 Land finished features ON per the [release policy](COORDINATOR-START.md#release-policy). Log failures and OFF reasons. Walk after the service is proven.

@@ -7,7 +7,12 @@ let given={}
 try{given=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))}catch(e){if(e.code!=='ENOENT')throw e}
 const repo=path.resolve(given.repo||process.env.ACP_MAIN_REPO||process.cwd()).replace(/\\/g,'/')
 const slug=p=>path.resolve(p).replace(/[^A-Za-z0-9]/g,'-')
-const limits={diskFloorGiB:50,hourlyInput:10000000,readsPerChat:4,restartTokens:59999,helperStartTokens:59999,helperPeakTokens:200000,...given.limits}
+const everyMinutes=Number(given.everyMinutes)>0?Math.round(Number(given.everyMinutes)):60
+// readsPerChat counts per 30 minutes and is scaled to the step. The queue, case and share limits decide what is major.
+const limits={diskFloorGiB:50,hourlyInput:10000000,readsPerChat:4,restartTokens:59999,helperStartTokens:59999,helperPeakTokens:200000,
+  queueStretchMinutes:5,aloneFreeGiB:6,caseHours:24,wasteShare:0.01,notePendingMinutes:Math.max(45,Math.round(everyMinutes*1.5)),...given.limits}
+// What one note costs to write, read and act on. A finding is sent only when its saving is larger than the three together.
+const noteCost={writeTokens:30000,readTokens:150000,fixTokens:300000,writeMinutes:2,readMinutes:3,fixMinutes:15,...given.noteCost}
 module.exports={
   repo,
   homeBranch:given.homeBranch||'dev',
@@ -26,5 +31,10 @@ module.exports={
   deployPattern:given.deployPattern||'\\bdeploy\\.sh\\b|\\b(?:npm|pnpm|yarn)\\s+(?:run\\s+)?deploy\\b',
   dataPattern:given.dataPattern||'\\b(?:psql|mysql|mongosh)\\b',
   cronPattern:given.cronPattern||null,
+  everyMinutes,
+  // Labels of jobs that are meant to run alone.
+  aloneLabels:given.aloneLabels||'build|walk|scenarios',
+  dailyPacket:given.dailyPacket!==false,
+  noteCost,
   limits
 }

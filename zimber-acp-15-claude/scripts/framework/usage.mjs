@@ -81,6 +81,38 @@ function num(v) {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
 }
 
+/** The size of one call's context: input + cache read + cache write. The one formula for it (acp.41). */
+export function contextOf(u) {
+  return num(u?.input_tokens) + num(u?.cache_read_input_tokens) + num(u?.cache_creation_input_tokens);
+}
+
+/**
+ * The context size at the last call of a transcript, or null. Reads only the end of the file, more of it while no call is in the
+ * part read (a picture result can be megabytes long), at most `cap` bytes (acp.41, context-guard.mjs).
+ */
+export function lastContext(file, { first = 131072, cap = 8388608 } = {}) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const { size } = fs.fstatSync(fd);
+    for (let want = first; ; want *= 4) {
+      const len = Math.min(want, cap, size);
+      const buf = Buffer.alloc(len);
+      const got = fs.readSync(fd, buf, 0, len, size - len);
+      const lines = buf.toString('utf8', 0, got).split('\n');
+      if (len < size) lines.shift(); // cut in the middle
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"cache_read_input_tokens"')) continue;
+        let o;
+        try { o = JSON.parse(lines[i]); } catch { continue; }
+        if (o?.type === 'assistant' && o.message?.usage && o.message.model !== '<synthetic>') return contextOf(o.message.usage);
+      }
+      if (len === size || len === cap) return null;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * One transcript's totals { turns, input, cacheRead, cacheWrite, write5m, write1h, output, unreadable }.
  * Streams the file by fs.readSync chunks, split on the newline byte (a UTF-8 character never holds it).
@@ -151,7 +183,7 @@ export function summarize(file) {
       w1h * p[3] + num(u.output_tokens) * p[4]) / 1e6;
     total.modelUsd += callUsd;
     // acp.12 --cold: a call whose cache write is more than half of its whole context (input + cache read + cache write).
-    const ctx = num(u.input_tokens) + num(u.cache_read_input_tokens) + cw;
+    const ctx = contextOf(u);
     lastContext = ctx;
     if (ctx > peakContext) peakContext = ctx;
     // the first call of a transcript is always a cache write, so --cold leaves it out (acp.12 S8)

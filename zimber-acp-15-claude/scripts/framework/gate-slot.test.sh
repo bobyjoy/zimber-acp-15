@@ -195,6 +195,8 @@ check "g18 GATE_SLOTS_OFF=1: command runs directly, exit 5 passes through, no sl
 fresh
 repo="$T/repo"; fw="$repo/scripts/framework"
 mkdir -p "$fw" "$repo/.planning/workstreams/dev"
+# An unrecognised command books 2.5 GiB until three such sizes are known: these probes are small, so a busy PC never refuses them.
+echo '{"pauses":[],"peaks":{"suite#a":{"bytes":1000},"suite#b":{"bytes":1000},"suite#c":{"bytes":1000}}}' > "$repo/.planning/workstreams/dev/HEAVY-PAUSES.json"
 cp "$(dirname "$SCRIPT")"/heavy-{memory.cjs,run.cjs,run.ps1,priority.cjs,ticket.cjs,tsc-changes.cjs} "$(dirname "$SCRIPT")/next-16-typecheck.cjs" "$fw/"
 # The fixture repo stands in for the main checkout, so the gate never hands over to the real one (ACP_MAIN_REPO is
 # unset above, so the relocated default is the main checkout).
@@ -423,8 +425,9 @@ if [ $? -eq 0 ]; then ok "g27 another tree's copy hands over to the main checkou
   [ -n "$(ls .deploy-temp/managed-work/waiting/*.head.json 2>/dev/null)" ] || { echo 'no head marker'; kill $f $h; exit 1; }
   (export ACP_GATE_BACKFILL=0; timeout 12 bash scripts/framework/gate-slot.sh g28-off npm run test:g)
   [ ! -f g.ran ] || { echo 'backfilled while off'; kill $f $h; exit 1; }
-  gate_fixture g28-fill npm run test:g || { echo 'fill failed'; kill $f $h; exit 1; }
-  [ -f g.ran ] && [ ! -f f.done ] && [ ! -f build.ran ] || { echo 'not beside the suite'; kill $f $h; exit 1; }
+  # The suite has about 25 s left here: with the default 30 s between tries one missed try came too late (a red now and then).
+  GATE_PASS_EVERY=2 gate_fixture g28-fill npm run test:g || { echo 'fill failed'; kill $f $h; exit 1; }
+  [ -f g.ran ] && [ ! -f f.done ] && [ ! -f build.ran ] || { echo 'not beside the suite'; grep -ho '"holds":.*' .deploy-temp/heavy-completions/*.gate.json; kill $f $h; exit 1; }
   wait $f && wait $h && [ -f build.ran ] && [ -z "$(ls test-slots/queue)" ] &&
     [ -z "$(ls .deploy-temp/managed-work/waiting 2>/dev/null)" ] && node -e '
       const fs = require("node:fs"), dir = ".deploy-temp/heavy-completions"
@@ -434,6 +437,25 @@ if [ $? -eq 0 ]; then ok "g27 another tree's copy hands over to the main checkou
       if (off && off.admittedAt) process.exit(1)'
 ) > "$T/g28.log" 2>&1
 if [ $? -eq 0 ]; then ok "g28 a measured suite backfills beside the suite an exclusive head waits for; off with ACP_GATE_BACKFILL=0"; else bad "g28 $(tail -n 20 "$T/g28.log")"; fi
+
+# g29: a ticket whose run has ended (GATE_FOR_PID) withdraws; one whose run lives keeps its place
+fresh; export GATE_SLOTS_MAX=1
+mkdir "$T/d/slot-1"
+bash -c 'cat /proc/$$/winpid > "$1"; sleep 40; true' _ "$T/hold.win" & lp=$!; bgpids="$bgpids $lp"
+sleep 1; echo "x pid=1 winpid=$(cat "$T/hold.win") start=now cwd=/ cmd=x" > "$T/d/slot-1/owner"
+new_dead
+GATE_FOR_PID=$DEAD timeout 20 bash "$SCRIPT" g29-gone touch "$T/g29.ran" > "$T/g29.log" 2>&1; rc=$?
+left=$(ls "$T/d/queue")
+GATE_FOR_PID=$(cat "$T/hold.win") timeout 8 bash "$SCRIPT" g29-lives true >/dev/null 2>&1; rc2=$?
+check "g29 a ticket withdraws when the run that queued it has ended, not before" "$([ $rc -eq 143 ] && grep -q withdrawn "$T/g29.log" && [ -z "$left" ] && [ ! -e "$T/g29.ran" ] && [ $rc2 -eq 124 ] && echo yes)" "rc=$rc rc2=$rc2 left=$left $(cat "$T/g29.log")"
+kill $lp 2>/dev/null
+
+# g30: a bash script around vitest is refused with the right command; another script runs
+fresh
+printf 'npx vitest run --config vitest.agent.config.ts src/a.test.ts\n' > "$T/wrap.sh"; printf 'exit 5\n' > "$T/plain.sh"
+out=$(timeout 20 bash "$SCRIPT" g30 bash "$T/wrap.sh" 2>&1); rc=$?
+timeout 20 bash "$SCRIPT" g30-plain bash "$T/plain.sh" >/dev/null 2>&1; rc2=$?
+check "g30 a script around vitest is refused, another script runs" "$([ $rc -eq 2 ] && echo "$out" | grep -q -- '--files' && [ $rc2 -eq 5 ] && [ -z "$(ls "$T/d/queue" 2>/dev/null)" ] && echo yes)" "rc=$rc rc2=$rc2 $out"
 
 echo "gate-slot test: $pass passed, $fail failed"
 [ $fail -eq 0 ]

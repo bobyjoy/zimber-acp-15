@@ -128,7 +128,7 @@ function sha256(filePath) {
 }
 
 /* ---------------------------------------------------------------------------
- * ‼ 155-05 (E1) — RECEIPT_NORMALISED: THE ONE DIFFERENCE THAT OBLIGES NOBODY.
+ * ‼ (E1) — RECEIPT_NORMALISED: THE ONE DIFFERENCE THAT OBLIGES NOBODY.
  *
  * ══ THE GAP ═══════════════════════════════════════════════════════════════════
  * Sixteen packets sat in RECEIPT_MISMATCH and ALL SIXTEEN were byte-identical
@@ -352,7 +352,7 @@ function derivedReceiptPath(sourcePath, sourceRoot, receiptRootName) {
 
 function loadTombstones() {
   const byPath = new Map()
-  // ‼ 155-05 (E3) — THIS GUARD IS CORRECT, AND THE REGISTER ITEM THAT CALLS IT A GAP IS A
+  // ‼ (E3) — THIS GUARD IS CORRECT, AND THE REGISTER ITEM THAT CALLS IT A GAP IS A
   // MISDIAGNOSIS. Checked against the code and the evidence rather than repeated:
   //   • every tombstone entry binds a packet AND a replacement under 'Claude out' and a
   //     supersession review under 'Codex out' (canonicalBoundPath, below). It is a registry for
@@ -362,7 +362,7 @@ function loadTombstones() {
   //     under 'Codex out/' and 0 under 'Claude out/' — measured, and asserted in the suite. They
   //     are packets CODEX authored and CLAUDE receipted. The register's phrase 'the Claude
   //     direction' is ambiguous, and on the natural reading — packets Claude SENT — it is wrong.
-  //   • and they need no tombstone at all: 155-05 classifies all 16 as RECEIPT_NORMALISED, so the
+  //   • and they need no tombstone at all: the line-ending rule (E1) classifies all 16 as RECEIPT_NORMALISED, so the
   //     retirement path was never the mechanism they were waiting for.
   // ‼ NO BEHAVIOUR IS CHANGED HERE. The real residual, named so it is not rediscovered: there is
   // no tombstone registry for the OTHER direction. Nothing needs one today, and inventing a
@@ -535,7 +535,7 @@ function tombstoneApplies(incomingPath, incomingHash) {
 }
 
 const pending = []
-/** ‼ 155-05 (E1) — receipts that differ ONLY by line endings. Reported, never blocking. */
+/** ‼ (E1) — receipts that differ ONLY by line endings. Reported, never blocking. */
 const normalisedReceipts = []
 
 for (const incomingPath of walkMarkdownFiles(incomingRoot).sort()) {
@@ -555,7 +555,7 @@ for (const incomingPath of walkMarkdownFiles(incomingRoot).sort()) {
         retired.push({ incomingPath, tombstone: t })
         continue
       }
-      // ‼ 155-05 (E1) — LINE ENDINGS ONLY? Then the authoritative output was not altered, the
+      // ‼ (E1) — LINE ENDINGS ONLY? Then the authoritative output was not altered, the
       // sender owes nothing, and the receipt is not overwritten. See `normalisedSha256`.
       // Both regular files first: a directory or a socket at the receipt path is a real problem.
       const normalised =
@@ -628,7 +628,7 @@ const retiredLines =
       ]
 
 /**
- * ‼ 155-05 (E1) — REPORTED ON EVERY RUN, exactly as a retirement is, and for the same reason: a
+ * ‼ (E1) — REPORTED ON EVERY RUN, exactly as a retirement is, and for the same reason: a
  * classification nobody can see is the failure mode this whole mechanism exists to avoid. All three
  * digests are printed so a reader can CHECK the classification rather than believe it.
  */

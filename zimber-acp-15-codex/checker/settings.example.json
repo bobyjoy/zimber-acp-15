@@ -4,7 +4,23 @@
   "claudeProjects": { "coordinator": "folder-name-under-.claude-projects" },
   "tzOffsetHours": 0,
   "taskName": "CodexClaudePeerMonitor",
+  "everyMinutes": 60,
   "landingLane": "landing",
   "landingPrefix": "landing-",
-  "limits": { "diskFloorGiB": 50, "hourlyInput": 10000000, "readsPerChat": 4, "restartTokens": 59999, "helperStartTokens": 59999, "helperPeakTokens": 200000 }
+  "aloneLabels": "build|walk|scenarios",
+  "dailyPacket": true,
+  "noteCost": { "writeTokens": 30000, "readTokens": 150000, "fixTokens": 300000, "writeMinutes": 2, "readMinutes": 3, "fixMinutes": 15 },
+  "limits": {
+    "diskFloorGiB": 50,
+    "hourlyInput": 10000000,
+    "readsPerChat": 4,
+    "restartTokens": 59999,
+    "helperStartTokens": 59999,
+    "helperPeakTokens": 200000,
+    "queueStretchMinutes": 5,
+    "aloneFreeGiB": 6,
+    "caseHours": 24,
+    "wasteShare": 0.01,
+    "notePendingMinutes": 90
+  }
 }

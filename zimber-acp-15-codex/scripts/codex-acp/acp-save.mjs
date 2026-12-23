@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isAcpFile } from './acp-files.mjs'
+import { isAcpFile, nodeTestConcurrency } from './acp-files.mjs'
 
 const here = fileURLToPath(import.meta.url)
 const root = resolve(dirname(here), '../..')
@@ -81,7 +81,7 @@ export function verificationPlan(cwd, files) {
     else if (file.startsWith(suite)) tests.add(suite + 'round-report.test.mjs')
     else throw new Error('Missing test for ' + file)
   }
-  return checks.concat([['--test', '--test-reporter=tap', '--test-concurrency=1', ...tests]])
+  return checks.concat([['--test', '--test-reporter=tap', nodeTestConcurrency([...tests]), ...tests]])
 }
 
 function verify(cwd, files) {

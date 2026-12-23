@@ -82,6 +82,9 @@ test('deduplicates suites when several paths use the same test', t => {
   assert.ok(verificationPlan(cwd, ['scripts/framework/gate-slot.test.sh']).at(-1)
     .includes('scripts/framework/heavy-ticket.test.cjs'))
   assert.throws(() => verificationPlan(cwd, ['scripts/framework/unknown.sh']), /No verification/)
+  // codex-acp test files share nothing, three run at once; a selection with any other folder stays one at a time.
+  assert.ok(verificationPlan(cwd, [card, spec]).at(-1).includes('--test-concurrency=3'))
+  assert.ok(verificationPlan(cwd, [card, 'scripts/framework/gate-slot.sh']).at(-1).includes('--test-concurrency=1'))
 })
 
 test('a script syntax error leaves the entire selection out of the index', t => {

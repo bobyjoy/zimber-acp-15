@@ -10,15 +10,15 @@ import {assess} from './acceptance.mjs'
 const scripts = {'test:scenarios':'vitest run --config vitest.scenarios.config.ts',
   'test:scenarios:b':'vitest run --config vitest.scenarios-b.config.ts','test:agent':'vitest run --config vitest.agent.config.ts'}
 const mainPc = id => ({id, mainPcSeconds:10})
-const plan = {sets:[mainPc('scenarios'), mainPc('agent+scenarios-b'), mainPc('owner-fixes'),
+const plan = {sets:[mainPc('scenarios'), mainPc('agent+scenarios-b'), mainPc('bug-fixes'),
   {id:'drafts+model-tiers',secondPcSeconds:100}]}
 
 test('chains original local scripts only, preserving whole groups with full Scenarios last', () => {
   const {commands, secondPc} = localGroups(plan,scripts)
   assert.deepEqual(secondPc,['drafts+model-tiers'])
-  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:scenarios:b','vitest:owner-fixes','test:scenarios'])
+  assert.deepEqual(commands.map(c=>c.type),['test:agent','test:scenarios:b','vitest:bug-fixes','test:scenarios'])
   assert.deepEqual(commands[0].args,['npm.cmd','run','test:agent','--'])
-  assert.deepEqual(commands[2].args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.owner-fixes.config.ts'])
+  assert.deepEqual(commands[2].args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.bug-fixes.config.ts'])
   const [user] = localGroups({sets:[mainPc('user-media')]},scripts).commands
   assert.equal(user.type,'vitest:user-media')
   assert.deepEqual(user.args,['node','node_modules/vitest/vitest.mjs','run','--config','vitest.user-media.config.ts'])
@@ -37,14 +37,14 @@ test('the gate keys a sweep run by its worker count and the receipt reads the pe
     return [type,peakKey(type,stageHeap(type,argv))]
   })
   assert.deepEqual(keys,[['test:agent','test:agent@workers1'],['test:scenarios:b','test:scenarios:b@workers1'],
-    ['vitest:owner-fixes','vitest:owner-fixes'],['test:scenarios','test:scenarios@workers1']])
+    ['vitest:bug-fixes','vitest:bug-fixes'],['test:scenarios','test:scenarios@workers1']])
   const label = '624-agent-abcdef0123-mxr41dzp', peak = {bytes:1000, stopped:false, label}
   const job = {label, type:'test:agent', peakKey:'test:agent@workers1', code:0}
   const command = ['bash','gate',label,'npm.cmd','run','test:agent','--','--maxWorkers=1']
   assert.deepEqual(ledgerRun({peaks:{'test:agent@workers1':peak,'test:agent':{bytes:5,label:'other'}},last:job},'test:agent',label,command),
     {job,peak})
   // Another job's finish overwrote ledger.last: the key still comes from this run's command, so the peak is found.
-  const other = {label:'other-job', type:'vitest:owner-fixes', code:0}
+  const other = {label:'other-job', type:'vitest:bug-fixes', code:0}
   const taken = ledgerRun({peaks:{'test:agent@workers1':peak},last:other},'test:agent',label,command)
   assert.equal(taken.peak,peak)
   assert.equal(taken.job,null)

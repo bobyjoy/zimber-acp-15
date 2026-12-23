@@ -258,13 +258,14 @@ function rowsLeft(root, t, lists) {
   const runs = plan.configs.filter(c => c?.mode === 'files' || c?.mode === 'whole')
   const at = runs.findIndex(c => c.name === row)
   if (at < 0) return { reason: 'track-land: row '+row+' is not a row of the plan' }
-  return { left: runs.length - at, of: runs.length }
+  return { left: runs.length - at, of: runs.length, since: Date.parse(plan.at) }
 }
 // Ranks only when no lane was verified by its card (nearest) or the legacy step-aside: those keep their precedence, the
 // daily landing's verified card included. The track-land run with the fewest rows left wins, then the earlier ticket; a
-// run that cannot be ranked counts as the farthest. The winner moves before the first track-land ticket, never before a
-// ticket that waits ahead of every track-land run and never past a ticket of the landing lane (a card whose track is
-// landing), so no other kind of ticket loses its place to it.
+// run that cannot be ranked counts as the farthest. The winner moves before the first track-land ticket and before the
+// first ticket that arrived after its run started (at in plan.json; seen: 38 rows, filed one at a time, each joined the
+// end of the queue), never before a ticket that waited before the run and never past a ticket of the landing lane (a card
+// whose track is landing).
 function trackNearest(root, known, why) {
   const lists = new Map(), landing = new Map()
   const isLanding = id => {
@@ -281,13 +282,13 @@ function trackNearest(root, known, why) {
     try { r = rowsLeft(root, t, lists) } catch (e) { r = { reason: 'track-land: cannot read the run ('+(e?.message ?? e)+')' } }
     if (r.reason) { why(t, r.reason); continue }
     why(t, 'track-land: '+r.left+' of '+r.of+' rows left')
-    if (r.left < (best?.left ?? Infinity)) best = { ...t, left: r.left }
+    if (r.left < (best?.left ?? Infinity)) best = { ...t, left: r.left, since: r.since }
   }
   if (!best) return
   const at = known.findIndex(t => t.name === best.name)
   let after = -1
   for (let i = 0; i < at; i++) if (isLanding(known[i].id)) after = i
-  return { winner: best, anchor: known.find((t, i) => i > after && i <= at && isTrack(t)) }
+  return { winner: best, anchor: known.find((t, i) => i > after && i <= at && (isTrack(t) || t.at > best.since)) }
 }
 
 // Order names only. Bash still owns liveness, ticket ageing and cleanup.

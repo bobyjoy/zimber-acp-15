@@ -33,8 +33,8 @@
       "metric": "oversizeShare",
       "before": 0.1,
       "target": 0.05,
-      "layer": "rule",
-      "where": "references/standard-brief.md",
+      "layer": "guard",
+      "where": "scripts/framework/context-guard.mjs (switch it on: install-context-guard.mjs); references/standard-brief.md, rule 12",
       "since": "2030-01-01T00:00:00Z"
     },
     {
@@ -95,6 +95,66 @@
       "target": 5,
       "layer": "guard",
       "where": "the tool that was replaced",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "queue-never-idles-with-work",
+      "principle": "A shared queue must not stand still while something that waits could run. Only the first in line may hold a place, and only for what it can really use; one that cannot start yet lets smaller work go by, whatever else stands between them. Measure the standing time and keep the reason of every wait with the job, or nobody can explain the stall afterwards.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "idleQueueShare",
+      "before": 0.1,
+      "target": 0.02,
+      "layer": "guard",
+      "where": "scripts/framework/heavy-memory.cjs",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "stored-copies-go-with-the-change",
+      "principle": "A test that stores a copy of a result (a hash, a size, a count) goes red whenever the result changes on purpose. The one who makes the change runs those tests at once and looks at each difference, because only then is it known whether it was intended. Left to the shared check they cost everyone a repeat. A list of tests skipped as owed must never hold them.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "storedCopyShare",
+      "before": 0.6,
+      "target": 0.15,
+      "layer": "guard",
+      "where": "scripts/codex-acp/stored-copies.mjs, at the END gate of every plan",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "one-measured-door-to-the-queue",
+      "principle": "A shared queue can only pack work side by side when it knows what each job needs. A home-made script hides that, so it must be booked as if it needed everything, and everything else waits. Give one door that measures and splits the work, and let the queue refuse the forms it cannot measure, naming the right door. An empty list of work is a fault to report, never a reason to run everything.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "shortTestWait",
+      "before": 24.1,
+      "target": 5,
+      "layer": "guard",
+      "where": "scripts/framework/gate-slot.sh; scripts/codex-acp/stored-copies.mjs --files",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "waiting-work-dies-with-its-owner",
+      "principle": "Whatever waits in a shared place on behalf of a run must leave when that run ends, however it ends. Otherwise the place fills with work nobody will read, and the next run queues the same work again.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "repeatedTestShare",
+      "before": 0.15,
+      "target": 0.1,
+      "layer": "guard",
+      "where": "scripts/framework/gate-slot.sh (GATE_FOR_PID)",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "silence-is-not-a-pass",
+      "principle": "A checker that reports nothing has proved nothing until it is known that it could have reported. For every kind of finding, plant one real case and see it arrive at the reader; and have the checker say what it looked at, not only what it found. The same holds for a test group that ran no test.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "before": 0.25,
+      "target": 0.15,
+      "layer": "guard",
+      "where": ".claude/get-shit-done/references/peer-monitor.md section 2; zimber-acp-15-codex/checker; scripts/codex-acp/stored-copies.mjs (a group with 0 tests is no result)",
       "since": "2030-01-01T00:00:00Z"
     }
   ]

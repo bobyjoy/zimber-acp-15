@@ -167,7 +167,7 @@ Settings: `ACP_MAIN_REPO`, `ACP_HOME_BRANCH`, `ACP_EXTRA_TREES`, `ACP_SECOND_PC_
 
 ## Lessons from running it
 
-- **A failed turn breaks the chain.** Each tick is started by the turn the previous tick woke. On 15 December one woken turn
+- **A failed turn breaks the chain.** Each tick is started by the turn the previous tick woke. Once, one woken turn
   failed on a dropped connection. Nothing started the next tick, and later background notices only queued. The usage-limit wake
   hook (`zimber-acp-15-claude/hooks/`) handles usage limits only. Extend it to connection failures if the monitor must survive
   network drops.

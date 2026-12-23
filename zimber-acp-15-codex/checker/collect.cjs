@@ -26,7 +26,7 @@ function tail(f,limit,start=0){
 }
 function running(pid){if(!Number.isSafeInteger(pid)||pid<1)return null;try{process.kill(pid,0);return true}catch(e){return e.code==='ESRCH'?false:null}}
 function look(){
-  const prev=json(own('state.json'))||{},since=prev.now||now-30*min
+  const prev=json(own('state.json'))||{},since=prev.now||now-S.everyMinutes*min
   const n=(prev.n||0)+1, speed=true, next={now,n,pos:{},metas:{},green:{},slots:{},armed:{},totals:prev.totals||{agents:0,turns:0,plans:0,landings:0}}
   const snap={revision:3,number:n,from:iso(since),through:iso(now),localTime:clock(now),speed,limits:[]}
   const guard=(label,fn)=>{try{return fn()}catch(err){snap.limits.push(label+' unavailable '+(err.code||''));return null}}
@@ -152,6 +152,11 @@ function look(){
       })
     }
   }
+  // A reservation is a running job without a slot. Its ticket name holds its time in nanoseconds and its process.
+  const reserved=list(join(slots,'queue')).filter(n=>read(join(slots,'queue',n)).startsWith('gate-held')).map(n=>n.match(/^(\d{19})-(\d+)$/)).filter(Boolean)
+    .map(m=>'reserved winpid='+m[2]+' start='+iso(Number(m[1].slice(0,13))))
+  snap.queue=guard('queue',()=>review.queue({jobs,held:liveSlots.concat(reserved),waiting:waiters,since,now,measured:!!(stat(g)||stat(slots)),
+    stretchMin:S.limits.queueStretchMinutes,aloneLabels:S.aloneLabels,alive:running}))
   const observed=jobs.filter(j=>ms(j.endedAt)>Math.max(now-day,Number(backups)*1000))
   snap.batchCosts=review.batchCosts(observed)
   snap.groupFlow=guard('group flow',()=>review.groupFlow(observed,since,now))

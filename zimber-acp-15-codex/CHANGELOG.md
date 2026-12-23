@@ -1,5 +1,23 @@
 # ACP for Codex
 
+## 2026-12-23 — Zimber ACP 16.5 (source 1.11.2-acp.42-codex)
+
+The source moves from 1.11.2-acp.36-codex to 1.11.2-acp.42-codex.
+
+- **Stored copies.** `stored-copies.mjs` runs the tests whose stored hash, size or count a change may have made out of date;
+  `--files LIST` runs your own list of test files, one measured gate job per config. Eval sets run in their free scripted mode,
+  and a group in which no test ran is no pass. A stopped run takes its waiting jobs out of the queue.
+- **Gate** (shared with the Claude half): a briefly held shared file no longer ends a job; a job beside running jobs counts only
+  what they may still take; a bash script around a test runner is refused.
+- **Checker can speak** (`checker/`): every finding carries a cost, the queue has its own measures, the check runs hourly and
+  writes one line a day.
+- **Bounded reads** (`sweep-readers.mjs`): a few proven files no longer make whole test groups run again.
+
+Does not apply to Codex, and why:
+- the context guard hook: Codex's hook input carries no agent id, so a helper cannot be told apart from the main session;
+- running only the red files again after a failed merge: that lives in the track tools, which are not in this package;
+- the two audit meters (`storedCopyShare`, `idleQueueShare`): they belong to the Claude half's audit.
+
 ## 2026-12-23 — Zimber ACP 16.4 (source 1.11.2-acp.36-codex)
 
 The source moves from 1.11.2-acp.35-codex to 1.11.2-acp.36-codex.

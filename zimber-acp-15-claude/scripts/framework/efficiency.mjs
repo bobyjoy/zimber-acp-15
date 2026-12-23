@@ -11,12 +11,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 export const DEFAULTS = {
   transcripts: [], // folder names under ~/.claude/projects; empty = the folder of this checkout
   testRows: null, // a folder of *.gate.json receipts, or null
   checkLabel: '^(.+-reach-[0-9a-f]{7,40})-', // the part of a receipt label that names one check of one version
+  checkReports: null, // the start of the folders that hold the vitest JSON reports of the merge checks, in any worktree, or null
   history: '.deploy-temp/efficiency/history.jsonl',
   prices: { opus: [4, 0.2, 20], sonnet: [2, 0.1, 10], haiku: [0.1, 0.01, 0.5], fable: [8, 0.2, 40] }, // input, cache read, output per MTok
   roles: [ // first match wins, first on the agent type, then on the description
@@ -42,6 +44,8 @@ export const METRICS = {
   repeatedTestShare: 'minutes spent on a test row that had already run, share of test minutes',
   checkMinutes: 'test minutes that 9 of 10 checks of one version stayed below',
   shortTestWait: 'minutes in the queue that 9 of 10 tests of under 2 minutes stayed below',
+  idleQueueShare: 'time the queue ran nothing for 2 minutes or more while work waited, share of the time it had work',
+  storedCopyShare: 'failed tests of the merge checks that only hold an outdated copy of a result, share of all their failed tests',
 };
 
 const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return d; throw new Error(`${f}: ${e.message}`); } };
@@ -114,17 +118,75 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
 export function testRows(dir, from, checkLabel = DEFAULTS.checkLabel) {
   if (!dir || !fs.existsSync(dir)) return [];
   const out = [];
-  for (const f of fs.readdirSync(dir)) {
+  const names = fs.readdirSync(dir); const done = new Set(names); const now = Date.now();
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const f of names) {
+    // A row still open: it waits or runs until now. run stays null, so only the idle-queue meter reads it.
+    if (f.endsWith('.gate.running.json') && !done.has(f.replace('.running', ''))) {
+      const j = read(path.join(dir, f), {}); const asked = Date.parse(j.queuedAt || ''); const began = Date.parse(j.childAt || '') || null;
+      if (asked && alive(began ? j.monitorPid : j.supervisorPid)) out.push({ label: j.label || f, check: null, key: f, run: null, wait: ((began ?? now) - asked) / 60000, end: now, began, why: j.holds?.at(-1)?.why });
+    }
     if (!f.endsWith('.gate.json')) continue;
     let j; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
     const end = Date.parse(j.endedAt || ''); if (!(end >= from)) continue;
     const start = Date.parse(j.childAt || '') || 0;
-    out.push({ label: j.label || f, check: new RegExp(checkLabel).exec(j.label || '')?.[1] ?? null, key: (j.label || f).replace(/[0-9a-f]{7,40}/g, '').replace(/-(retry|rerun|r\d+)$/, ''), run: start ? (end - start) / 60000 : null, wait: ((start || end) - Date.parse(j.queuedAt || '')) / 60000, end });
+    out.push({ label: j.label || f, check: new RegExp(checkLabel).exec(j.label || '')?.[1] ?? null, key: (j.label || f).replace(/[0-9a-f]{7,40}/g, '').replace(/-(retry|rerun|r\d+)$/, ''), run: start ? (end - start) / 60000 : null, wait: ((start || end) - Date.parse(j.queuedAt || '')) / 60000, end, why: j.holds?.at(-1)?.why });
   }
   return out.sort((a, b) => a.end - b.end);
 }
 
-export function measure(list, rows) {
+/** Minutes the queue ran nothing while a row waited (idle; a handover under 2 minutes is none), and minutes it had any work (busy). */
+export function queueIdle(rows, from = 0) {
+  const at = rows.map((r) => ({ r, start: r.began ?? r.end - (r.run ?? 0) * 60000 })).map((x) => ({ ...x, asked: x.start - x.r.wait * 60000 })).filter((x) => x.r.end > from);
+  const cuts = [...new Set(at.flatMap((x) => [x.asked, x.start, x.r.end]).map((t) => Math.max(t, from)))].sort((a, b) => a - b);
+  const gaps = []; let busy = 0;
+  for (let i = 1; i < cuts.length; i++) {
+    const [a, b] = [cuts[i - 1], cuts[i]]; const waiters = at.filter((x) => x.asked <= a && b <= x.start).map((x) => x.r);
+    const runs = at.some((x) => x.start <= a && b <= x.r.end && x.start < x.r.end); if (runs || waiters.length) busy += b - a;
+    if (runs || !waiters.length) continue;
+    const g = gaps.at(-1); if (g?.to === a) { g.to = b; g.waiters = [...new Set([...g.waiters, ...waiters])]; } else gaps.push({ from: a, to: b, waiters });
+  }
+  const long = gaps.filter((g) => g.to - g.from >= 120000).sort((a, b) => (b.to - b.from) - (a.to - a.from));
+  return { idle: long.reduce((n, g) => n + g.to - g.from, 0) / 60000, busy: busy / 60000, worst: long[0] };
+}
+
+/** The vitest JSON reports of the merge checks since FROM, in every worktree of ROOT: [{ dir, report }]. PREFIX: the setting checkReports. */
+export function checkReports(root, from, prefix) {
+  if (!prefix) return [];
+  let trees = [root];
+  try { trees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9).trim()); } catch { /* no git: this folder only */ }
+  const out = [];
+  for (const tree of trees) {
+    const parent = path.join(tree, path.dirname(prefix)); if (!fs.existsSync(parent)) continue;
+    for (const d of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (!d.isDirectory() || !d.name.startsWith(path.basename(prefix))) continue;
+      const dir = path.join(parent, d.name);
+      for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+        try {
+          const file = path.join(dir, f); if (fs.statSync(file).mtimeMs < from) continue;
+          const text = fs.readFileSync(file, 'utf8'); if (text.includes('"testResults"')) out.push({ dir: d.name, report: JSON.parse(text) });
+        } catch { /* a report being written, or too large to read */ }
+      }
+    }
+  }
+  return out;
+}
+
+/** A failure that shows a stored hash, size or count beside the new one: mostly a copy an intended change made out of date. */
+export const storedCopyRed = (message) => /'[0-9a-f]{8,}…?'? ?to (be|deeply equal|equal) '[0-9a-f]{8}|expected '[0-9a-f]{12}|expected (\[ ?\d|\d+ to be \d+|\{ count)/.test(String(message).replace(/\s+/g, ' '));
+
+/** Each failed test once per check: { file, title, stored }. */
+export function checkReds(reports) {
+  const seen = new Map();
+  for (const { dir, report } of reports) for (const s of report.testResults ?? []) for (const a of s.assertionResults ?? []) {
+    if (a.status !== 'failed') continue;
+    const key = [dir, path.basename(s.name), a.title].join('|');
+    if (!seen.has(key)) seen.set(key, { file: s.name.replaceAll('\\', '/'), title: a.title, stored: storedCopyRed(a.failureMessages?.[0] ?? '') });
+  }
+  return [...seen.values()];
+}
+
+export function measure(list, rows, from, reds = []) {
   const sum = (f) => list.reduce((a, r) => a + f(r), 0); const total = sum((r) => r.usd);
   const by = (role) => sum((r) => (r.role === role ? r.usd : 0)); const main = by('coordination');
   const checks = {}; for (const x of rows) if (x.check && x.run !== null) checks[x.check] = (checks[x.check] ?? 0) + x.run;
@@ -142,11 +204,13 @@ export function measure(list, rows) {
     repeatedTestShare: share(again, minutes),
     checkMinutes: p90(Object.values(checks)),
     shortTestWait: p90(rows.filter((x) => x.run !== null && x.run < 2).map((x) => x.wait)),
+    idleQueueShare: share(queueIdle(rows, from).idle, queueIdle(rows, from).busy),
+    storedCopyShare: share(reds.filter((x) => x.stored).length, reds.length),
   };
 }
 
 /** What deserves a look: a set limit passed, or a value far from its own usual one, or one helper far above its role. */
-export function findings(m, list, history, cfg, rows = []) {
+export function findings(m, list, history, cfg, rows = [], from = 0) {
   const out = [];
   for (const k of Object.keys(METRICS)) {
     // A meter with a limit that stays empty is broken or unused: silence is not a pass.
@@ -160,6 +224,8 @@ export function findings(m, list, history, cfg, rows = []) {
   const repeats = Object.entries(groups).map(([key, a]) => ({ key, n: a.length, min: a.reduce((p, q) => p + q, 0) - Math.max(...a) })).filter((g) => g.min >= 10).sort((a, b) => b.min - a.min);
   const all = repeats.reduce((a, g) => a + g.min, 0);
   if (typeof cfg.limits.repeatedTestShare === 'number' && m.repeatedTestShare > cfg.limits.repeatedTestShare && all) out.push(`repeats by group, ${Math.round(all)} minutes: ${repeats.slice(0, 4).map((g) => `${g.key} ${g.n} runs, ${Math.round(g.min)} min again`).join('; ')}`);
+  const { worst } = queueIdle(rows, from);
+  if (typeof cfg.limits.idleQueueShare === 'number' && m.idleQueueShare > cfg.limits.idleQueueShare) out.push(`the queue stood still, longest ${Math.round((worst.to - worst.from) / 60000)} min, ${worst.waiters.length} waited: ${worst.waiters.slice(0, 3).map((r) => `${r.label}${r.why ? ` (${r.why})` : ''}`).join('; ')}`);
   const causes = {}; for (const r of list) for (const c of r.cold) { const g = (causes[c.cause] ??= { n: 0, usd: 0, who: new Set() }); g.n++; g.usd += c.usd; g.who.add(r.name); }
   for (const [c, g] of Object.entries(causes).sort((a, b) => b[1].usd - a[1].usd)) out.push(`re-read of a whole context, ${c}: ${g.n} times, ${g.usd.toFixed(1)} USD (${[...g.who].slice(0, 3).join('; ')})`);
   for (const r of list) {
@@ -212,8 +278,11 @@ export async function audit({ root = process.cwd(), home = os.homedir(), since, 
   const hist = path.resolve(root, cfg.history); const history = fs.existsSync(hist) ? fs.readFileSync(hist, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   const list = (await Promise.all(transcriptFiles(cfg, since, home).map((f) => readTranscript(f, since, cfg)))).filter((r) => r.steps);
   const rows = testRows(cfg.testRows && path.resolve(root, cfg.testRows), since, cfg.checkLabel);
-  const metrics = measure(list, rows);
-  const look = findings(metrics, list, history, cfg, rows);
+  const reds = checkReds(checkReports(root, since, cfg.checkReports));
+  const metrics = measure(list, rows, since, reds);
+  const look = findings(metrics, list, history, cfg, rows, since);
+  const stale = [...new Set(reds.filter((x) => x.stored).map((x) => path.basename(x.file)))];
+  if (stale.length) look.push(`outdated stored copies reached a merge check, ${reds.filter((x) => x.stored).length} of ${reds.length} failed tests: ${stale.slice(0, 6).join(', ')}${stale.length > 6 ? ` and ${stale.length - 6} more files` : ''}`);
   const trend = wasteTrend(history, metrics.wasteShare); // before this audit is recorded
   const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, metrics };
   if (record && list.length) { fs.mkdirSync(path.dirname(hist), { recursive: true }); fs.appendFileSync(hist, `${JSON.stringify(row)}\n`); history.push(row); }

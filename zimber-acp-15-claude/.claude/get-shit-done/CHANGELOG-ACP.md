@@ -5,6 +5,54 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.42 (2026-12-23; public Zimber ACP 16.5)
+
+The queue of heavy jobs no longer dies on a briefly held file, waits for nobody, or counts memory twice; a helper is told its
+context size; a checker must be able to speak. This entry and the five below it came with one public release.
+
+### acp.42
+- `heavy-memory.cjs` `replaceFile`: a shared queue file that another program holds for a moment (EPERM, EACCES, EBUSY) is replaced
+  or read again for up to 3 s, every 50 ms; any other fault is thrown at once. `heavy-ticket`, `heavy-evidence` and
+  `heavy-detached` use the same function. Before, one refused rename of the pause ledger ended the job that wrote it. A test
+  refuses any new direct rename in these tools.
+- `gate-slot.sh`: a waiting ticket withdraws when the run that queued it has ended (`GATE_FOR_PID`, set by `stored-copies.mjs`;
+  asked every 30 s). Test g29.
+- `stored-copies.mjs`: eval sets run in their free scripted mode, and a group in which no test ran counts as no result (exit 1).
+- `stored-copies.mjs --files LIST`: a helper's own list of test files, one measured gate job per config. `gate-slot.sh` refuses a
+  bash script around vitest and names that command: such a job is unknown to the gate and runs alone, in sequence. Tests c8, g30.
+- `peer-monitor.md`: a checker must be able to speak (a planted case per kind of finding, one daily line); the shared queue is a
+  check area; one check an hour while work runs well.
+
+### acp.41
+- `context-guard.mjs` (new): a PostToolUse hook that tells a helper its own context size, which it cannot see. From 150k tokens,
+  then at every further 40k, one short text: finish the step, commit, write the card, hand back. Silent for the main session, for a
+  plan checker and on any error. Limits: `acp-limits.json`, `contextGuard` (false = off). Not active until you run
+  `install-context-guard.mjs` once per machine (`--status`, `--remove`); it merges one entry into the user settings and keeps a
+  backup. `usage.mjs` gained `contextOf` and `lastContext`. Tests: `context-guard.test.mjs`.
+
+### acp.40
+- `heavy-memory.cjs`: a job beside running jobs reserves for each of them only what it may still take (booking less current use).
+  Before, the same memory was counted twice. The whole booking stays for a job younger than 60 s, for a use that is missing or
+  old, and once a job used more than it booked. `heavy-run.ps1` writes the use beside the peak it already sampled.
+
+### acp.39
+- `sweep-readers.mjs` (Codex half) `BOUNDED_READS`: a short list of files whose run-time paths a person proved bounded, each at
+  one exact blob, so they no longer make whole groups run again. A lock or package change still runs every group.
+
+### acp.38
+- A landing run that failed runs only its red files and the files the fix reaches again; other passes of the same run stand.
+  This lives in the source project's track tools, which are not in the package: here it is the rule in words.
+
+### acp.37
+- `stored-copies.mjs` (Codex half, new): finds and runs the tests that hold a stored hash, size or count which a change may have
+  made out of date. In the source project 43 of 71 failed merge-check tests were such copies, found hours after the plan ended.
+  Every plan runs it at its end gate, and so does every join of plans.
+- `efficiency.mjs`: two meters, `storedCopyShare` and `idleQueueShare` (time the queue stood still while work waited), each
+  with a lesson.
+- A gate receipt keeps the last 12 reasons a job had to wait. A signed-in walk stays open until its questions are answered.
+- Gate: a waiting ticket that waits for no memory holds smaller jobs back only for its first minute. A job's size comes only from
+  a record of the same command, or from a named rule. A test job short of memory starts with one worker when that fits.
+
 ## 1.11.2-acp.36 (2026-12-23; public Zimber ACP 16.4)
 
 Both sides now measure their own waste, the self tick names a stuck queue and idle capacity, and both checkers ship.
@@ -278,7 +326,7 @@ One fix in the source project's `track-land.mjs` (not in this package; see WHATS
 Two tool fixes.
 
 ### Fixed
-- `scripts/framework/heavy-memory.cjs` `jobType`: the two named batch rows (`owner-fixes`, `user-media`) matched only a
+- `scripts/framework/heavy-memory.cjs` `jobType`: the two named batch rows matched only a
   3-digit lane (`\d{3}-batch-`). For a 4-digit landing lane the gate typed them as a generic suite, the sweep found no
   peak and stopped the chain with "Incomplete or stopped suite". Now 3 or 4 digits match, in the label and in the tree
   prefix. Test: `heavy-memory.test.cjs` (a 4-digit lane case), RED on the base. Because this changes a gate tool, saved
@@ -541,7 +589,7 @@ action: none; wait-run.mjs stays the standard wait (default --max 170)
   plan's status across sessions. action: re-pull only; run neither until the coordinator says so
 - `.planning/EVALS.md` and `.planning/ai-surfaces.json` (dev's project files, not SHARED; SHARED-APPEND): the five existing
   eval sets (five named sets) and one prompt set
-  to be built (phase 630); 33 AI-facing globs with a note each. action: none; they come by a merge of dev
+  to be built (a later phase); 33 AI-facing globs with a note each. action: none; they come by a merge of dev
 
 ### Modified
 
@@ -617,7 +665,7 @@ and the texts. Every bullet ends with its action for another session.
   action: rewrite your own CLAUDE.md: add the line For acp.13 in FRAMEWORK.md quotes (once; install never writes CLAUDE.md)
 - B4, S4 `.planning/ai-surfaces.json` (4435 to 7952 B; 33 to 60 globs, each matching a tracked file): `knowledge/kb/**`
   narrowed to the two KB folders a set measures (a feature-card edit follows Q7 by the checker's
-  judgement); the text-registry sources and the steps that build a model's input or read its output added
+  judgement); the sources of the text registry and the steps that build a model's input or read its output added
   (`src/lib/**/*-call.ts`, `src/lib/**/llm.ts`, `src/lib/<feature>/**/call.ts` and named files); the prompt-table migrations by
   the name patterns in use (the file's note), any other listed migration read by the checker. Q7 now covers 73 of the
   251 plans added since 2026-11-25 (29%; was 175, 70%, 117 of them only through knowledge/kb). action: none; it comes by a
@@ -805,7 +853,7 @@ ssesion". The source of the rule: `references/feature-phase-shape.md`. acp.7 sta
 
 ### Added
 
-- `references/feature-phase-shape.md` (new, 6799 B): section 1 the rule (a feature phase at most 3-4 plans cut by what the user gets: CORE engine, money and AI texts behind the lever; SURFACES Create and Overview UI, re-run, KB words, with MCP, chat and the planning agent reached through settings tool, settings-update tool and the regenerate ops unless the code shows a gap; SHIP the flip, migrations, paid test round; extra plans carry extra_plan:; phase_kind: feature; up to about 6 tasks each with a progress-card step; lane runs; END gates; kits); section 2 the re-cut procedure for a phase with too many plans (in-flight plans untouched, superseded_by: and the SUPERSEDED line, NN-RECUT.md with a nothing-dropped check, the card, lint and check-sizes; phase 598 as the worked example); section 3 the plumbing kits. action: re-pull only; plan every new feature phase by it, re-cut a phase with too many plans by section 2
+- `references/feature-phase-shape.md` (new, 6799 B): section 1 the rule (a feature phase at most 3-4 plans cut by what the user gets: CORE engine, money and AI texts behind the lever; SURFACES Create and Overview UI, re-run, KB words, with MCP, chat and the planning agent reached through settings tool, settings-update tool and the regenerate ops unless the code shows a gap; SHIP the flip, migrations, paid test round; extra plans carry extra_plan:; phase_kind: feature; up to about 6 tasks each with a progress-card step; lane runs; END gates; kits); section 2 the re-cut procedure for a phase with too many plans (in-flight plans untouched, superseded_by: and the SUPERSEDED line, NN-RECUT.md with a nothing-dropped check, the card, lint and check-sizes); section 3 the plumbing kits. action: re-pull only; plan every new feature phase by it, re-cut a phase with too many plans by section 2
 - `.planning/todos/pending/2026-11-29-plumbing-kits.md` (dev's todo, not SHARED): the owner's words and the three kits (config-key footprint, money bound plus property test, Admin text registration); a direction, not built. action: none
 
 ### Modified
@@ -833,7 +881,7 @@ rewrite this version orders. Nothing in the OWNED files (digest, stream roadmap,
 ## 1.11.1-acp.7 (2026-10-16)
 
 (decision details omitted), after the four-phase planner-cost trial. What and why:
-`.planning/framework/ACP7-PROPOSAL.md`; the evidence (phases 330, 331, 332, 313 and the 330 executor finding):
+`.planning/framework/ACP7-PROPOSAL.md`; the evidence (measured over several earlier phases):
 `.planning/framework/ACP7-TRIAL-LOG.md`. acp.6 stays reachable as the local tag `gsd-acp-1.11.1-acp.6`. Made on dev, main
 checkout. Every bullet ends with its action for another session.
 

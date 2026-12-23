@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULTS, METRICS, audit, findings, judge, lintLessons, measure, readTranscript, roleOf, testRows, wasteTrend } from './efficiency.mjs';
+import { DEFAULTS, METRICS, audit, findings, judge, lintLessons, measure, queueIdle, readTranscript, roleOf, testRows, wasteTrend, checkReports, checkReds } from './efficiency.mjs';
 
 const T0 = Date.parse('2030-01-01T00:00:00Z');
 const at = (min) => new Date(T0 + min * 60000).toISOString();
@@ -76,9 +76,30 @@ test('test rows: the same row at another commit is a repeat; short rows give the
   const d = tmp(); const row = (label, q, c, e) => fs.writeFileSync(path.join(d, `${label}.gate.json`), JSON.stringify({ label, queuedAt: at(q), childAt: c === null ? null : at(c), endedAt: at(e) }));
   row('suite-abcdef1234', 0, 0, 10); row('suite-1234abcdef', 10, 10, 20); row('quick', 0, 30, 31); row('refused', 0, null, 5);
   const m = measure([], testRows(d, T0)); assert.equal(m.repeatedTestShare.toFixed(2), '0.48'); assert.equal(m.shortTestWait, 30);
+  // A row still running counts for the idle queue only, while its monitor lives.
+  const open = (label, pid) => fs.writeFileSync(path.join(d, `${label}.gate.running.json`), JSON.stringify({ label, queuedAt: at(31), childAt: at(36), monitorPid: pid }));
+  open('now', process.pid); open('dead', 2 ** 30);
+  const live = testRows(d, T0); assert.deepEqual(live.filter((x) => x.began).map((x) => [x.label, x.run, x.wait]), [['now', null, 5]]);
+  assert.equal(measure([], live).repeatedTestShare, m.repeatedTestShare);
+  live.find((x) => x.began).end = T0 + 90 * 60000; assert.equal(queueIdle(live, T0).idle, 15); // 20 to 30 and 31 to 36, not the run after
   assert.deepEqual(testRows(null, T0), []); fs.rmSync(d, { recursive: true });
 });
 
+test('idle queue: time nothing ran while work waited, short handovers left out, and the finding says who waited and why', () => {
+  const m = (n) => T0 + n * 60000;
+  const rows = [
+    { label: 'a', run: 10, wait: 0, end: m(10) }, // 0 to 10 runs
+    { label: 'big', run: 10, wait: 20, end: m(40), why: 'needs 4 GiB more' }, // waits 10 to 30
+    { label: 'gone', run: null, wait: 5, end: m(20) }, // waited and never ran
+    { label: 'next', run: 5, wait: 11, end: m(46) }, // 40 to 41 is a handover
+    { label: 'old', run: 5, wait: 5, end: m(-10) }, // before the window
+  ];
+  assert.deepEqual(queueIdle(rows, T0), { idle: 20, busy: 46, worst: { from: m(10), to: m(30), waiters: [rows[1], rows[2]] } });
+  const got = measure([], rows, T0); assert.equal(got.idleQueueShare.toFixed(3), '0.435');
+  assert.equal(measure([], [], T0).idleQueueShare, null);
+  const cfg = { ...DEFAULTS, limits: { idleQueueShare: 0.02 } };
+  assert.match(findings(got, [], [], cfg, rows, T0).join('\n'), /idleQueueShare 43\.5%[^]*longest 20 min, 2 waited: big \(needs 4 GiB more\); gone/);
+});
 test('findings: a set limit, the own usual value, and a helper far above its role', () => {
   const m = Object.fromEntries(Object.keys(METRICS).map((k) => [k, null])); const hist = [1, 1, 1].map(() => ({ metrics: { idleWakeShare: 0.02 } }));
   const h = (name, usd) => ({ name, usd, helper: true, role: 'building', peak: 1, cold: [] });
@@ -109,6 +130,19 @@ test('the audit runs on another project with no settings, records once, and the 
   const r = await audit({ root, home, since: T0, record: true }); assert.equal(r.helpers, 0); assert.equal(r.metrics.coordinationShare, 1);
   assert.equal(fs.readFileSync(path.join(root, DEFAULTS.history), 'utf8').trim().split('\n').length, 1); fs.rmSync(home, { recursive: true });
   const f = fileURLToPath(new URL('../../.planning/LESSONS.json', import.meta.url)); if (fs.existsSync(f)) assert.deepEqual(lintLessons(JSON.parse(fs.readFileSync(f, 'utf8')).lessons), []);
+});
+
+test('storedCopyShare counts each failed test of a merge check once, and only reports newer than the audit start', () => {
+  const root = tmp(); const dir = path.join(root, '.checks/run-1'); fs.mkdirSync(dir, { recursive: true });
+  const test1 = (title, message) => ({ title, status: message ? 'failed' : 'passed', failureMessages: message ? [message] : [] });
+  const report = JSON.stringify({ testResults: [{ name: 'C:\\t\\a.test.ts', assertionResults: [test1('ok'), test1('hash', "AssertionError: expected '36727664ea817938ad13…' to be 'e11964522eeca77dd392…'"),
+    test1('sizes', 'expected [ 1652, 1758 ] to deeply equal [ 1652, 1638 ]'), test1('count', 'expected 57 to be 56 // Object.is'), test1('real', 'expected null not to be null')] }] });
+  for (const f of ['g-1.json', 'g-2.json', 'old.json']) fs.writeFileSync(path.join(dir, f), report);
+  fs.writeFileSync(path.join(dir, 'plan.json'), '{}'); fs.utimesSync(path.join(dir, 'old.json'), 1, 1);
+  const reports = checkReports(root, 1000e3, '.checks/run-'); assert.equal(reports.length, 2);
+  const reds = checkReds(reports); assert.deepEqual(reds.map((r) => [r.title, r.stored]), [['hash', true], ['sizes', true], ['count', true], ['real', false]]);
+  assert.equal(measure([], [], 0, reds).storedCopyShare, 0.75); assert.equal(measure([], []).storedCopyShare, null); assert.deepEqual(checkReports(root, 0, null), []);
+  fs.rmSync(root, { recursive: true });
 });
 
 test('checkMinutes adds the rows of one check, repeats are named by group, and a silent meter with a limit is a finding', () => {

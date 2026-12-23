@@ -1,0 +1,6 @@
+{
+ "about": "Written by stored-copies.mjs --learn from your merge checks' vitest reports: seconds of the stored copies that take 5 s or more, the files whose stored copy failed a merge check, and the usual seconds of the others. Empty until you learn once; a file added to failed by hand stays.",
+ "slow": {},
+ "failed": [],
+ "other": 1
+}

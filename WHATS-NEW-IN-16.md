@@ -10,6 +10,27 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.5 (23 December 2026)
+
+The shared queue of heavy jobs wastes less time and breaks less, helpers are told when their context grows large, and both
+checkers must prove they can report. The Claude half moves to `1.11.2-acp.42`, the Codex half to `1.11.2-acp.42-codex`.
+
+| Change | Side | What it does |
+|---|---|---|
+| Stored copies (`stored-copies.mjs`, `--files LIST`) | Both use it, the script sits in the Codex folder | Runs at once the tests that hold an outdated hash, size or count, and a helper's own test list as separate measured jobs |
+| Context guard (`context-guard.mjs`) | Claude only | Tells a helper its context size from 150k tokens, so it commits and hands back in time. Off until you run `install-context-guard.mjs` |
+| Memory counted once | Both (gate) | A job beside running jobs reserves only what they may still take, so more jobs start |
+| Queue robustness | Both (gate) | A briefly held shared file no longer ends a job; a ticket whose run ended leaves the queue; a script that hides a test run is refused |
+| Job sizes | Both (gate) | A size comes only from a record of the same command; a short-of-memory test job starts with one worker |
+| Checker can speak | Both checkers | Every kind of finding is tested with a planted case, carries a cost, and a daily line says what was checked |
+| Waste meters | Claude only | Stored-copy failures and idle queue time are measured, each with a lesson |
+| Bounded reads | Codex only | A few proven files no longer make whole test groups run again |
+| General lessons | Both | The example lessons and the Codex lessons are rewritten without project history |
+| `tools/release-check.mjs` | This repository | Refuses a release that holds private names, addresses, keys, plan numbers or app files |
+
+Not shipped, the rule in words: after a failed merge check only the red files and the files the fix reaches run again (the
+track tools that do it are bound to the source project).
+
 ## Version 16.4 (23 December 2026)
 
 Both AIs now check their own waste and each other, and the gate keeps the computer busier. The Claude half moves to

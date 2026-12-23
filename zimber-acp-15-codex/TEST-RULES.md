@@ -4,7 +4,7 @@
 
 ## A test must be right the first time
 
-Standing rule since 16 December 2026, after missed consumers and unchecked text edits broke shared tests across lanes and
+A standing rule since missed consumers and unchecked text edits broke shared tests across lanes and
 every lane repeated the same diagnosis. Apply these rules to every change. In the source project this section lives in the
 Codex guide (`ACP-FOR-CODEX.md#correct-tests`, not included); the cards link here instead.
 
@@ -19,6 +19,9 @@ Codex guide (`ACP-FOR-CODEX.md#correct-tests`, not included); the cards link her
 8. Plan test changes before coding. Overlooked consumers can break shared tests and force every lane to repeat the diagnosis. In every plan, name the behavior tests whose expectations should change, the list and count guards to revise and the shared fake or fixture shapes to update. The executor compares that list with the actual diff and the first focused failures. Record any unexpected break caused by the change as a planning miss on the progress card and fix it in the same task. Update affected consumers in the same commit as the contract. Preserve expectations for unchanged behavior.
 9. A fix of a walk script or any checker gets a cheap test that drives the changed interaction, fails on the old version and passes on the new one, before an expensive retry (a walk, a paid run, a long queue). Added in 16.0: in the source project a walk fix passed the same tests before and after and then failed live twice, each after a long queue.
 10. No new file fingerprints. A new or changed test pins behaviour (inputs, outputs, calls, rendered text), never a hash or digest of a source file's content or a source file's line count, because such pins break on every unrelated edit. An existing pin a change breaks is re-taken as before; nobody hunts old pins down. Mutants only for money, data, core-output or safety code (added in 16.0).
+11. Tests that hold a stored copy (a hash, size or count of another file) go with the change that moves them: run
+    `node scripts/codex-acp/stored-copies.mjs --base REF --run` at a plan's end and at every join of plans. A group in which no
+    test ran is no pass.
 
 <a id="catch-up"></a>
 

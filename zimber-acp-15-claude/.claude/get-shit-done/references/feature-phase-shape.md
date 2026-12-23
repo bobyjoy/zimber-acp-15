@@ -58,14 +58,14 @@ small phases keep the standard shape (2-3 tasks; a code plan at most 10 files an
    (`node scripts/framework/acp.mjs status` names those); anything else is not started.
 2. Leave done and in-flight plans untouched: their text, numbers and waves.
 3. Fold every not-started plan into CORE, SURFACES and SHIP, cut by what the user gets. New numbers follow the highest existing
-   one, leaving a gap (598: 598-20, 598-21, 598-22). Each new plan carries `phase_kind: feature`, up to about 6 tasks each with
+   one, leaving a gap (NN-20, NN-21, NN-22). Each new plan carries `phase_kind: feature`, up to about 6 tasks each with
    its progress-card step, and a depends_on naming the in-flight plans it needs.
 4. Before keeping any entry-point plan (MCP, chat, planning agent), check in the code that they reach the feature through the generic
    config paths: the key in the config catalog and the settings tool schema, the area in a settings-update tool, the re-run in a
    regenerate op. Reached: its work becomes words in a SURFACES task. A gap: name it by file:line and make it a SURFACES task
    (or a plan with its `extra_plan:` line).
 5. Mark each replaced plan, never delete or rename it: frontmatter `superseded_by: "NN-xx"` and, as the first line after the
-   frontmatter, `> **SUPERSEDED by NN-xx** (YYYY-MM-DD, owner: fewer plans)` (the 193-23 to 193-27 form). execute-phase and the
+   frontmatter, `> **SUPERSEDED by NN-xx** (YYYY-MM-DD, owner: fewer plans)`. execute-phase and the
    verifier skip a plan with `superseded_by`.
 6. Write `NN-RECUT.md` in the phase directory: a table, old plan to new plan and task, for every task and every must_haves
    truth and delta line of each replaced plan; then a "nothing dropped" check (old items counted = items mapped), with anything
@@ -76,9 +76,8 @@ small phases keep the standard shape (2-3 tasks; a code plan at most 10 files an
    (exit 0); then the plan checker on the new plans only. Commit by path: the new plans, the marked old plans, NN-RECUT.md and
    the card.
 
-Worked example: phase 598 (Live background), planned as 12 plans in seven waves (`.planning/phases/598-live-background/
-598-BASELINE.md`): the three plans already in flight stay as they are; the nine not started are re-cut into 598-20, 598-21 and
-598-22. The mapping and the nothing-dropped check: `.planning/phases/598-live-background/598-RECUT.md` (written 2026-11-29).
+Worked example: a phase planned as 12 plans in seven waves. The three plans already in flight stay as they are; the nine not
+started are re-cut into NN-20, NN-21 and NN-22. The mapping and the nothing-dropped check stand in the phase's `NN-RECUT.md`.
 
 ## 3. Plumbing kits (a direction; not built yet)
 

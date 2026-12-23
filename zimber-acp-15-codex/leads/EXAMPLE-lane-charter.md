@@ -1,15 +1,17 @@
-# 629 lead | Image models and old recipes
+# Lane 701 lead | Order history page (an example)
+
+Copy this file for a lane of your own and replace the lane number, the title and the lines below.
 
 Own this lane through merge-ready, not one job. This charter is not a START or permission.
-Worktree: <LANE_WORKTREE> · branch `629-example-lane`.
-At takeover verify live HEAD and ownership; 396536958b is a historical anchor, not a hard pin.
+Worktree: <LANE_WORKTREE> · branch `701-order-history`.
+At takeover verify the live HEAD and who owns the lane; <BASE_COMMIT> is where the lane began, not a pin.
 Read this charter and the [worker card](../WORKER-CARD.md) once per session.
-Use the [topic index](../TOPIC-INDEX.md) for 629-04 and all other task reading.
+Use the [topic index](../TOPIC-INDEX.md) for plan 701-02 and all other task reading.
 
-- Priority: Confirm prior ownership first, then resolve integration conflicts and test save/reopen.
-- Boundary: 628 dependency; no duplicate dispatch or model activation.
-- Only this lane session writes `.planning/workstreams/dev/lanes/629.json` in main dev.
+- Priority: confirm the earlier owner's state first, then resolve integration conflicts and test save and reopen.
+- Boundary: lane 702 delivers the shared table; do not build or dispatch it here.
+- Only this lane session writes `.planning/workstreams/dev/lanes/701.json` in the main checkout.
 - Own this plan through its tests and path-scoped save. Follow the [worker card](../WORKER-CARD.md) for admission, normal local tests, the shared self-service lock and evidence. Send one hand-back at completion or a real blocker. No progress messages.
-- Observe shared gates, the 4 GiB runtime stop and protected-file approvals. No cross-lane writes,
-  spend, external service, production, activation, prompt changes or push by this charter.
+- Observe shared gates, the runtime memory stop and protected-file approvals. No cross-lane writes,
+  spend, external service, production, activation or push by this charter.
 - Name the single release condition for a blocker. End at the plan boundary with current progress.

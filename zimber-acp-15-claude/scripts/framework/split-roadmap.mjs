@@ -18,7 +18,7 @@ import process from 'node:process';
  * A milestone one-liner: a top-level bullet whose bold title is not "vN.N Phase N".
  * The plan's /^\- \S+ \*\*v\d+(\.\d+)? [^P]/ misses the two un-versioned milestone rows
  * ("**Codex parallel-track**", "**Maintenance**") and would also drop a future milestone whose
- * name starts with P; this form keeps the plan's exclusion ("**v8.2 Phase 142") and nothing more.
+ * name starts with P; this form keeps the plan's exclusion ("**v8.2 Phase 12") and nothing more.
  */
 export const MILESTONE_ONE_LINER = /^- \S+ \*\*(?!v\d+(?:\.\d+)? Phase\b)/;
 export const PHASE_HEADING = /PHASES?\s+(\d+(?:\.\d+)?)/;

@@ -395,10 +395,18 @@ test('--wait-until: a smaller job that fits passes a far waiter; a waiter that i
   }}),0)
   rmSync(join(dir,small)) // gate-slot.sh releases the ticket and the slot at exit
   rmSync(join(root,'slot-1'),{recursive:true})
-  // A ticket that does not wait for memory (no flag) blocks every pass behind it.
-  const next = add('723-small',3)
-  assert.equal(await attempt(next,'723-small','test:small'),76)
+  // A later ticket with no memory-wait marker holds a small job back for its first minute only: it starts after the waiter
+  // ahead of it anyway. WAS: it blocked every pass behind it for good.
+  assert.ok(existsSync(marker(same)))
+  rmSync(marker(same))
+  const fresh = add('723-same',6), behind = add('723-small',7)
+  assert.equal(await attempt(behind,'723-small','test:small'),76)
+  rmSync(join(dir,fresh))
+  assert.equal(await attempt(behind,'723-small','test:small',{execute:async () => 0}),0)
+  rmSync(join(dir,behind))
+  rmSync(join(root,'slot-1'),{recursive:true})
   rmSync(join(dir,same))
+  const next = add('633-small',3)
   const row = JSON.parse(readFileSync(marker(far),'utf8'))
   for (const change of [{at:Date.now()-120000},{until:Date.now()-1},{need:0},{ticket:small}]) {
     writeFileSync(marker(far),JSON.stringify({...row,...change}))
@@ -429,7 +437,7 @@ test('--wait-until: a smaller job never passes the nearest lane while that lane 
     {until:Date.now()-1}),75)
   assert.match(decisions[0].reason,/^723-small is queued behind the nearest lane 711-big; --wait-until \S+ passed$/)
   assert.equal(decisions[0].resource,'queue')
-  // acp.29 (20 Dec): nothing measured runs and the nearest lane cannot fit in 8 GiB: the next ticket that fits runs.
+  // acp.29: nothing measured runs and the nearest lane cannot fit in 8 GiB: the next ticket that fits runs.
   // While it runs no other ticket passes the nearest lane; once it ends the nearest lane, still first, has the next chance.
   const later = add('723-small',2)
   assert.equal(await attempt(small,'723-small','test:small',{execute:async () => {
@@ -629,6 +637,71 @@ test('a later landing stage never waits: its shortfall is a refusal at once, eve
   assert.equal(existsSync(marker), true)
 })
 
+// Test:kb booked 4.78 GiB at the head and stood still in 7.4 GiB free; one worker is measured at 2.05.
+test('23 Dec: a vitest job short of memory runs with one worker when its measured one-worker peak fits', async t => {
+  const { runStages, oneWorker } = require('./heavy-run.cjs')
+  const { jobType } = require('./heavy-memory.cjs')
+  const GiB = 1024 ** 3, lines = []
+  t.mock.method(console, 'error', line => lines.push(String(line)))
+  const tree = mkdtempSync(join(tmpdir(), 'one-worker-')), before = process.cwd()
+  t.after(() => { process.chdir(before); rmSync(tree, { recursive: true, force: true }) })
+  writeFileSync(join(tree,'package.json'), JSON.stringify({ scripts: { 'test:kb': 'vitest run --config vitest.kb.config.ts',
+    'test:kb:e2e': 'playwright test', 'test:mix': 'node a.mjs && vitest run --config vitest.mix.config.ts' } }))
+  process.chdir(tree)
+  const npm = ['npm.cmd','run','test:kb'], direct = name => ['npx.cmd','vitest','run','--config','vitest.' + name + '.config.ts']
+  const part = [...direct('drafts'),'src/a.test.ts','--reporter=json']
+  const go = async (stage, peaks, free, { code = 0, used = GiB, peer, gate, until } = {}) => {
+    const { root, load } = ledger(t, { peaks: Object.fromEntries(Object.entries(peaks).map(([key, p]) => [key, { label: key, ...(typeof p === 'number' ? { bytes: p*GiB } : p) }])) })
+    let ran, seen
+    const run = () => runStages({ root, label: 'one', stages: [stage], types: [jobType(false, stage)], gate, wait: { until }, free: () => free*GiB,
+      disk: { available: () => 100*GiB }, start: (args, observe) => { ran = args; seen = [load().active, ...(load().peers ?? [])].findLast(job => job?.label === 'one'); observe(used); return code } })
+    const exit = peer ? await withMemory(root,'peer','test:peer',run,() => 40*GiB,() => '',undefined,{ available: () => 100*GiB }) : await run()
+    return { ran, exit, need: seen?.need / GiB, load }
+  }
+  const kb = { 'test:kb': 5, 'test:kb@workers1': 2, 'test:peer': 3 }
+  lines.length = 0
+  const fits = await go(npm, kb, 7.4)
+  assert.deepEqual(fits.ran, [...npm,'--','--maxWorkers=1'])
+  assert.equal(fits.need, 2, 'books the one-worker peak')
+  assert.equal(lines.filter(line => /one worker/.test(line)).length, 1, lines.join('|'))
+  assert.match(lines.find(line => /one worker/.test(line)), /one: runs with one worker .*needs 2\.00 GiB.*5\.00/)
+  assert.equal(fits.load().peaks['test:kb@workers1'].bytes, GiB, 'recorded under the one-worker key')
+  assert.equal(fits.load().peaks['test:kb'].bytes, 5*GiB, 'the default peak is not touched')
+  assert.equal(fits.load().runs['test:kb'], undefined)
+  assert.equal(fits.load().runs['test:kb@workers1'].length, 1)
+  // Enough for the default run: today's run, unchanged.
+  const wide = await go(npm, kb, 9)
+  assert.deepEqual([wide.ran, wide.need], [npm, 5])
+  assert.equal(wide.load().peaks['test:kb'].bytes, GiB)
+  // Never over the memory: one worker does not fit either, beside the 4 GiB reserve or a running job's booking.
+  assert.deepEqual([(await go(npm, kb, 5.9)).exit, (await go(npm, kb, 5.9)).ran], [75, undefined])
+  assert.deepEqual([(await go(npm, kb, 6)).exit, (await go(npm, kb, 6)).need], [0, 2])
+  assert.equal((await go(npm, kb, 8.9, { peer: true, gate: { name: '1797354600000000000-6061', ready: () => true, enter() {} } })).ran, undefined, '2 + 3 booked + 4')
+  assert.equal((await go(npm, kb, 9, { peer: true, gate: { name: '1797354600000000000-6061', ready: () => true, enter() {} } })).need, 2)
+  // No trusted one-worker measurement: today's refusal or wait.
+  assert.equal((await go(npm, { 'test:kb': 5 }, 7.4)).ran, undefined)
+  for (const lower of [{ stopped: true }, { oom: true }])
+    assert.equal((await go(npm, { 'test:kb': 5, 'test:kb@workers1': { bytes: 2*GiB, ...lower } }, 7.4)).ran, undefined)
+  // The other forms: a whole config with no script (its bare key), and some files of one, with and without a set of its own.
+  const drafts = { 'vitest:drafts@default': 5, 'vitest:drafts': 2 }
+  const whole = await go(direct('drafts'), drafts, 7)
+  assert.deepEqual([whole.ran, whole.need], [[...direct('drafts'),'--maxWorkers=1'], 2])
+  assert.equal(whole.load().peaks['vitest:drafts'].bytes, GiB)
+  const some = await go(part, drafts, 7)
+  assert.deepEqual([some.ran, some.need], [[...part,'--maxWorkers=1'], 2])
+  assert.equal(some.load().peaks['suite@of-drafts'].sets['w1-0'].bytes, GiB, 'its set is the one-worker one')
+  assert.equal((await go(part, { 'vitest:drafts@default': 5 }, 7)).ran, undefined)
+  const stopped = { bytes: 5*GiB, sets: { 'w1-0': { bytes: GiB, stopped: true, workers: 1, files: 1 } } }
+  assert.equal((await go(part, { 'vitest:drafts@default': 5, 'suite@of-drafts': stopped }, 7)).ran, undefined, 'a stopped set is a lower bound')
+  // Its own worker count, a script that is not one vitest run, a build: never changed.
+  assert.equal(oneWorker('test:kb', [...npm,'--','--maxWorkers=4']), undefined)
+  assert.deepEqual(oneWorker('test:kb', [...npm,'--','--reporter=json']).args, [...npm,'--','--reporter=json','--maxWorkers=1'])
+  assert.deepEqual(oneWorker('test:kb', direct('kb')).args, [...direct('kb'),'--maxWorkers=1'])
+  for (const other of [['npm','run','test:kb:e2e'],['npm','run','test:mix'],['npm','run','test:none'],['npm','--prefix','service-a','test'],
+    ['npx','next','build'],['npx','tsc','--noEmit'],[...direct('drafts'),'--pool=forks'],['node','--test','a.test.mjs']])
+    assert.equal(oneWorker(jobType(false, other), other), undefined, other.join(' '))
+})
+
 test('only explicit walk preparation can omit types from a multi-stage reservation', () => {
   const command = ['--landing-build',shell,'next','build','--experimental-build-mode','compile',
     '--next-stage','node','next-16-typecheck.cjs','--next-stage','next','build','--experimental-build-mode','generate']
@@ -789,6 +862,23 @@ test('Windows cutoff stops live Node and keeps its arguments literal',
     assert.throws(() => process.kill(record.pid, 0), { code: 'ESRCH' })
   })
 
+test('acp.40: the Windows monitor reports the peak and what the job uses now, which falls when the job frees memory',
+  { skip: process.platform !== 'win32' }, async () => {
+    const seen = []
+    const code = await run(join(process.env.ProgramFiles, 'Git', 'usr', 'bin', 'bash.exe'), ['node', '-e', `
+      const { spawnSync } = require('node:child_process')
+      // A child holds 300 MiB for two seconds, then it is gone and this process stays.
+      spawnSync(process.execPath, ['-e', 'const b = Buffer.alloc(300 * 2 ** 20, 1); setTimeout(() => b.length, 2000)'])
+      setTimeout(() => {}, 2500)
+    `], () => boundary, 100, (peak, now) => seen.push([peak, now]))
+    assert.equal(code, 0)
+    const whole = seen.filter(([peak, now]) => now > 0)
+    assert.ok(whole.length > 5 && whole.every(([peak, now]) => Number.isSafeInteger(now) && peak >= now), JSON.stringify(seen.slice(0, 5)))
+    const [peak, now] = whole.at(-1)
+    assert.ok(peak > 300 * 2 ** 20, 'peak ' + peak)
+    assert.ok(peak - now > 250 * 2 ** 20, 'now ' + now + ' of ' + peak)
+  })
+
 test('Windows cutoff reaches an orphan below nested Bash and offline npx, leaving a peer alive',
   { skip: process.platform !== 'win32' }, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'heavy job '))
@@ -832,10 +922,12 @@ test('r1: laneTrees reads the cards; the landing lane takes full types and walk 
   const card = (lane, row) => writeFileSync(join(folder, lane + '.json'), JSON.stringify({lane, ...row}))
   card('701', {tree:'801', branch:'701-example-lane'})
   card('9101', {tree:'821', track:'landing', branch:'9101-landing-example'})
+  // Four-digit trees too.
+  card('702', {tree:'D:/lanes/acp-lane-8011', branch:'702-example-lane'})
   card('9001', {tree:'engine', repo:'D:/other-repo', branch:'example/engine-branch-a', home:'example/engine-home'})
   card('9002', {tree:'D:/other-repo-engine'})
   const trees = laneTrees(root)
-  assert.deepEqual([...trees], [['701',801],['9101',821]])
+  assert.deepEqual([...trees], [['701',801],['702',8011],['9101',821]])
   assert.deepEqual(trees.landing, ['9101'])
   assert.equal(trees.has('9001'), false)
   const id = 'eeeeeeee-ffff-4000-8111-222222222222', parent = 'cccccccc-dddd-4eee-8fff-000000000000'

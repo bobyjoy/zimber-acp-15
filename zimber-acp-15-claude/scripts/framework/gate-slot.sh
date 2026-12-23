@@ -14,7 +14,8 @@
 #   (the option may also stand right after --landing-build or --signed-in-walk; at most 12 hours ahead, else exit 2).
 #   A RAM shortfall keeps the ticket queued and re-checks every poll until free RAM fits (the command runs) or the time
 #   passes (exit 75 with the reason). A disk shortfall still ends at once (75). Without the flag a shortfall ends at once.
-#   While a waiter waits, a smaller measured job that fits may pass it; the nearest lane only while nothing measured runs
+#   While a waiter waits, a smaller measured job that fits may pass it (and a ticket behind it that waits for no memory and is
+#   over a minute old: that one starts after the waiter anyway); the nearest lane only while nothing measured runs
 #   and it cannot fit (acp.29; heavy-memory.cjs decides);
 #   a head that waits only for running measured suites leaves TICKET.head.json, and one measured suite behind it whose
 #   recorded run time ends before that head could start runs beside them (acp.30 backfill; ACP_GATE_BACKFILL=0 off);
@@ -161,6 +162,11 @@ main() {
   if [ -z "$until_iso" ]; then take_until "${1-}"; case $? in 0) shift ;; 2) return 2 ;; esac; fi
   label=${1:?usage: gate-slot.sh <lane-label> <command...>}; shift
   [ $# -gt 0 ] || { echo "gate-slot: no command given" >&2; return 2; }
+  # A bash script around vitest is one job the gate cannot measure: it runs alone, one config after the other, while the queue waits.
+  if [[ "${1##*/}" =~ ^bash(\.exe)?$ ]] && [ -f "${2-}" ] && grep -Eq 'vitest(\.mjs)? run' "$2"; then
+    echo "gate-slot: $2 runs vitest inside a script of your own, so it would hold the queue alone. Queue the test files by config instead: node scripts/codex-acp/stored-copies.mjs --files LIST.txt --label $label" >&2
+    return 2
+  fi
   if [ "${GATE_SLOTS_OFF:-}" = 1 ]; then
     echo "gate-slot: GATE_SLOTS_OFF=1, running $label without a slot" >&2
     "$@"
@@ -180,6 +186,18 @@ main() {
     o=$(tasklist //FI "PID eq $n" //NH 2>/dev/null) || return 0
     [ -n "$o" ] || return 0
     printf '%s\n' "$o" | grep -Eiq "^[[:space:]]*(bash|sh)\.exe[[:space:]]+$n([[:space:]]|\$)"
+  }
+
+  # A run that queues its own groups names its Windows pid in GATE_FOR_PID (stored-copies.mjs). When that run is gone nobody
+  # reads the result, so the ticket withdraws. Asked at most every 30 s; no clear answer means it lives.
+  for_checked=0
+  for_gone() {
+    local o now
+    [[ "${GATE_FOR_PID-}" =~ ^[0-9]+$ ]] && command -v tasklist >/dev/null 2>&1 || return 1
+    now=$(date +%s); [ $(( now - for_checked )) -ge 30 ] || return 1
+    for_checked=$now
+    o=$(tasklist //FI "PID eq $GATE_FOR_PID" //NH 2>/dev/null) || return 1
+    [ -n "$o" ] && ! printf '%s\n' "$o" | grep -Eq "[[:space:]]$GATE_FOR_PID[[:space:]]"
   }
 
   reclaim_dead() {
@@ -257,6 +275,10 @@ main() {
     [ -n "$until_epoch" ] && [ "$now" -ge "$until_epoch" ]
   }
   while :; do
+    if for_gone; then
+      echo "gate-slot: $label withdrawn, the run that queued it (pid $GATE_FOR_PID) has ended" >&2
+      interrupted=SIGTERM; exit 143
+    fi
     # our own ticket: touch it every poll; recreate it when it vanished
     if [ -f "$ticket" ]; then touch "$ticket" 2>/dev/null; else write_ticket; fi
     # dead tickets (winpid gone, not a bash, or untouched for 3 polls) are removed by every waiter; the first eligible live one is the head
@@ -291,7 +313,7 @@ main() {
     if [ "$MAX" = measured ] && { [ "$head" = "$(basename "$ticket")" ] || may_pass "$head"; }; then
       # The eligible head tries for admission. A blocked exclusive keeps its
       # place so that newer, smaller suites cannot starve it; only a head that
-      # waits for memory (--wait-until) may be passed; the nearest lane only on an idle gate when it cannot fit.
+      # waits for memory may be passed; the nearest lane only on an idle gate when it cannot fit.
       for s in "$DIR"/slot-*; do
         [[ "$s" =~ /slot-[0-9]+$ ]] && reclaim_dead "$s"
       done
