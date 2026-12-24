@@ -531,6 +531,19 @@ export async function generate({ root, cfgPath, now = new Date() }) {
       if (merged.has(`${x.phase}|${x.id}`)) { x.status = 'DONE (merged)'; x.next = ''; }
     }
   }
+  // A plan split into letters (one plan into two, lettered a and b) is done when every letter has its summary: an old branch
+  // that still holds the whole plan does not reopen it.
+  const letters = new Map();
+  for (const r of results) if (!r.unreachable) for (const x of r.rows) {
+    const m = /^(.*\d)([a-z])$/.exec(x.id);
+    if (!m) continue;
+    const k = `${x.phase}|${m[1]}`, of = letters.get(k) || letters.set(k, new Map()).get(k);
+    of.set(m[2], Math.max(of.get(m[2]) || 0, RANK[x.status]));
+  }
+  for (const r of results) if (!r.unreachable) for (const x of r.rows) {
+    const of = letters.get(`${x.phase}|${x.id}`);
+    if (of?.has('a') && [...of.values()].every((rank) => rank >= RANK['BUILT, NOT MERGED'])) { x.status = 'DONE (merged)'; x.next = ''; }
+  }
   // each non-DONE plan is listed once: under the repo where it is most advanced (ties: the earlier repo)
   const owner = new Map();
   results.forEach((r, i) => { if (r.unreachable) return; for (const x of r.rows) { if (x.status === 'DONE (merged)') continue; const k = `${x.phase}|${x.id}`; const o = owner.get(k); if (!o || RANK[x.status] > o.rank) owner.set(k, { i, rank: RANK[x.status] }); } });
@@ -667,6 +680,9 @@ async function selfTest() {
   P('01-alpha', '01-02', 'Built on a lane.'); P('01-alpha', '01-03', 'In progress plan.'); P('01-alpha', '01-04', 'Draft plan.');
   P('02-beta', '02-01', 'Checked plan.'); w(path.join(repo, '.planning/phases/02-beta/02-CHECK.md'), 'c');
   for (let n = 80; n <= 93; n++) P(`${n}-draft`, `${n}-01`, `Draft phase ${n}.`);
+  // a plan split into letters: every letter has its summary (08-01), one is still open (08-02), a follow-up is no split (08-03b)
+  for (const id of ['08-01', '08-01a', '08-01b', '08-02', '08-02a', '08-02b', '08-03', '08-03b']) P('08-split', id, 'Split plan.');
+  for (const id of ['08-01a', '08-01b', '08-02a', '08-03b']) w(path.join(repo, `.planning/phases/08-split/${id}-SUMMARY.md`), 's');
   P('03-gamma', '03-01', 'Stale card plan.'); w(path.join(repo, '.planning/phases/03-gamma/03-PROGRESS.md'), '## Next step\nold');
   sh(repo, 'add', '-A'); execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: '2019-01-01T00:00:00', GIT_AUTHOR_DATE: '2019-01-01T00:00:00' } });
   const lane = path.join(tmp, 'lane');
@@ -699,6 +715,7 @@ Lane plan ${id}.
   const data = await generate({ root: repo, cfgPath: path.join(repo, '.planning/tracker-sources.json') });
   const st = Object.fromEntries(data.results[0].rows.map((r) => [r.id, r]));
   assert.ok(data.doneKeys.has('01-alpha|01-01') && !st['01-01'], 'DONE counted once, not listed');
+  assert.deepEqual(Object.keys(st).filter((id) => id.startsWith('08-')).sort(), ['08-02', '08-02b', '08-03'], 'a split plan is done when every letter has its summary');
   assert.equal(st['01-02'].status, 'BUILT, NOT MERGED');
   assert.match(st['01-02'].where.join(' '), /lane1/);
   assert.equal(st['07-01'].status, 'IN TRACK'); assert.match(st['07-01'].where.join(' '), /9202-track-a/);
@@ -728,7 +745,7 @@ Lane plan ${id}.
   // 16 draft phases, cap 12: the active 01-alpha first, then 93..83 newest first; 82, 81, 80 and 03-gamma are hidden and counted
   assert.equal(dRows.length, 11, 'cap of 12 draft phases (11 numbered ones plus the active 01-alpha)');
   assert.ok(dRows[0].startsWith('| 93-draft ') && dRows[10].startsWith('| 83-draft ') && !dRows.some((l) => /^\| (80|81|82)-draft /.test(l)), dRows[0]);
-  assert.match(md, /4 DRAFT phases \(the older ones, 03-gamma to 82-draft\)/);
+  assert.match(md, /5 DRAFT phases \(the older ones, 03-gamma to 82-draft\)/);
   assert.ok(!st['01-04'].where.some((x) => x.startsWith('second PC')), 'a plan the second PC lane never changed carries no second-PC tag');
   assert.ok(st['04-03'].where[0].startsWith('second PC lane 9'), 'a plan the lane added does');
   // N3: a key-like string in a card or title is scrubbed

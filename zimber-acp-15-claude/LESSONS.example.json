@@ -35,7 +35,8 @@
       "target": 0.05,
       "layer": "guard",
       "where": "scripts/framework/context-guard.mjs (switch it on: install-context-guard.mjs); references/standard-brief.md, rule 12",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "retired": "In the source the cost did not hold: a fresh helper at the limit cost the same. The limit stays in the brief for quality and for waits."
     },
     {
       "id": "freeze-what-is-tested",
@@ -151,11 +152,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.25,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": ".claude/get-shit-done/references/peer-monitor.md section 2; zimber-acp-15-codex/checker; scripts/codex-acp/stored-copies.mjs (a group with 0 tests is no result)",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "wide-tests-run-once-on-joined-code",
@@ -187,11 +189,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.25,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": "your own send and retry scripts; references/coordinator.md, day rule 9",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "work-outside-the-queue-has-a-gate-too",
@@ -199,11 +202,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.25,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": "scripts/codex-acp/light-run.mjs",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "watch-programs-that-are-not-yours",
@@ -211,11 +215,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.25,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": "scripts/codex-acp/memory-holders.mjs in the self tick",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "nobody-waits-with-a-full-head",
@@ -235,11 +240,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.5,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": "scripts/codex-acp/light-run.mjs and memory-holders.mjs",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "book-by-real-memory",
@@ -259,11 +265,12 @@
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "wasteShare",
-      "before": 0.25,
-      "target": 0.15,
+      "before": 0.15,
+      "target": 0.06,
       "layer": "guard",
       "where": "scripts/codex-acp/light-run.mjs (watch), scripts/codex-acp/end-batch.mjs",
-      "since": "2030-01-01T00:00:00Z"
+      "since": "2030-01-01T00:00:00Z",
+      "measure": 2
     },
     {
       "id": "one-check-at-the-landing",

@@ -4,7 +4,7 @@
 // children and retain the command in memory; no replay of commands on disk.
 const fs = require('node:fs')
 const { join, relative, resolve, dirname } = require('node:path')
-const { freemem } = require('node:os')
+const { freemem, cpus } = require('node:os')
 const { randomUUID, createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -374,6 +374,31 @@ function jobType(walk, args, scripts, cwd = process.cwd()) {
   if (/\btsc\b/.test(words)) return 'typescript'
   return 'suite'
 }
+// acp.52: the jobs that draw web pages in a browser, by their command: the one list for this gate and for light-run.mjs. Without a graphics
+// card a page is drawn by the processor, so on a full one more of them make each other slower, whatever memory is free (measured:
+// three of them, 12 cores full, 136 threads waiting, 11 GB of memory free). A live run or walk that can buy something is never on it.
+// A project adds its own page commands in ACP_PAGE_JOBS, patterns with ; between them, matched against the folder and the command, for
+// example \brenderer\b.*(?:^|[\s/.:-])tests?\b for a package whose tests all draw pages.
+const PAGE_JOBS = [
+  /\bplaywright\b|\btest:e2e\b/,
+  /^(?!.*\bvitest\b).*\b(?:a11y|accessibility)\b/i,
+  /[\s/-](?:screenshots?|shots?|looks?)(?:-[\w-]+)?\.(?:[cm]?[jt]s|sh)(?=\s|$)/i, // page shots and looks of our own scripts
+  /\s--free-look\s/,
+]
+const drawsPages = (args, cwd = process.cwd()) => {
+  const line = args.join(' ').replaceAll('\\', '/'), placed = cwd.replaceAll('\\', '/') + ' ' + line
+  const own = (process.env.ACP_PAGE_JOBS || '').split(';').filter(Boolean).map(source => new RegExp(source))
+  return !/\btsc\b/.test(line) && (PAGE_JOBS.some(rule => rule.test(line)) || own.some(rule => rule.test(placed)))
+}
+// Full: from this busy share of all processors on. PAGES_WAIT_MS: a page job starts then whatever the processor does, so nothing starves.
+const FULL_SHARE = 0.85, PAGES_WAIT_MS = 600000
+const cpuLook = () => cpus().reduce((sum, { times: t }) => ({ all: sum.all + t.user + t.nice + t.sys + t.idle + t.irq, idle: sum.idle + t.idle }), { all: 0, idle: 0 })
+async function busyShare(ms = 2500) {
+  const a = cpuLook()
+  await delay(ms)
+  const b = cpuLook()
+  return b.all > a.all ? 1 - (b.idle - a.idle) / (b.all - a.all) : 0
+}
 function needFor(peak) {
   // An incomplete run measured a lower bound: a guard stop, or a heap-limit exit (oom; one solo type check
   // reached 10.05 GB at a 9216 MiB heap, still growing). Reserve a margin for the next step. It never plans
@@ -410,8 +435,8 @@ function typesRun(args) {
 // A whole tsc (every typescript stage but the changed-files preflight, heavy-tsc-changes.cjs) keeps typescript@whole,
 // so its ~10 GB never becomes the light preflight's need.
 // A suite run with a worker count (--maxWorkers=N) keeps its own key, test:x@workersN, beside the default run's test:x.
-const peakKey = (type, { capMiB, part, whole, workers, dflt, within, command } = {}) =>
-  type + (command ? '#' + command : '') + (within ? '@of-' + within.name : '') + (whole ? '@whole' : '') + (part ? '@part' + part.replace('/', 'of') : '') + (capMiB ? '@cap' + capMiB : '') +
+const peakKey = (type, { capMiB, part, whole, workers, dflt, within, command, look } = {}) =>
+  type + (look ? '@look' : '') + (command ? '#' + command : '') + (within ? '@of-' + within.name : '') + (whole ? '@whole' : '') + (part ? '@part' + part.replace('/', 'of') : '') + (capMiB ? '@cap' + capMiB : '') +
   (workers ? '@workers' + workers : '') + (dflt ? '@default' : '')
 
 // Example baselines: the largest comparable completed whole configs the source project measured (bytes).
@@ -516,7 +541,7 @@ function planIn(data, type, heap) {
   // spare (measured: test:kb booked 4.85 GiB with one worker and 3.10 with all, and three 35-second runs waited an hour).
   const all = heap.workers === 1 && own && [data.peaks[type]].find(p => needFor(p) && !p.stopped && !p.oom && needFor(p) < needFor(own))
   // In the new measure a record of another key counts only where it is a bound: the default run for one worker.
-  const peak = data.real ? (heap.within ? bound : all || (own ?? (key === type || heap.workers === 1 ? peakIn(data,type,heap.row) : undefined)))
+  const peak = data.real ? (heap.within ? bound : all || (own ?? (key === type || heap.workers === 1 || heap.look ? peakIn(data,type,heap.row) : undefined)))
     : heap.within ? bound ?? typicalPeak(data) : heap.command ? own ?? typicalPeak(data) : heap.dflt ? own : all || (own ?? peakIn(data,type,heap.row))
   return { key, heap, own, bound, peak }
 }
@@ -540,10 +565,20 @@ function sizeOf(data, type, { key, heap, own, bound, peak }, { full, solo } = {}
   // The changed-files type check (key typescript, never a whole or a landing one) is one small process: 1.4 GiB, under 30 s
   // in 16 runs. As an exclusive head it held the whole queue behind a one-hour suite.
   const light = type === 'typescript' && key === 'typescript' && !full && needFor(data.peaks[type]) > 0
-  // Some files of one config (partOf) share too once that config is measured: its whole peak bounds them.
-  const shared = !solo && !peak?.guess && (SHARED_TYPE.test(type) || !!bound || light) && !EXCLUSIVE_WORDS.test(type + ' ' + (heap.within?.name ?? '')) && need > 0
-  return { need, shared }
+  // Some files of one config (partOf) share too once that config is measured: its whole peak bounds them (measured: a 3.6 GiB
+  // selection waited alone for 25 minutes with 10.9 GiB free beside a 1.7 GiB job).
+  const look = !!heap.look && needFor(peak) > 0
+  const shared = look || !solo && !peak?.guess && (SHARED_TYPE.test(type) || !!bound || light) && !EXCLUSIVE_WORDS.test(type + ' ' + (heap.within?.name ?? '')) && need > 0
+  const build = !shared && need > 0 && !peak?.guess && (/^build(?:-|$)/.test(type) || (!!solo && type === 'typescript'))
+  return { need, shared, ...(look && { look }), ...(build && { build }) }
 }
+// acp.52: who may run beside whom. Measured jobs share. A free look (heap.look: a signed-in walk on a production build that buys
+// nothing) counts as one of them; an app build may start beside looks and nothing else. Why: measured, looks of 30 to 40 minutes at
+// 0.9 GiB held the one place alone. No look starts beside a build, whose next stage would find less memory than the first.
+// Beside another job every one of them is admitted with 4 GiB kept free, and the look's own stop stays at 2 GiB: a test or a build
+// is stopped before it. A walk without the option (it can buy something) stays alone.
+const BESIDE_GIB = 4
+const beside = (job, peers) => peers.every(p => p.shared && p.need > 0) && (job.shared || (!!job.build && peers.every(p => p.look)))
 
 // Measured in the source project, allocated outputs in three lanes. Largest suite report + log
 // 6.65 MiB, tsbuildinfo 12.05, production .next 488.35. Allow scratch
@@ -639,6 +674,8 @@ function softUntil(root, ticket) {
 // re-checks every poll; one silent for a minute, or past its time, is not passed.
 const waiting = root => join(registry(root), 'waiting')
 const WAITER_FRESH_MS = 60000
+// Since when a page job waits for the processor (withMemory).
+const cpuFile = (root, ticket) => join(waiting(root), ticket + '.cpu.json')
 function waiter(root, ticket, own = false) {
   let row
   try { row = read(join(waiting(root), ticket + '.json'), undefined) } catch { return }
@@ -748,8 +785,10 @@ function backfill(data, job, key, peers, head, now = Date.now()) {
   if (!Array.isArray(head.running) || head.running.length !== ids.length || [...head.running].sort().some((id, i) => id !== ids[i])) return
   const own = runTime(data, key, 0.9)
   if (!own) return
+  // A build that heads the queue can start beside a look (beside), so only the other jobs hold it.
+  const holding = head.build && peers.some(p => !p.look) ? peers.filter(p => !p.look) : peers
   const ends = []
-  for (const p of peers) {
+  for (const p of holding) {
     const low = runTime(data, p.peakKey || p.type, 0.1)
     const start = Date.parse(p.admittedAt || p.startedAt)
     if (!low || !Number.isFinite(start)) return
@@ -857,8 +896,8 @@ function canStart(root, order, { free = freemem, nearest, now = Date.now() } = {
     if (!row) { names.push(ticket); continue }
     if (picked >= CAN_START_MAX || (now >= row.at && now - row.at < row.every)) continue
     try {
-      const job = bidSize(data, row, held, free), required = job.need + held + row.stopGiB * GiB
-      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need))) continue
+      const job = bidSize(data, row, held, free), required = job.need + held + (peers.length ? BESIDE_GIB : row.stopGiB) * GiB
+      if (peers.length && !beside(job, peers)) continue
       if (free() < required) continue
       let failed = false
       const rule = passRule(root, data, job, job.key, peers, order.slice(0, i),
@@ -879,6 +918,9 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
   const full = gate?.fullTypes === true && (type === 'build-types' || type === 'typescript')
   const solo = (gate?.capacity === 'scenarios' && type === 'test:scenarios') ||
     (gate?.capacity === 'walk-build' && ['typescript','build-compile','build-generate'].includes(type))
+  // A job with later stages takes the gate for itself from its first stage on, however small that one is: the next stage cannot start
+  // beside a running job (measured: a build let in beside the landing sweep for its type check lost its turn at the compile).
+  const alone = solo || !!disk.following?.length
   let stopGiB = full || type === 'signed-in-walk' || type === NEXT_START_WALK ? 2 : 4
   // The reserve this job is admitted with when nothing measured runs (a solo job drops to 2 GiB then), kept in its
   // waiter marker so a passer can judge whether it would fit (fitsAlone).
@@ -893,11 +935,15 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
   let code = 1, peak = 0, real = 0, booked = 0, registered = false, ran = false
   try {
     prewarm(root)
+    // Measured before the lock: nobody waits for these seconds.
+    const busy = heap.pages && typeof gate?.name === 'string' ? await (wait?.busy ?? busyShare)() : 0
     // A later stage of a walk build already holds the turn, and the light line starts nothing beside a build: it waits in place
     // until the runs that still go have ended, instead of giving the turn up (measured: refused 0.14 GiB short of the
     // compile, 42 s after its first stage had fitted).
     if (solo && Number.isFinite(wait?.holdUntil)) {
-      const required = needFor(plannedPeak(state(root), type, heap).peak) + 2 * GiB
+      const looks = running(state(root)).filter(p => p.look)
+      const required = needFor(plannedPeak(state(root), type, heap).peak) + (looks.length ? BESIDE_GIB : 2) * GiB +
+        looks.reduce((sum, p) => sum + stillTakes(root, p), 0)
       if (free() < required && Date.now() < wait.holdUntil) console.error('gate-slot: ' + label + ' holds its turn and waits for ' +
         (Math.ceil((required - free()) / GiB * 100) / 100).toFixed(2) + ' GiB, until ' + new Date(wait.holdUntil).toISOString() + ' at the latest')
       while (free() < required && Date.now() < wait.holdUntil) await delay(wait.pollMs ?? 5000)
@@ -918,8 +964,8 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       if (typeof gate?.name === 'string') {
         if (!head) headUnmark(root, gate.name)
         if (head) unbid(root, gate.name)
-        else bid(root, gate.name, { type, heap: { ...heap, ...(heap.one && { one: { heap: heap.one.heap } }) }, full, solo, stopGiB,
-          reserveGiB: aloneGiB, label, file: gate.file })
+        else bid(root, gate.name, { type, heap: { ...heap, ...(heap.one && { one: { heap: heap.one.heap } }) }, full, solo: alone,
+          stopGiB: heap.look ? BESIDE_GIB : stopGiB, reserveGiB: aloneGiB, label, file: gate.file })
       }
       // Why this attempt did not start, for its receipt (heavy-ticket.cjs keeps the last few): a wait nobody can explain comes back.
       const explain = why => gate?.decision?.held?.({ why, need: job.need, free: free(),
@@ -933,10 +979,11 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         return 75
       }
       const held = peers.reduce((sum, p) => sum + stillTakes(root, p), 0)
+      const keep = (peers.length ? BESIDE_GIB : stopGiB) * GiB
       const plan = plannedPeak(data, type, heap)
       // Short of memory beside what runs, while the same job with one worker fits: that run, from here on (its key, its
       // need, its record). execute() below gets the choice and starts the command with --maxWorkers=1.
-      const one = !full && !solo && oneWorkerPlan(data, type, heap, plan, free() - held - stopGiB * GiB)
+      const one = !full && !solo && oneWorkerPlan(data, type, heap, plan, free() - held - keep)
       if (one) {
         ;({ key, heap } = one)
         job.oneWorker = needFor(plan.peak)
@@ -949,11 +996,11 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       else delete job.measure
       // A plan from a baseline, not a measurement under the planning key, prints and records it (the whole tsc's seed too).
       if (heap.within ? bound : own ? own !== kept[key] : peak !== kept[type]) job.baseline = peak
-      const size = sizeOf(data, type, one || plan, { full, solo })
+      const size = sizeOf(data, type, one || plan, { full, solo: alone })
       job.need = needFor(peak)
       // A walk build is let in for its biggest stage, not for its small first one: a later stage may not wait, so it would be
       // refused at once (measured: in on 1.5 GiB for the preflight, refused a minute later 0.63 GiB short of the compile's 6.4).
-      if (solo && job.need) job.need = Math.max(job.need, ...(disk.following ?? []).map(stage => needFor(plannedPeak(data, stage, {}).peak) || 0))
+      if ((solo || (size.build && peers.length)) && job.need) job.need = Math.max(job.need, ...(disk.following ?? []).map(stage => needFor(plannedPeak(data, stage, {}).peak) || 0))
       if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
       if (heap.workers && !own) console.error('gate-slot: ' + key + ' plans from ' + type + ' until it has its own peak')
       if (heap.capMiB && !own) {
@@ -967,8 +1014,10 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         job.baseline = WALK_BASELINE
       }
       job.shared = size.shared
+      if (size.look) job.look = true
+      if (size.build) job.build = true
       booked = measured ? sizeOf(data, type, planIn(data, type, heap), { full, solo }).need : job.need
-      const short = (extra = 0) => job.need + held + stopGiB * GiB + extra - free()
+      const short = (extra = 0) => job.need + held + keep + extra - free()
       const more = bytes => 'needs ' + (Math.ceil(bytes / GiB * 100) / 100).toFixed(2) + ' GiB more'
       const deadline = until !== undefined && new Date(until).toISOString()
       // This waiter's own marker from its last attempt: the helper gain it keeps and when its helpers resumed.
@@ -985,11 +1034,12 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         // exclusive (it waits for the gate to empty) or ram (it lacks memory beside them). Any other hold drops it.
         if (head && typeof gate?.name === 'string') {
           if (backfillOn() && !late && peers.length && peers.every(p => p.shared && p.need > 0) && (memory || !job.shared))
-            headMark(root, gate.name, { ticket: gate.name, label, type, key, kind: job.shared ? 'ram' : 'exclusive',
+            headMark(root, gate.name, { ticket: gate.name, label, type, key, kind: job.shared ? 'ram' : 'exclusive', ...(job.build && { build: true }),
               need: job.need, at: Date.now(), running: peers.map(p => p.id) })
           else headUnmark(root, gate.name)
         }
-        if (until === undefined) {
+        // A build's later stage holds the turn beside a look: it is refused here, never sent back to the queue.
+        if (until === undefined && !wait?.later) {
           // The marker lives as long as one poll vouches for it; when the ticket gives up is unchanged.
           if (typeof gate?.name === 'string') {
             if (memory) mark(root, gate.name, { ticket: gate.name, label, type, need: job.need, reserveGiB: aloneGiB,
@@ -999,9 +1049,9 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           return WAIT
         }
         // The default wait ends only a memory shortfall: any other hold waits on, and its clock starts again.
-        if (!late || (soft && !memory)) {
+        if (!wait?.later && (!late || (soft && !memory))) {
           if (name && memory) {
-            if (!prior) console.error('gate-slot: ' + label + ' ' + why + ', waiting until ' + deadline)
+            if (!prior && resource !== 'processor') console.error('gate-slot: ' + label + ' ' + why + ', waiting until ' + deadline)
             mark(root, name, { ticket: name, label, type, need: job.need, reserveGiB: aloneGiB, until, at: Date.now(),
               ...(soft && { softUntil: until }),
               ...(gain && { helperGain: gain.bytes, gainAt: gain.at }),
@@ -1009,7 +1059,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
           } else if (name) unmark(root, name)
           return WAIT
         }
-        const reason = label + ' ' + why + '; --wait-until ' + deadline + ' passed'
+        const reason = label + ' ' + why + (wait?.later ? '; a later stage of a build never waits in the queue' : '; --wait-until ' + deadline + ' passed')
         console.error('gate-slot: ' + reason)
         const result = refuse(resource, Math.max(1, Math.ceil(shortfall)), reason)
         if (!registered) {
@@ -1031,16 +1081,37 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         takeBack = rule.takeBack
         if (takeBack) job.helperTakeBack = takeBack
       }
-      if (peers.length && (!job.shared || peers.some(p => !p.shared || !p.need)))
+      if (peers.length && !beside(job, peers))
         return hold('waits for ' + peers.length + ' running job' + (peers.length > 1 ? 's' : '') + ' it cannot share with',
           short(), false)
       // What the running jobs may still take (stillTakes), the full booking of those that have only just started.
       const peersBooked = peers.reduce((sum, p) => sum + p.need, 0)
       job.reserved = held
-      let required = job.need + job.reserved + stopGiB * GiB + takeBack
+      // A build with the 2 GiB stop (a landing's whole type check) keeps 4 beside a look, or both would be stopped together.
+      if (peers.length && job.build) stopGiB = job.stopGiB = BESIDE_GIB
+      let required = job.need + job.reserved + keep + takeBack
       const besideHelpers = takeBack ? ' beside ' + Math.ceil(takeBack / MiB) + ' MiB resumed helpers take back' : ''
       if (peers.length && free() < required)
         return hold(more(required - free()) + ' beside running jobs' + besideHelpers, short(takeBack), true)
+
+      // acp.52: memory is there, the processor may not be. The clock starts at the first such wait and stays with the ticket. The marker
+      // is a memory waiter's, so a smaller job may pass.
+      if (busy >= FULL_SHARE && !late) {
+        const file = cpuFile(root, gate.name)
+        let row
+        try { row = read(file, undefined) } catch { /* a torn file starts the clock again */ }
+        const since = row?.since > 0 ? row.since : Date.now()
+        if (Date.now() - since < PAGES_WAIT_MS) {
+          const why = 'waits: the processor is full (' + Math.round(busy * 100) + '%) and this job draws pages in a browser; it starts at ' +
+            new Date(since + PAGES_WAIT_MS).toISOString() + ' at the latest'
+          if (!row?.since) {
+            console.error('gate-slot: ' + label + ' ' + why)
+            fs.mkdirSync(waiting(root), { recursive: true })
+            write(file, { since })
+          }
+          return hold(why, 1, true, 'processor')
+        }
+      }
 
       // Pauses remain exclusive. A helper resuming when its owner finishes
       // must not take memory reserved by another suite. A passer never pauses;
@@ -1100,6 +1171,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       }
       if (gate) gate.enter(job)
       if (typeof gate?.name === 'string') unbid(root, gate.name)
+      if (heap.pages && typeof gate?.name === 'string') fs.rmSync(cpuFile(root, gate.name), { force: true })
       if (typeof gate?.name === 'string') unmark(root, gate.name)
       if (typeof gate?.name === 'string') headUnmark(root, gate.name)
       job.admittedAt = stamp()
@@ -1116,7 +1188,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         job.baseline.label + ' (' + job.baseline.bytes + ' bytes, ' + job.baseline.time + ')')
       console.error('gate-slot: ' + type + ' free ' + (job.freeStart/GiB).toFixed(2) + ' GiB, need ' +
         (job.need ? (job.need/GiB).toFixed(2) + ' GiB' : 'first real run') +
-        ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + stopGiB + ' GiB' +
+        ', peers ' + (job.reserved/GiB).toFixed(2) + ' GiB, reserve ' + (peers.length ? BESIDE_GIB : stopGiB) + ' GiB' +
         (peersBooked > job.reserved ? ', peers booked ' + (peersBooked/GiB).toFixed(2) + ' GiB' : '') +
         ', disk after projected writes ' + ((job.disk.free-job.disk.growth-job.disk.reserved)/GiB).toFixed(2) + ' GiB')
       return 0
@@ -1270,4 +1342,4 @@ async function supervise(root, label, distance, start) {
 module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
   typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
   WAIT_UNTIL_MAX_MS, MEMORY_WAIT_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, canStart, nodeTestKey, nodeRow, partOf, commandHash, stillTakes, noteUse,
-  replaceFile }
+  replaceFile, drawsPages, FULL_SHARE, PAGES_WAIT_MS }

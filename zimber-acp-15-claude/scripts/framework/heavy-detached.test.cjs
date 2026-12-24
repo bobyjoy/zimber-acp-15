@@ -7,7 +7,7 @@ const { tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { spawn, spawnSync, execFileSync } = require('node:child_process')
 const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout, request, startFolder,
-  buildKey, reusableBuild, checkInputs } = require('./heavy-detached.cjs')
+  buildKey, reusableBuild, checkInputs, preflight, refusal, finish } = require('./heavy-detached.cjs')
 const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '0a1b2c3d4e' }
 
 function isolated(t) {
@@ -234,6 +234,8 @@ test('build, generate and signed-in walk use the existing exclusive routes', () 
   assert.match(command({ ...base, mode: 'build' })[0], /\/framework\/landing-build.sh$/)
   assert.deepEqual(command({ ...base, mode: 'walk' }), [gate, '--signed-in-walk', base.label,
     '--next-start', 'bash', '--noprofile', '--norc', '-i'])
+  assert.deepEqual(command({ ...base, mode: 'walk', freeLook: true }), [gate, '--signed-in-walk', base.label,
+    '--next-start', '--free-look', 'bash', '--noprofile', '--norc', '-i'])
 })
 
 test('walk preparation uses guarded compile + generate, with a separate full Next types command', () => {
@@ -378,6 +380,35 @@ test('a types job survives Next rewriting next-env.d.ts to a standard form, but 
 
 test('hidden WMI launch returns early nonzero status', { skip: process.platform !== 'win32' }, () => {
   assert.deepEqual(detach('"' + process.execPath + '" -e "setTimeout(()=>process.exit(41),300)"'), { kind: 'exit', value: 41 })
+})
+
+// Measured: the result file and startup.log held only the word "preflight"; the lane number fitted two branches and the card had no branch.
+test('a refused start names the check that refused and what to do, in the result file and in the last line', t => {
+  const { job, git, write, destination } = laneCheckout(t)
+  const home = path.join(job.cwd, 'evidence', 'home'), lane = path.join(home, 'scripts/codex-acp/lane-admission.mjs')
+  fs.mkdirSync(path.dirname(lane), { recursive: true })
+  const answer = (line, code) => fs.writeFileSync(lane, 'console.error("(node:1) Warning: noise");console.error(' +
+    JSON.stringify(line) + ');process.exitCode=' + code)
+  const refused = change => {
+    const run = { ...job, protectedInput: undefined, ...change }
+    try { preflight(run, home) } catch (error) { refusal(run, error) }
+    const last = finish(run, { code: 126, outcome: 'startup-failed' }, destination)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'))).refused, last.refused)
+    assert.ok(fs.readFileSync(path.join(job.evidence, 'startup.log'), 'utf8').endsWith(last.refused + '\n'))
+    return last.refused
+  }
+  assert.match(refused({}), /^Changed files: .*Commit them/)
+  for (const file of ['.planning/phases/626-example/626-04-PLAN.md', '.review-artifacts/187/before.png']) write(file, 'original')
+  assert.match(refused({ sha: '0123456789' }), /^Commit: the tree .* stands at [a-f0-9]{10}, not at 0123456789/)
+  assert.match(refused({ lane: '9700' }), /^Branch: lane 9700 does not start the name of the branch in .*\(626-example-lane\)/)
+  answer('HOLD check 0. Ambiguous lane 626: name the branch, one of 626-a, 626-b', 2)
+  assert.equal(refused({}), 'Lane check (lane-admission.mjs, exit 2): HOLD check 0. Ambiguous lane 626: name the branch, one of 626-a, 626-b. ' +
+    'Write "branch" with the name of the branch into .planning/workstreams/dev/lanes/626.json of the main checkout')
+  answer('HOLD check 0 lane 626 tested=a tip=a dev=b behind=3', 1)
+  assert.match(refused({}), /^Lane check .* behind=3\. It must say PASS/)
+  answer('PASS check 0 lane 626', 0)
+  assert.equal(preflight({ ...job, protectedInput: undefined }, home), git('rev-parse', 'HEAD'))
+  assert.match(refused({ mode: 'walk', extra: 'app.js' }), /^No app build in .*Run walk-build first/)
 })
 
 test('a foreign copy names the start to use; the main copy moves to its own folder', t => {

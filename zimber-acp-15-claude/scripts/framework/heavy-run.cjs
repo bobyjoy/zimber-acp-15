@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
 const { freemem, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { nodeRow, partOf, commandHash, withMemory, canStart, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
+const { nodeRow, partOf, commandHash, withMemory, canStart, drawsPages, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
   require('./heavy-memory.cjs')
 const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
@@ -120,6 +120,7 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
 // Only an explicitly selected interactive shell may use the walk's 2 GiB stop.
 // gate-slot.sh --signed-in-walk <label> --next-start bash --noprofile --norc -i
 // The optional flag belongs to the launcher. Only use it with a production build.
+// --next-start --free-look: a look that buys nothing (nothing that costs money). It shares the PC like a measured test (heavy-memory.cjs beside).
 function launch(args) {
   const signedInWalk = args[0] === '--signed-in-walk'
   const build = args[0] === '--landing-build'
@@ -130,9 +131,11 @@ function launch(args) {
   if (walkBuild) argv.shift()
   const nextStart = signedInWalk && argv[0] === '--next-start'
   if (nextStart) argv.shift()
+  const freeLook = nextStart && argv[0] === '--free-look'
+  if (freeLook) argv.shift()
   if (signedInWalk && (argv.length !== 4 || argv[0] !== 'bash' ||
       argv[1] !== '--noprofile' || argv[2] !== '--norc' || argv[3] !== '-i')) {
-    throw new Error('Use --signed-in-walk only with bash --noprofile --norc -i')
+    throw new Error('Use --signed-in-walk only with bash --noprofile --norc -i (before it at most --next-start, then --free-look)')
   }
   const stages = [[]]
   for (const arg of argv) {
@@ -151,7 +154,7 @@ function launch(args) {
       stages.unshift([process.execPath, '--max-old-space-size=12288', join(__dirname, 'heavy-tsc-changes.cjs')])
     }
   }
-  return { shell, argv, signedInWalk, nextStart, stages }
+  return { shell, argv, signedInWalk, nextStart, freeLook, stages }
 }
 
 function startHelper(shell, argv) {
@@ -259,8 +262,9 @@ function queueGate(ticket, candidate, owner, root, decision) {
     decision,
     ready(peers) {
       if (reservation) {
-        const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name))
-        if (peers.length || slots.length !== 1 || slots[0] !== this.slot ||
+        // Between a build's stages only a look it started beside may run, in a slot of its own.
+        const slots = readdirSync(dir).filter(name => /^slot-\d+$/.test(name) && !peers.some(p => p.look && p.slot === name))
+        if (peers.some(p => !p.look) || slots.length !== 1 || slots[0] !== this.slot ||
             readFileSync(ticket,'utf8') !== 'gate-held ' + reservation + '\n' ||
             !readFileSync(ownerFile,'utf8').endsWith(' job=' + reservation + '\n')) {
           throw Error('Lost exclusive landing reservation')
@@ -468,7 +472,7 @@ async function main(args, onChild, decision, ticket) {
     const [,distance,shell,...argv] = args
     return supervise(root,label,Number(distance),()=>startHelper(shell,argv))
   }
-  const { shell, argv, signedInWalk, nextStart, stages } = launch(args)
+  const { shell, argv, signedInWalk, nextStart, freeLook, stages } = launch(args)
   if (nextStart && (!process.env.ACP_GATE_LABEL || !process.env.ACP_GATE_TICKET)) {
     throw Error('A next start walk requires the shared exclusive slot')
   }
@@ -495,7 +499,7 @@ async function main(args, onChild, decision, ticket) {
     // exact solo command here, keeping the prior peak key for each checker.
     const types = gate?.fullTypes ? [tscLane ? 'typescript' : 'build-types'] :
       stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
-    return await runStages({ root, label, stages, types, gate, wait, start: (stage, observe, stopGiB, stats) => {
+    return await runStages({ root, label, stages, types, gate, wait, look: freeLook, start: (stage, observe, stopGiB, stats) => {
       if (stats) ticket.typeMemory = stats
       return run(shell, stage, freemem, 250, observe, stopGiB, onChild, stats)
     } })
@@ -505,7 +509,7 @@ async function main(args, onChild, decision, ticket) {
 // a later stage holds the exclusive turn, so a shortfall there is a refusal at once, never a wait. Only a walk build's later
 // stage waits in place, up to half an hour, while it keeps the turn (heavy-memory.cjs holdUntil).
 const HOLD_MS = 30 * 60000
-async function runStages({ root, label, stages, types, gate, wait = {}, start, free = freemem, disk = {}, pollMs }) {
+async function runStages({ root, label, stages, types, gate, wait = {}, look, start, free = freemem, disk = {}, pollMs }) {
   for (const [index, stage] of stages.entries()) {
     const type = types[index]
     const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
@@ -514,8 +518,8 @@ async function runStages({ root, label, stages, types, gate, wait = {}, start, f
     const code = await withMemory(root, name, type,
       (observe, stopGiB, stats, single) => timedStage(type, () => start(single ? one.args : stage, observe, stopGiB, stats)),
       free, undefined, gate, {...disk, following: types.slice(index + 1)},
-      {...stageHeap(type, stage), ...(one && {one})}, !index ? wait :
-        wait.until !== undefined ? { holdUntil: Math.min(wait.until, Date.now() + HOLD_MS), pollMs } : {})
+      {...stageHeap(type, stage), ...(one && {one}), ...(look && {look}), ...((look || drawsPages(stage)) && {pages: true})}, !index ? wait :
+        { later: true, ...(wait.until !== undefined && { holdUntil: Math.min(wait.until, Date.now() + HOLD_MS), pollMs }) })
     if (code) return code
   }
   return 0

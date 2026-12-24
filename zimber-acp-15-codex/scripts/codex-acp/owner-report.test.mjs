@@ -48,3 +48,13 @@ test('o7: a plan that another plan replaced is no open work', () => {
   assert.deepEqual(replacedPlans(git), ['634-01', '634-02'])
   assert.deepEqual(replacedPlans(() => { throw new Error('1') }), [])
 })
+test('o8: a plan joined through the round of another track counts for the track that names its phase, without a branch of its own', () => {
+  const three = [...tracks, { name: 'C', branches: [], phases: ['9300-9399'] }]
+  const by = Object.fromEntries(planStates([{ branch: 'a', files: [p('9331-04', 'SUMMARY')] }, { branch: 'other:x', files: [p('9337-01', 'SUMMARY')] }], three, { from: 600 }).map((x) => [x.id, `${x.track}:${x.state}`]))
+  assert.deepEqual(by, { '9331-04': 'C:joined', '9337-01': 'C:finished' })
+})
+test('o9: a plan split into letters is done when every letter has its summary', () => {
+  const files = [p('651-01', 'PLAN'), p('651-01a', 'SUMMARY'), p('651-01b', 'SUMMARY'), p('651-02', 'PLAN'), p('651-02a', 'SUMMARY'), p('651-02b', 'PLAN'), p('651-03', 'PLAN'), p('651-03b', 'SUMMARY')]
+  const by = Object.fromEntries(planStates([{ branch: 'x', files }], tracks, { from: 600 }).map((x) => [x.id, x.state]))
+  assert.deepEqual(by, { '651-01a': 'finished', '651-01b': 'finished', '651-02': 'open', '651-02a': 'finished', '651-02b': 'open', '651-03': 'open', '651-03b': 'finished' })
+})

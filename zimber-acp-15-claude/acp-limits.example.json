@@ -10,5 +10,21 @@
     ]
   },
   "planTestFiles": 12,
+  "repin": {
+    "pinned": "^(src|scripts|test)/",
+    "tests": [
+      "src/**/*.test.ts",
+      "src/**/*.test.tsx"
+    ],
+    "first": [
+      "src/lib/first.test.ts"
+    ],
+    "gateDir": "src/gates/__tests__/",
+    "firstInGates": "^handoff",
+    "gates": "^phase-gate\\.\\d+\\.test\\.ts$",
+    "generated": [
+      "generated-list"
+    ]
+  },
   "limits": {}
 }

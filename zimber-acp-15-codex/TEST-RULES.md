@@ -156,3 +156,11 @@ it by hand or with its own tool.
    (each file capped, a manifest with checksums, one log line per removal); directory links are checked, recorded and
    unlinked before anything is removed, and restored on failure; never a recursive delete through a link. The owner's
    personal checkout, agent-managed worktrees and other repositories are never touched. Git reads take no optional locks.
+
+## Joins of two rounds (acp.53)
+- After the merge: `node scripts/codex-acp/repin-join.mjs LABEL --write-conflicts` (`--dry` first: it takes our side of every conflict in
+  every unmerged file but .json), then build again whatever is generated from the files, then the test register in a commit after the
+  join (its base_commit is the join's own id).
+- A test may hold a whole file by its id; it never replays an old text of it line by line and never stores the length of a source file.
+- An early run of the joined code on a second computer comes before the landing, when there is one.
+- A red counts as repaired only when it was first seen red with its group's own flags (config, workers, portion) and is green with them.

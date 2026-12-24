@@ -5,6 +5,8 @@
 # Fully loaded signed-in app walk only: pause every other heavy job, then use
 # bash scripts/framework/gate-slot.sh --signed-in-walk <label> bash --noprofile --norc -i
 # The walk has its own measured peak. Never run builds or suites in its shell.
+# A walk on a production build that buys nothing shares its turn with measured tests and an app build:
+# bash scripts/framework/gate-slot.sh --signed-in-walk <label> --next-start --free-look bash --noprofile --norc -i
 # After a stop change the setup or report the blocker in the same round. Never retry unchanged.
 # Usage (Git Bash):  bash '<REPO>/scripts/framework/gate-slot.sh' <lane-label> <command> [args...]
 #   waits for the slot, runs the command in the current folder, frees the slot, exits with the command's exit code.
@@ -293,7 +295,7 @@ main() {
     if [ -n "$mine" ]; then
       for s in "$DIR"/slot-*; do [[ "$(cat "$s/owner" 2>/dev/null)" == *" winpid=$mywin "* ]] && rm -rf "$s"; done
     fi
-    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json" "$waiting_dir/${ticket##*/}.bid.json"
+    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json" "$waiting_dir/${ticket##*/}.bid.json" "$waiting_dir/${ticket##*/}.cpu.json"
     # The look goes with the ticket (or with the slot): the next waiter takes a new one at once.
     if [ -n "$ticket" ]; then rm -f "$ticket" "$look" "$look.pids"; elif [ -n "$mine" ]; then rm -f "$look" "$look.pids"; fi
     return 0

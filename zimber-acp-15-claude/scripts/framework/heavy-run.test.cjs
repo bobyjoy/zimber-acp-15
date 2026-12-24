@@ -668,6 +668,50 @@ test('a walk build waits at its first stage until its biggest stage fits', async
   assert.equal(load().last.refusal.resource, 'ram')
 })
 
+// Measured: a landing's build ran in another tree than its card names, so without the solo capacity. Its small type check got in
+// beside the landing sweep; the compile then found the sweep still running and threw, and the turn was lost.
+test('a build takes its turn only when the job in the other slot has ended, died, or its own time is over', async t => {
+  const { runStages } = require('./heavy-run.cjs')
+  const GiB = 1024 ** 3
+  const {root,load} = ledger(t,{peaks:{typescript:{bytes:GiB},'test:sweep':{bytes:GiB},'build-compile':{bytes:GiB},'build-generate':{bytes:GiB}}})
+  const queue = join(root,'queue'), ticket = join(queue,'1'), file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  mkdirSync(queue)
+  const ran = []
+  const build = (until = Date.now()+60000) => {
+    writeFileSync(ticket,'')
+    return runStages({root, label:'9900-walk-build-0123456789', stages:[['node','scripts/heavy-tsc-changes.cjs'],['compile'],['generate']],
+      types:['typescript','build-compile','build-generate'], gate:queueGate(ticket,join(root,'slot-2'),'job build',root), wait:{until},
+      free:()=>12*GiB, disk:{available:()=>100*GiB}, start: async stage => { ran.push(stage[0]); return 0 }})
+  }
+  const holder = pid => {
+    mkdirSync(join(root,'slot-1'))
+    writeFileSync(join(root,'slot-1','owner'),'sweep winpid=1 job=sweep\n')
+    writeFileSync(file,JSON.stringify({...load(),active:{id:'sweep',pid,label:'9900-sweep',type:'test:sweep',
+      startedAt:new Date().toISOString(),need:GiB,shared:true,slot:'slot-1'}}))
+  }
+  const leave = slot => rmSync(join(root,slot),{recursive:true})
+  // It runs on: the build waits, starts nothing, and keeps its place at the head.
+  holder(process.pid)
+  assert.equal(await build(),76)
+  assert.equal(existsSync(join(root,'slot-2')),false)
+  // Its own time is over (--wait-hours): refused with the reason.
+  assert.equal(await build(Date.now()-1),75)
+  assert.match(load().last.refusal.reason,/waits for 1 running job it cannot share with; --wait-until .* passed/)
+  assert.deepEqual(ran,[])
+  // It ends: every stage runs under the one turn.
+  writeFileSync(file,JSON.stringify({...load(),active:null}))
+  leave('slot-1')
+  assert.equal(await build(),0)
+  assert.deepEqual(ran.splice(0),['node','compile','generate'])
+  leave('slot-2')
+  // It dies: its slot stands until the queue takes it back (gate-slot.sh reclaim_dead), then the build runs.
+  holder(require('node:child_process').spawnSync(process.execPath,['-e',''],{windowsHide:true}).pid)
+  assert.equal(await build(),76)
+  leave('slot-1')
+  assert.equal(await build(),0)
+  assert.deepEqual(ran,['node','compile','generate'])
+})
+
 // Measured: test:kb booked 4.78 GiB at the head and stood still in 7.4 GiB free; one worker is measured at 2.05.
 test('23 Dec: a vitest job short of memory runs with one worker when its measured one-worker peak fits', async t => {
   const { runStages, oneWorker } = require('./heavy-run.cjs')

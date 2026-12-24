@@ -26,6 +26,10 @@ export const DEFAULTS = {
     ['review', 'verifier|integration-checker|\\b(review|audit)'],
     ['building', 'executor|debugger|^(execute|continue|build|finish|fix|implement)\\b'],
   ],
+  // One part of a shell command that only looks at a run; a step of nothing else is a look (looksAtRun).
+  looks: '^(?:cd|echo|sleep|cat|tail|head|grep|sed|wc|ls|date|cut|tr|sort|uniq|awk|export|\\w+=\\S*|true|for|do|done|until|while|if|then|else|fi|test|break|\\[|node\\s.*(?:wait-run|light-run\\S*\\s+--status))(?=\\W|$)',
+  lookWords: 'wait-run|\\bsleep\\s+\\d|\\.exit\\b|--status',
+  lookWork: '(?<!wait-run|light-run)\\.(?:[cm]?[jt]sx?|md|sql|css|ps1)\\b', // a file somebody reads or writes: that step did work
   helperPeak: 200000, // tokens: a helper past this pays more to go on than a fresh one pays to start
   unusual: 1.5, // no fixed limit for a metric: this many times its own usual value is worth a look
   limits: {}, // metric -> number; a project sets only what it has measured
@@ -37,8 +41,8 @@ export const METRICS = {
   planningShare: 'planning cost as a share of planning plus building',
   coordinationShare: 'main sessions as a share of all cost',
   coldRereadShare: 'cost of whole-context re-reads after the cache ran out, share of all cost',
-  oversizeShare: 'cost of helper calls above the helper size limit, share of all cost',
-  wasteShare: 'cost of cold re-reads, oversized helper calls and one-step wakes, each call once, share of all cost',
+  oversizeShare: 'cost of helper calls above the helper size limit, share of all cost (a note: a fresh helper there costs the same)',
+  wasteShare: 'cost of cold re-reads, looks at a run and one-step wakes, each call once, share of all cost',
   carriedShare: 'old skill texts as a share of a main session context after compaction',
   idleWakeShare: 'main-session turns that woke for one step only, share of main-session cost',
   repeatedTestShare: 'minutes spent on a test row that had already run, share of test minutes',
@@ -48,10 +52,26 @@ export const METRICS = {
   storedCopyShare: 'failed tests of the merge checks that only hold an outdated copy of a result, share of all their failed tests',
 };
 
+/** Metrics that are shown and never raise a finding. */
+export const NOTES = new Set(['oversizeShare']);
+/** A metric whose way of counting changed: its recorded values and its lessons count only with the same number, never against the old ones. */
+export const MEASURE = { wasteShare: 2 }; // 2: without the size limit (it counted every call above it whole: 39% shown, about 9% lost)
+const sameMeasure = (k, given) => (given ?? 1) === (MEASURE[k] ?? 1);
+export const comparable = (row) => ({ ...row, metrics: Object.fromEntries(Object.entries(row.metrics ?? {}).filter(([k]) => sameMeasure(k, row.measure?.[k]))) });
+
 const read = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return d; throw new Error(`${f}: ${e.message}`); } };
 const median = (a) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.floor((b.length - 1) / 2)]; };
 const p90 = (a) => (a.length ? [...a].sort((x, y) => x - y)[Math.ceil(a.length * 0.9) - 1] : null);
 const share = (a, b) => (b > 0 ? a / b : null);
+/** Did a step only look whether a run had ended? uses: its tool calls. A command that also does something else is no look. */
+export function looksAtRun(uses, cfg = DEFAULTS) {
+  const part = new RegExp(cfg.looks), words = new RegExp(cfg.lookWords), work = new RegExp(cfg.lookWork);
+  return uses.length > 0 && uses.every((b) => {
+    if (b.name === 'Monitor') return true;
+    const text = String(b.input?.command ?? '').replace(/"[^"]*"|'[^']*'/g, (q) => q.replace(/[;|&\n]/g, ' '));
+    return /^(?:Bash|PowerShell)$/.test(b.name) && words.test(text) && !work.test(text) && text.split(/[;|&\n]+/).map((s) => s.trim()).filter((s) => s && !/^\d?>/.test(s) && !/^\d+$/.test(s)).every((s) => part.test(s));
+  });
+}
 export const roleOf = (type, name, roles) => [type, name].map((t) => roles.find(([, re]) => new RegExp(re, 'i').test(t || ''))?.[0]).find(Boolean) ?? 'other';
 
 function transcriptFiles(cfg, from, home) {
@@ -88,7 +108,7 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
     if (o.type !== 'assistant' || !m?.usage) continue;
     for (const b of m.content || []) if (b.type === 'tool_use' && /wait-run|\bsleep\s+\d{2,}/.test(b.input?.command || '')) waits.set(m.id, new Set([...(waits.get(m.id) || []), b.id]));
     if (!calls.has(m.id)) calls.set(m.id, { t, trigger, turn, skills });
-    const c = calls.get(m.id); c.u = m.usage; c.end = t; c.model = m.model || ''; trigger = 'tool'; skills = null;
+    const c = calls.get(m.id); (c.uses ??= []).push(...(m.content || []).filter((b) => b.type === 'tool_use')); c.u = m.usage; c.end = t; c.model = m.model || ''; trigger = 'tool'; skills = null;
   }
   let prev = null; let prevId = null; const priced = [];
   for (const [id, c] of calls) {
@@ -105,12 +125,13 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
         const gap = (c.t - prev.end) / 60000; const n = waits.get(prevId)?.size || 0;
         reread = writeUsd; r.cold.push({ usd: writeUsd, k: Math.round(w / 1000), gap: +gap.toFixed(1), cause: c.model !== prev.model ? 'the model was changed' : c.trigger === 'message' ? 'continued after a pause' : n > 1 ? `${n} waits in one step` : gap > 4.5 ? 'one step longer than the cache life' : 'the start of the context changed' });
       }
-      priced.push({ usd, turn: c.turn, big: r.helper && ctx > cfg.helperPeak, reread });
+      // The step before this one decides: when it only looked at a run, this call reads the whole context to learn a yes or no.
+      priced.push({ usd, turn: c.turn, look: !!prev && looksAtRun(prev.uses ?? [], cfg), reread });
     }
     prev = c; prevId = id;
   }
   // Each call once, the largest that applies; a turn's step count is known only here, at the end of the transcript.
-  for (const x of priced) r.waste += x.big || (!r.helper && x.turn?.steps === 1) ? x.usd : x.reread;
+  for (const x of priced) r.waste += x.look || (!r.helper && x.turn?.steps === 1) ? x.usd : x.reread;
   r.role = r.helper ? roleOf(r.type, r.name, cfg.roles) : 'coordination';
   return r;
 }
@@ -213,6 +234,7 @@ export function measure(list, rows, from, reds = []) {
 export function findings(m, list, history, cfg, rows = [], from = 0) {
   const out = [];
   for (const k of Object.keys(METRICS)) {
+    if (NOTES.has(k)) continue;
     // A meter with a limit that stays empty is broken or unused: silence is not a pass.
     if (m[k] === null) { if (typeof cfg.limits[k] === 'number' && history.length >= 2 && history.slice(-2).every((h) => typeof h.metrics?.[k] !== 'number')) out.push(`${k} has a limit but no data in three audits: ${METRICS[k]}`); continue; }
     const past = history.map((h) => h.metrics?.[k]).filter((x) => typeof x === 'number'); const usual = past.length >= 3 ? median(past) : null;
@@ -245,6 +267,7 @@ export function wasteTrend(history, now) {
 /** A lesson's status comes from recorded audits after its date, never from a promise. */
 export function judge(lesson, history, cfg) {
   if (lesson.retired) return 'RETIRED';
+  if (!sameMeasure(lesson.metric, lesson.measure)) return 'OLD MEASURE: take before and target again';
   const after = history.filter((h) => Date.parse(h.from) >= Date.parse(lesson.since)).map((h) => h.metrics?.[lesson.metric]).filter((x) => typeof x === 'number');
   if (!after.length) return 'NOT MEASURED YET';
   const ok = after.map((x) => x <= lesson.target); const run = cfg.lessonProof;
@@ -275,7 +298,7 @@ export async function audit({ root = process.cwd(), home = os.homedir(), since, 
   const cfg = { ...DEFAULTS, ...read(path.join(root, '.planning/acp-limits.json'), {}) };
   if (!cfg.transcripts.length) cfg.transcripts = [path.resolve(root).replace(/[^A-Za-z0-9]/g, '-')];
   const lessons = read(path.join(root, '.planning/LESSONS.json'), { lessons: [] }).lessons;
-  const hist = path.resolve(root, cfg.history); const history = fs.existsSync(hist) ? fs.readFileSync(hist, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const hist = path.resolve(root, cfg.history); const history = fs.existsSync(hist) ? fs.readFileSync(hist, 'utf8').split('\n').filter(Boolean).map((l) => comparable(JSON.parse(l))) : [];
   const list = (await Promise.all(transcriptFiles(cfg, since, home).map((f) => readTranscript(f, since, cfg)))).filter((r) => r.steps);
   const rows = testRows(cfg.testRows && path.resolve(root, cfg.testRows), since, cfg.checkLabel);
   const reds = checkReds(checkReports(root, since, cfg.checkReports));
@@ -284,7 +307,7 @@ export async function audit({ root = process.cwd(), home = os.homedir(), since, 
   const stale = [...new Set(reds.filter((x) => x.stored).map((x) => path.basename(x.file)))];
   if (stale.length) look.push(`outdated stored copies reached a merge check, ${reds.filter((x) => x.stored).length} of ${reds.length} failed tests: ${stale.slice(0, 6).join(', ')}${stale.length > 6 ? ` and ${stale.length - 6} more files` : ''}`);
   const trend = wasteTrend(history, metrics.wasteShare); // before this audit is recorded
-  const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, metrics };
+  const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, measure: MEASURE, metrics };
   if (record && list.length) { fs.mkdirSync(path.dirname(hist), { recursive: true }); fs.appendFileSync(hist, `${JSON.stringify(row)}\n`); history.push(row); }
   return { ...row, trend, look, lessons: lessons.map((l) => ({ id: l.id, status: judge(l, history, cfg), metric: l.metric, before: l.before, target: l.target, now: metrics[l.metric] ?? null })), lint: lintLessons(lessons) };
 }

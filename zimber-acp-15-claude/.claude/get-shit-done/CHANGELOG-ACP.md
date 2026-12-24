@@ -5,6 +5,43 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.53 (2026-12-24; public Zimber ACP 16.7)
+
+Joining two rounds costs less, a walk that buys nothing no longer holds the queue alone, and the source's waste figure was corrected.
+This entry and the two below it came with one public release. action: `FRAMEWORK.md`, What you rewrite yourself.
+
+- `scripts/codex-acp/repin-join.mjs` (with a test): after a join, every stored file id that either side knew becomes the id the file
+  has now, with a Was note; `--dry` prints and writes nothing. The project's folders, first files and generated files are settings
+  (`repin` in `.planning/acp-limits.json`). Why: in the source one join took 70 to 180 ids by hand or by one-off scripts.
+- `left-runs.cjs` moved from the self tick's folder to `scripts/codex-acp/`: an ended run is told once and its line goes with the
+  telling; at most four are named, the rest wait for the next look. Why: a told line stayed in the list, and the watcher compares
+  whole lines, so each new mix of the same ends woke the coordinator again. Other chats' folders: `leftRunsOthers`.
+- Rules for joins (`TEST-RULES.md`): repin-join, then what is generated from the files, then the test register; no test replays an old
+  text line by line or stores the length of a source file; an early run of the joined code on a second computer before the landing.
+
+## 1.11.2-acp.52 (2026-12-24; public Zimber ACP 16.7)
+
+- A walk that buys nothing takes `--free-look` (only after --signed-in-walk and --next-start) and shares the computer with measured
+  tests; an app build may start beside looks only. A walk without the option still runs alone. Why: in one day 15 looks held the one
+  place for 2.9 hours at about 0.9 GiB.
+- Both gates: a job that draws pages in a browser starts only when the processor is under 85% busy, after ten minutes in any case.
+  A project names its own such commands in `ACP_PAGE_JOBS`.
+- `big-jobs.mjs`: per kind of job and per track, how long others waited behind it and how many ended without a result; the self tick
+  prints one line at most once in 6 hours. Own kinds: `jobKinds` in `acp-limits.json`.
+- Rule (`self-improvement.md`): the full resource is found by measuring before more work is started beside running work.
+
+## 1.11.2-acp.51 (2026-12-24; public Zimber ACP 16.7)
+
+- An app build (a job whose later step needs the computer alone) is alone from its first step on; `--wait-hours` ends the wait with 75.
+- A refused detached start names the check that refused and what to do.
+- `efficiency.mjs`: `wasteShare` counts cold re-reads, calls after a step that only looked at a run, and wakes for one step. A call
+  over the size limit is a note, not waste. Rows and lessons of the new way carry `measure: 2` and are never compared with old ones.
+- `plan-tracker.mjs` and `owner-report.mjs`: a plan split into letters is done when every letter has its summary; a plan joined
+  through another track's round counts for the track that names its phase.
+- `pretest-list.mjs`: the standing job of an idle second computer, an early run of the round that lands next. An alarm is set aside
+  only with the job that ends it and the time it starts (`self-improvement.md`).
+- Source only (not in this package): `landing-carry.mjs` runs far fewer test files again after a repair that changed only tests.
+
 ## 1.11.2-acp.50 (2026-12-24; public Zimber ACP 16.6)
 
 A helper no longer waits for a test it started. This entry and the five below it came with one public release. action: `FRAMEWORK.md`,

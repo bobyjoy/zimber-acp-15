@@ -30,7 +30,8 @@ Quality is the guard: more defects or reopened plans after landing cancel any sa
    A rule or a changelog line that promises a result (a check takes minutes, a pass is kept, a step costs less) gets a metric or
    a line in a run's own output in the same change, and the change is done only when the first real run meets it. A tool can
    pass its tests and still not do what the rule beside it says, and an empty meter hides that.
-4. **Write the lesson** into `.planning/LESSONS.json`: principle, cause, evidence, metric, before, target, layer, where, since.
+4. **Write the lesson** into `.planning/LESSONS.json`: principle, cause, evidence, metric, before, target, layer, where, since; and `measure`
+   when the way the metric counts has changed (`MEASURE` in the script), because old and new values are never compared.
 5. **Prove it.** The audit gives the status from recorded audits after `since`: WATCHING, WORKS, CAME BACK, or CHANGE THE FIX
    (no real gain after several audits: go one layer stronger, or remove the fix and set `retired` with the reason).
    A lesson is never done on a promise. Check too that it did not slow development or lower quality.
@@ -60,4 +61,9 @@ answered. Give it a trace that a script watches (`stall-guard.mjs` does it for t
 - Numbers live in the settings file, never in rule text, because each project and model has its own.
 - Say the outcome wanted and how to judge it. A fixed count is a last resort: it is wrong for the next case.
 - One lesson, one home. Change or merge the rule that is already there before adding one; a rule whose lesson is retired goes.
+- An alarm is set aside only with the job that ends it and the time that job starts; without both it stays open, however good the reason
+  sounds. An idle machine always has a standing job (here: an early run of the round that lands next, scripts/codex-acp/pretest-list.mjs).
+- More work is started beside running work only after the full resource is found by measuring: processor, memory, disk and every place that takes one job
+  at a time. Free room in one says nothing about the others, and a job that holds a one-at-a-time place is asked: is it needed at all, must it
+  be whole, may it share?
 - Safety, money and quality checks are never cut to improve a number here.

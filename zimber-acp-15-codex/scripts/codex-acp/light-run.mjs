@@ -13,6 +13,14 @@ import os from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readPrograms, runsNow, treeOf } from './memory-holders.mjs'
+import { createRequire } from 'node:module'
+
+// The queue lives in scripts/framework of a project, beside this folder; in this package it lives in the Claude half.
+const gate = ['../framework/heavy-memory.cjs', '../../../zimber-acp-15-claude/scripts/framework/heavy-memory.cjs']
+  .map((p) => fileURLToPath(new URL(p, import.meta.url))).find((p) => existsSync(p))
+/** Which commands draw pages in a browser: the heavy queue's own list (acp.52). Without the queue no run is held for the processor. */
+const queue = gate ? createRequire(import.meta.url)(gate) : {}
+export const drawsPages = queue.drawsPages ?? (() => false)
 
 /** The exit code of a run that gave way. */
 export const GAVE_WAY = 77
@@ -21,6 +29,7 @@ export const GAVE_WAY = 77
 // maxWhileQueueWaits: with jobs waiting and none running, one light run at a time, so that memory can collect for the queue's next job. With three,
 // each freed gigabyte went to the next small test and the queue stood still for an hour.
 // busyShare: from this share of a busy processor on, more runs only make each other slower (measured: 10 GB free, 96% busy; about a third of the programs started then were waiting jobs that kept looking).
+// A run that draws pages in a browser waits for the processor too, pagesWaitMs at the longest: it needs cores, not memory (measured, see heavy-memory.cjs PAGE_JOBS).
 // jobReserveGb stays above the queue guard's own line: the guard stops its running build or test when less than 4 GiB is free.
 // The watch on a running command: every watchMs a look at free memory (costs nothing). Its programs are measured (0.33 s of processor time) every calmMs; below lineGb
 // every measureMs, and at once when free memory fell by another stepGb. lineGb: the queue's guard stops its job at the first look below 4 GiB. A look and
@@ -28,26 +37,29 @@ export const GAVE_WAY = 77
 // giveMs: so long after one run gave way no other one does; Windows needs a while to clear the memory.
 // margin: a command that held more than its own number is remembered, for keepDays, and asks for that and a tenth, up to maxLearntGb (more would never start here).
 // Why: a run asked for 3 GB and held 14; free memory fell to 0.5 GB, the guard stopped three runs of others, and nobody was told.
-export const RULE = { lineGb: 5, stepGb: 0.25, watchMs: 1000, measureMs: 30000, calmMs: 60000, giveMs: 15000, margin: 1.1, keepDays: 14, maxLearntGb: 6, secondLookMs: 20000, longMs: 300000, maxLong: 3, longLine: 20, max: 3, maxWhileQueueWaits: 1, maxRoomy: Math.max(3, Math.floor(os.cpus().length / 2)), staleWaitMin: 30, roomyGb: 6.5, busyShare: 0.85, reserveGb: 3, jobReserveGb: 4.5, liveReserveGb: 6, pollMs: 10000 }
+export const RULE = { lineGb: 5, stepGb: 0.25, watchMs: 1000, measureMs: 30000, calmMs: 60000, giveMs: 15000, margin: 1.1, keepDays: 14, maxLearntGb: 6, secondLookMs: 20000, longMs: 300000, maxLong: 3, longLine: 20, max: 3, maxWhileQueueWaits: 1, maxRoomy: Math.max(3, Math.floor(os.cpus().length / 2)), staleWaitMin: 30, roomyGb: 6.5, busyShare: queue.FULL_SHARE ?? 0.85, pagesWaitMs: queue.PAGES_WAIT_MS ?? 600000, reserveGb: 3, jobReserveGb: 4.5, liveReserveGb: 6, pollMs: 10000 }
 
 /** May a run start now? Pure: free memory in GB, the need, live light runs, what holds the heavy slot ('build' = an app build, 'live' = a live run or walk, 'job' = a test, '' = nothing), tickets waiting in the queue. */
 // buildWaits: an app build is in the queue. It needs the most memory of all (8.4 GB), and a smaller job that passes it holds the slot meanwhile: with three
 // runs beside that job the memory never came together, and the landing's build stood still for 20 minutes (measured).
 export const placesFor = ({ slot = '', waiting = 0, freeGb = 0, needGb = 0, busy = 0, buildWaits = false }) =>
   buildWaits ? RULE.maxWhileQueueWaits : slot !== 'live' && busy < RULE.busyShare && freeGb - needGb >= RULE.roomyGb ? RULE.maxRoomy : !slot && waiting > 0 ? RULE.maxWhileQueueWaits : RULE.max
-export function mayStart({ freeGb, needGb, live, slot = '', waiting = 0, busy = 0, buildWaits = false }) {
+/** pages: the run draws pages; cpuWaitMs: so long it has waited for the processor. cpu in the answer: only the processor holds it, so the runs behind it go on. */
+export function mayStart({ freeGb, needGb, live, slot = '', waiting = 0, busy = 0, buildWaits = false, pages = false, cpuWaitMs = 0 }) {
   if (slot === 'build') return { ok: false, why: 'an app build runs' }
   const max = placesFor({ slot, waiting, freeGb, needGb, busy, buildWaits })
   if (live >= max) return { ok: false, why: `${live} light runs are already going (limit ${max}${max < RULE.max ? buildWaits ? ' while an app build waits for memory' : ' while the queue waits for memory' : ''})` }
   const keep = slot === 'live' ? RULE.liveReserveGb : slot ? RULE.jobReserveGb : RULE.reserveGb
   if (freeGb < keep + needGb) return { ok: false, why: `${freeGb.toFixed(1)} GB free, ${(keep + needGb).toFixed(1)} needed${slot === 'live' ? ' while a live run or walk runs' : slot ? ' while a queued job runs' : ''}` }
+  if (pages && busy >= RULE.busyShare && cpuWaitMs < RULE.pagesWaitMs) return { ok: false, cpu: true, why: `the processor is full and this run draws pages in a browser; it starts after ${RULE.pagesWaitMs / 60000} minutes at the latest` }
   return { ok: true, why: '' }
 }
 
 /** An app build lasts a few minutes and needs all the memory it can get: while it holds a slot no small run starts, --first included; those that run stay.
  * Why: an app build had 12.1 GB free at its start and was stopped below 4 two minutes later, because small runs started beside it; the third that night. */
 export const isBuild = (ownerText) => /^\S*-walk-build-|[\s=]--(?:walk-build|landing-build|experimental-build-mode)\b|\bnext build\b|\bnpm(?:\.cmd)? run build\b/.test(ownerText)
-export const isLive = (ownerText) => /signed-in-walk|--next-start|-walk/i.test(ownerText)
+/** A live run or walk that can buy something. A free look (--free-look, acp.52) buys nothing: it counts as any other job of the queue. */
+export const isLive = (ownerText) => /signed-in-walk|--next-start|-walk/i.test(ownerText) && !/\s--free-look\s/.test(ownerText)
 
 const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 
@@ -90,13 +102,14 @@ export function ahead(dir, pid, now = Date.now(), fits = () => true) {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     const m = /^(\d+)-(\d+)\.wait$/.exec(f)
     if (!m) continue
-    let seen = 0, need = 0, first = 0
-    try { [seen, need, first] = readFileSync(join(dir, f), 'utf8').split(' ').map(Number) } catch { continue }
+    let seen = 0, need = 0, first = 0, cpu = false
+    try { const row = readFileSync(join(dir, f), 'utf8').split(' '); [seen, need, first] = row.map(Number); cpu = row[5] === 'cpu' } catch { continue }
     if (!(now - seen <= STALE_MS) || !alive(Number(m[2]))) { try { unlinkSync(join(dir, f)) } catch { /* taken away already */ } continue }
-    all.push({ at: Number(m[1]), pid: Number(m[2]), need: need || 0, first: first === 1 })
+    all.push({ at: Number(m[1]), pid: Number(m[2]), need: need || 0, first: first === 1, cpu })
   }
   const me = all.find((w) => w.pid === pid)
-  return me ? all.filter((w) => (w.first === me.first ? w.at < me.at || (w.at === me.at && w.pid < pid) : w.first) && (w.need <= me.need || (now - w.at > BIG_WAIT_MS && fits(w.need)))).length : 0
+  // A run that only the processor holds stands in nobody's way but its own kind's.
+  return me ? all.filter((w) => (!w.cpu || me.cpu) && (w.first === me.first ? w.at < me.at || (w.at === me.at && w.pid < pid) : w.first) && (w.need <= me.need || (now - w.at > BIG_WAIT_MS && fits(w.need)))).length : 0
 }
 
 /** One command of one folder waits once. Why: in one night 45 runs waited, several of them twice from one helper; each waiting run and its shells hold about
@@ -233,7 +246,7 @@ export function status({ long = 0, running, ages, freeGb, slot = '', waiting = 0
   const longest = ages.length ? Math.max(...ages) : 0, line = `${running}${long ? ` + ${long} long` : ``} run, ${ages.length} wait, the longest ${Math.round(longest)} min, ${freeGb.toFixed(1)} GB free, processor ${Math.round(busy * 100)}% busy`
   if (slot === 'build') return `small runs: ${line}; waits for the app build`
   const next = mayStart({ freeGb, needGb: 1.5, live: running, slot, waiting, busy })
-  if (ages.length && next.ok && longest > 2 && !moved) return `LOW LOAD: small runs wait beside free memory; the line does not move, look at its first waiter\nsmall runs: ${line}`
+  if (ages.length && next.ok && busy < RULE.busyShare && longest > 2 && !moved) return `LOW LOAD: small runs wait beside free memory; the line does not move, look at its first waiter\nsmall runs: ${line}`
   if (longest > RULE.staleWaitMin && slot !== 'live') return `HIGH LOAD: small runs wait over ${RULE.staleWaitMin} min; group test files into one run, start no new builder\nsmall runs: ${line}; ${next.why || 'free'}`
   return `small runs: ${line}`
 }
@@ -283,11 +296,15 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   if (needGb > own) console.error(`light-run: asks for ${needGb.toFixed(1)} GB, not ${own.toFixed(1)}: this command held ${seen.gb.toFixed(1)} GB on ${seen.at.slice(0, 10)}`)
   const end = Date.now() + waitMin * 60000, turn = join(dir, `${Date.now()}-${process.pid}.wait`)
   const leave = () => { try { unlinkSync(turn) } catch { /* already gone */ } }
+  const pages = drawsPages(cmd, process.cwd())
+  let cpuSince = 0, cpu = false
   for (let told = ''; ;) {
-    const gate = join(home, 'gate-slots'), at = { slot: slotHolder(gate), waiting: queueLength(gate), buildWaits: buildInLine(gate), freeGb: freeGb(), needGb, busy: busyNow() }
-    writeFileSync(turn, `${Date.now()} ${needGb} ${first} ${mark} ${folder}`)
-    const inLine = ahead(dir, process.pid, Date.now(), (need) => mayStart({ live: 0, ...at, needGb: need }).ok)
+    const gate = join(home, 'gate-slots'), at = { slot: slotHolder(gate), waiting: queueLength(gate), buildWaits: buildInLine(gate), freeGb: freeGb(), needGb, busy: busyNow(), pages, cpuWaitMs: cpuSince ? Date.now() - cpuSince : 0 }
+    writeFileSync(turn, `${Date.now()} ${needGb} ${first} ${mark} ${folder}${cpu ? ' cpu' : ''}`)
+    const inLine = ahead(dir, process.pid, Date.now(), (need) => mayStart({ live: 0, ...at, needGb: need, pages: false }).ok)
     const s = inLine ? { ok: false, why: `${inLine} small runs are ahead in line` } : mayStart({ live: livePlaces(dir), ...at })
+    cpu = !!s.cpu
+    if (cpu) cpuSince ||= Date.now()
     if (s.ok) {
       writeFileSync(mine, `${cmd.join(' ').replace(/\s+/g, ' ').slice(0, 300)}\nasked ${needGb} GB in ${process.cwd()}\n`)
       if (livePlaces(dir) <= placesFor(at)) { leave(); break }

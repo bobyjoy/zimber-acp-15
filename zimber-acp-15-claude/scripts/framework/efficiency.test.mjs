@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULTS, METRICS, audit, findings, judge, lintLessons, measure, queueIdle, readTranscript, roleOf, testRows, wasteTrend, checkReports, checkReds } from './efficiency.mjs';
+import { DEFAULTS, METRICS, MEASURE, audit, comparable, looksAtRun, findings, judge, lintLessons, measure, queueIdle, readTranscript, roleOf, testRows, wasteTrend, checkReports, checkReds } from './efficiency.mjs';
 
 const T0 = Date.parse('2030-01-01T00:00:00Z');
 const at = (min) => new Date(T0 + min * 60000).toISOString();
@@ -31,11 +31,13 @@ test('a re-read names its cause: several waits, a pause, a model change; a compa
   fs.rmSync(d, { recursive: true });
 });
 
-test('waste counts a call once, the largest that applies, and stays under its three parts', async () => {
+// Measured: every call above the size limit counted whole as waste, 39% shown where about 9% was lost.
+test('waste counts a call once: a cold re-read, a look at a run or a wake of one step; the size of a helper is no waste', async () => {
   const d = tmp(); const cfg = { ...DEFAULTS, helperPeak: 50000 };
-  // the second call is both a cold re-read and above the helper size limit
-  const helper = await readTranscript(write(d, 'h', [call('m1', 0, 0, 10000), result(30), call('m2', 30, 0, 120000)], { description: 'Build x' }), T0, cfg);
-  assert.equal(helper.waste.toFixed(6), helper.over.toFixed(6)); assert.equal(helper.cold.length, 1);
+  // all three calls are above the size limit; the second is a cold re-read, the third follows a step that only looked at a run
+  const helper = await readTranscript(write(d, 'h', [call('m1', 0, 0, 60000), result(30), call('m2', 30, 0, 120000, [waitUse('a')]), result(32), call('m3', 32, 120000, 0), result(33), call('m4', 33, 120000, 0)], { description: 'Build x' }), T0, cfg);
+  assert.equal(helper.cold.length, 1); assert.equal(helper.over.toFixed(6), helper.usd.toFixed(6));
+  assert.equal(helper.waste.toFixed(6), (helper.cold[0].usd + 120000 * 0.2 / 1e6).toFixed(6));
   // main session: a wake of one step that is also cold, then a turn of two steps with one cold re-read
   const main = await readTranscript(write(d, 'm', [say(0), call('m1', 0, 0, 100000), say(30), call('m2', 30, 0, 120000), result(31), call('m3', 31, 120000, 100), say(60), call('m4', 60, 0, 130000)]), T0, cfg);
   const idle = main.turns.filter((t) => t.steps === 1).reduce((a, t) => a + t.usd, 0);
@@ -44,10 +46,28 @@ test('waste counts a call once, the largest that applies, and stays under its th
   for (const list of [[helper], [main], [helper, main]]) {
     const m = measure(list, []); const total = list.reduce((a, r) => a + r.usd, 0);
     assert.ok(m.wasteShare <= 1);
-    assert.ok(m.wasteShare * total <= list.reduce((a, r) => a + r.over, 0) + (list.includes(main) ? idle + cold : 0) + (list.includes(helper) ? helper.cold[0].usd : 0) + 1e-9);
-    assert.ok(m.wasteShare * total < list.reduce((a, r) => a + r.over, 0) + (list.includes(main) ? idle + cold : 0) + (list.includes(helper) ? helper.cold[0].usd : 0), 'a call with two causes counts once');
+    if (list.includes(main)) assert.ok(m.wasteShare * total < idle + cold + (list.includes(helper) ? helper.waste : 0), 'a call with two causes counts once');
   }
   fs.rmSync(d, { recursive: true });
+});
+
+test('a look at a run: waits, sleeps and exit files; a step that reads or writes a file, or starts something, is none', () => {
+  const bash = (command) => ({ name: 'Bash', input: { command } });
+  for (const c of ['node "C:/x/scripts/framework/wait-run.mjs" --file a.exit 2>/dev/null | tail -1', 'sleep 120; cat a.log.exit 2>/dev/null', 'cd /c/x; until [ -f a.exit ]; do sleep 5; done; grep -E "Tests |not ok" a.log | cut -c1-90', 'node scripts/codex-acp/light-run.mjs --status'])
+    assert.equal(looksAtRun([bash(c)]), true, c);
+  for (const c of ['cat a.log', 'git commit -qm x -- a.ts; cat a.exit', 'cat a.exit; sed -n 1,40p src/a.ts', 'node --test a.test.mjs > a.log; echo $? > a.exit', 'cat > a.txt <<E\nx\nE'])
+    assert.equal(looksAtRun([bash(c)]), false, c);
+  assert.equal(looksAtRun([bash('cat a.exit'), { name: 'Edit', input: {} }]), false); assert.equal(looksAtRun([]), false);
+});
+
+test('values of an older way of counting are never compared with the new one', () => {
+  const metrics = { wasteShare: 0.39, coldRereadShare: 0.06 };
+  assert.deepEqual(comparable({ metrics }).metrics, { coldRereadShare: 0.06 });
+  assert.deepEqual(comparable({ metrics, measure: MEASURE }).metrics, metrics);
+  const lesson = { metric: 'wasteShare', since: at(0), before: 0.4, target: 0.15 };
+  assert.match(judge(lesson, [], DEFAULTS), /^OLD MEASURE/); assert.equal(judge({ ...lesson, measure: MEASURE.wasteShare }, [], DEFAULTS), 'NOT MEASURED YET');
+  const m = Object.fromEntries(Object.keys(METRICS).map((k) => [k, null]));
+  assert.deepEqual(findings({ ...m, oversizeShare: 0.4 }, [], [], { ...DEFAULTS, limits: { oversizeShare: 0.05 } }), [], 'a note raises no finding');
 });
 
 test('the waste trend shows the last five recorded audits that have it; an old row without it changes nothing', () => {

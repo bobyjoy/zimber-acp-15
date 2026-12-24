@@ -10,6 +10,27 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.7 (24 December 2026)
+
+Joining two rounds costs less, and a look at the running app no longer holds the whole queue. The Claude half moves to
+`1.11.2-acp.53`, the Codex half to `1.11.2-acp.53-codex`. New scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project
+they go to `scripts/codex-acp/`, also if you use only the Claude half.
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Stored ids after a join | `repin-join.mjs` | Both | Takes every stored file id anew after two branches are joined; `--dry` shows what it would do |
+| Join rules | `TEST-RULES.md` | Both | Order of the steps after a merge, and two kinds of test never to write |
+| An ended run is told once | `left-runs.cjs` (moved) | Both | The coordinator is no longer woken again for the same runs |
+| Free look | gate (Claude folder), `--free-look` | Both | A walk that buys nothing shares the computer with tests and an app build |
+| Page jobs wait for the processor | gate, `light-run.mjs` | Both | Browser-drawing jobs start when the processor has room |
+| Who held the queue | `big-jobs.mjs` | Both | Hours waited behind each kind of job |
+| Early test run | `pretest-list.mjs` | Both (needs a second computer) | Lists the test files of a finished round |
+| App build stays alone | gate | Both | A build no longer loses its turn at a later step |
+| Waste is counted better | `efficiency.mjs` | Claude | A large context is a note; lost work is what is counted |
+
+Not shipped, because they are bound to the source project: the track tools, the link to a second computer and the carry of
+earlier test results.
+
 ## Version 16.6 (24 December 2026)
 
 Short tests no longer wait behind long ones, waiting helpers cost less, and the queue of heavy jobs counts memory correctly. The

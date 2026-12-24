@@ -7,6 +7,7 @@
 // generate takes one extra argument, the evidence directory of an interrupted split build.
 // walk takes a tracked scripts/... .sh/.mjs walk entry point (paths relative to the lane).
 // That entry point owns setup and cleanup per the project's local setup guide, within the normal gated shell.
+// walk ... --free-look: a look that buys nothing. It shares the PC with measured tests and an app build; without it a walk runs alone.
 // Optional last argument except for generate on a full SHA: --protected-input=ACP-<lane>-BUILD-<n>-run@<sha256>
 // Pin the previously verified build.json in that lane's .deploy-temp directory.
 // types takes optional --heap-mib=<2048-12288> (default 12288, the uncapped ceiling) and --part=<k>/<n>
@@ -41,13 +42,16 @@ function atomic(file, data) {
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { flag: 'wx', flush: true })
   replaceFile(tmp, file)
 }
-function check(ok) { if (!ok) throw Error('Invalid detached run') }
+// hint: what refused the start and what to do, in our own words (the only text of an error that is ever printed or stored).
+function check(ok, hint) { if (!ok) throw Object.assign(Error('Invalid detached run'), hint && { hint }) }
 
 // --wait-until=ISO or --wait-hours=N: handed to each gate call, which keeps the ticket queued for memory instead of
 // refusing with 75; heavy-detached's label is unchanged, and a smaller job may pass the waiter. At most 12 hours.
 function request(given) {
   let waitUntil
+  const freeLook = given.includes('--free-look')
   const args = given.filter(arg => {
+    if (arg === '--free-look') return false
     const [, kind, value] = /^--wait-(until|hours)=(.+)$/.exec(arg) ?? []
     if (!kind) return true
     const at = kind === 'until' ? Date.parse(value) : Date.now() + Number(value) * 3600000
@@ -58,7 +62,9 @@ function request(given) {
   const flag = '--protected-input='
   const protectedInput = args.at(-1)?.startsWith(flag) ? args.at(-1).slice(flag.length) : undefined
   let [mode, lane, sha, cwd, evidence, app, inngest, extra, ...rest] = protectedInput ? args.slice(0, -1) : args
-  check(['build', 'walk-build', 'types', 'generate', 'walk'].includes(mode) && /^\d{3,4}$/.test(lane) && /^[a-f0-9]{10,40}$/.test(sha))
+  check(['build', 'walk-build', 'types', 'generate', 'walk'].includes(mode) && /^\d{3,4}$/.test(lane) && /^[a-f0-9]{10,40}$/.test(sha),
+    'Arguments: build|walk-build|types|generate|walk, the lane number, a commit of 10 to 40 characters, tree, new evidence folder, app port, Inngest port')
+  check(!freeLook || mode === 'walk', '--free-look: only for walk')
   const options = {}
   if (mode === 'types') {
     for (const arg of [extra, ...rest].filter(a => a !== undefined)) {
@@ -73,13 +79,14 @@ function request(given) {
   }
   const heapMiB = options['heap-mib'] && Number(options['heap-mib']), part = options.part
   check(!rest.length && (['generate', 'walk'].includes(mode) ? extra : extra === undefined))
-  check(app !== inngest && [app, inngest].every(p => /^[1-9]\d{3,4}$/.test(p) && +p <= 65535 && !reserved.includes(p)))
+  check(app !== inngest && [app, inngest].every(p => /^[1-9]\d{3,4}$/.test(p) && +p <= 65535 && !reserved.includes(p)),
+    'Ports: give two different free ports, none of ' + reserved.join(', '))
   cwd = fs.realpathSync.native(cwd)
   // Lane worktrees sit next to the main checkout (or in ACP_LANE_PARENT); 501 is the owner's own checkout.
   const parent = path.resolve(process.env.ACP_LANE_PARENT || path.dirname(root))
   check(path.dirname(cwd).toLowerCase() === parent.toLowerCase() && /^acp-lane-(?!501$)\d+$/i.test(path.basename(cwd)))
   evidence = path.resolve(evidence)
-  check(evidence.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
+  check(evidence.startsWith(path.join(cwd, '.deploy-temp') + path.sep), 'Evidence folder: a new name under the .deploy-temp of the tree')
   check(fs.realpathSync.native(path.dirname(evidence)) === path.dirname(evidence))
   const id = randomUUID()
   const label = [lane, mode === 'build' ? 'split' : mode, sha.slice(0, 10), id.slice(0, 8)].join('-')
@@ -89,7 +96,7 @@ function request(given) {
   }
   if (mode === 'walk') check(/^scripts\/[\w/-]+\.(sh|mjs)$/.test(extra))
   return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput, ...(heapMiB && { heapMiB }),
-    ...(part && { part }), ...(waitUntil && { waitUntil }) }
+    ...(part && { part }), ...(freeLook && { freeLook }), ...(waitUntil && { waitUntil }) }
 }
 
 function command(job) {
@@ -108,7 +115,7 @@ function command(job) {
     '--max-old-space-size=' + (job.heapMiB || HEAP_CEILING_MIB), script('next-16-typecheck.cjs'),
     ...(job.part ? ['--part', job.part] : [])]
   if (mode === 'walk') return [script('gate-slot.sh'), ...wait, '--signed-in-walk', label,
-    '--next-start', 'bash', '--noprofile', '--norc', '-i']
+    '--next-start', ...(job.freeLook ? ['--free-look'] : []), 'bash', '--noprofile', '--norc', '-i']
   check(mode === 'generate')
   return [script('gate-slot.sh'), ...wait, label, ...next, 'generate']
 }
@@ -183,9 +190,13 @@ function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
   const git = (...args) => execFileSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], opts)
   const head = git('rev-parse', 'HEAD').trim()
   const branch = git('branch', '--show-current').trim()
-  check(head.startsWith(sha) && branch.startsWith(lane + '-'))
+  check(head.startsWith(sha), 'Commit: the tree ' + cwd + ' stands at ' + head.slice(0, 10) + ', not at ' + sha.slice(0, 10) +
+    '. Start with the commit the tree stands at')
+  check(branch.startsWith(lane + '-'), 'Branch: lane ' + lane + ' does not start the name of the branch in ' + cwd + ' (' +
+    (branch || 'no branch') + '). Give the lane whose number starts it, or check out its branch')
   if (protectedInput === undefined) {
-    git('diff', '--quiet', 'HEAD', '--')
+    try { git('diff', '--quiet', 'HEAD', '--') }
+    catch { check(false, 'Changed files: ' + cwd + ' has tracked files with changes (git status). Commit them, then start with the new commit') }
     return head
   }
   check(['build', 'walk-build', 'types', 'walk'].includes(mode) && sha === head && require(codexAcp('delivery-alarm.mjs')).appLanes.includes(branch))
@@ -219,13 +230,18 @@ function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
   return head
 }
 
-function preflight(job) {
+function preflight(job, home = root) {
   const { cwd, evidence, lane, extra, mode } = job
   const opts = { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
   const head = verifyCheckout(job)
-  const admission = spawnSync(process.execPath, [codexAcp('lane-admission.mjs'), lane, head], { ...opts, cwd: root })
-  fs.writeFileSync(path.join(evidence, 'admission.log'), (admission.stdout || '') + 'exit ' + admission.status + '\n')
-  check(admission.status === 0)
+  const own = path.join(home, 'scripts/codex-acp/lane-admission.mjs')
+    const admission = spawnSync(process.execPath, [fs.existsSync(own) ? own : codexAcp('lane-admission.mjs'), lane, head], { ...opts, cwd: home })
+  // Its verdict lines only: a warning of node beside them says nothing.
+  const said = ((admission.stdout || '') + '\n' + (admission.stderr || '')).split(/\r?\n/).filter(line => /^(?:PASS|HOLD) /.test(line)).join('\n')
+  fs.writeFileSync(path.join(evidence, 'admission.log'), (said && said + '\n') + 'exit ' + admission.status + '\n')
+  check(admission.status === 0, 'Lane check (lane-admission.mjs, exit ' + admission.status + '): ' + (said || 'no answer') + '. ' +
+    (/Ambiguous lane/.test(said) ? 'Write "branch" with the name of the branch into .planning/workstreams/dev/lanes/' + lane + '.json of the main checkout' :
+      'It must say PASS: start with the tip of the branch, after the branch took in its home'))
   if (mode === 'generate') {
     const prior = read(path.join(extra, 'build.json'))
     const gate = read(path.join(extra, 'gate-result.json'))
@@ -240,7 +256,7 @@ function preflight(job) {
   }
   if (mode === 'walk') {
     execFileSync('git', ['ls-files', '--error-unmatch', '--', extra], opts)
-    check(fs.existsSync(path.join(cwd, '.next/BUILD_ID')))
+    check(fs.existsSync(path.join(cwd, '.next/BUILD_ID')), 'No app build in ' + cwd + '. Run walk-build first')
   }
   if (job.protectedInput) verifyCheckout(job)
   return head
@@ -284,6 +300,8 @@ function finish(job, result, destination = completions) {
     }
   } catch { /* Missing ticket evidence cannot excuse a failure. */ }
   if (result.reusedCheck) marker.reusedCheck = result.reusedCheck.id
+  const refused = result.refused ?? job.refused
+  if (refused) marker.refused = refused
   const next = job.mode === 'types' && !job.part && marker.resource === 'ram' ? [...partCommands(job), PARTS_NOTE] : null
   if (next) fs.appendFileSync(path.join(evidence, 'heavy.log'), next.join('\n') + '\n')
   atomic(path.join(evidence, 'result.json'), { ...result, ...marker, ...(next && { next }) })
@@ -448,7 +466,8 @@ async function supervise(job) {
   if (['build', 'walk-build', 'types'].includes(mode)) {
     job.buildKey = buildKey(job, head, env)
     if (mode !== 'build') reuse = reusableBuild(job)
-    if (mode === 'types' && !reuse) throw Object.assign(Error(), { code: 'MATCHING_WALK_BUILD_REQUIRED' })
+    if (mode === 'types' && !reuse) throw Object.assign(Error(), { code: 'MATCHING_WALK_BUILD_REQUIRED',
+      hint: 'MATCHING_WALK_BUILD_REQUIRED: no passed app build of this commit with these ports in ' + cwd + '. Run walk-build first, with the same ports' })
     if (reuse) job.reusedFrom = reuse.reusedFrom
   }
   if (supported(job)) {
@@ -459,7 +478,10 @@ async function supervise(job) {
         reuseCheck(job)?.id===job.reusedCheck.id)
     } else startCheck(job)
   }
-  if (mode === 'walk' && !job.reusedCheck) require(codexAcp('acceptance.mjs')).assertCanWalk(root, job.lane, Date.now(), job)
+  if (mode === 'walk' && !job.reusedCheck) {
+    try { require(codexAcp('acceptance.mjs')).assertCanWalk(root, job.lane, Date.now(), job) }
+    catch (error) { throw Object.assign(error, /^Acceptance pause: /.test(error.message) && { hint: error.message }) }
+  }
   atomic(path.join(evidence, 'run.json'), { ...job, head, node: process.version })
   if (job.reusedCheck) {
     return finish(job, { mode, checkKey:job.checkKey, reusedCheck:job.reusedCheck, code:0, outcome:'passed' })
@@ -492,6 +514,14 @@ function detach(commandLine) {
   return { kind, value: Number(value) >>> 0 }
 }
 
+// A start that a check refused: startup.log, the result file and the last line name the check and what to do (measured: only the word
+// "preflight" stood there, and four calls were needed to find out that the lane's card had no branch).
+function refusal(job, error) {
+  job.refused = error?.hint ?? (error?.code ? 'Stopped before the start: ' + error.code :
+    'A start check without a text of its own refused; see preflight() and supervise() in heavy-detached.cjs')
+  fs.appendFileSync(path.join(job.evidence, 'startup.log'), job.refused + '\n')
+}
+
 // Only the main checkout's copy runs jobs. Started from another folder it moves there; another tree's copy says so.
 // The hint is our own text: no other error's message is ever printed, it may hold a value from .env.local.
 const MAIN = path.resolve(process.env.ACP_MAIN_REPO || root)
@@ -517,11 +547,12 @@ async function main(args) {
       // If the marker rename failed, preserve the actual result and let the
       // watcher hand back an interruption instead of inventing a new exit.
       if (fs.existsSync(path.join(job.evidence, 'result.json'))) throw error
-      fs.appendFileSync(path.join(job.evidence, 'startup.log'), (error.code || 'preflight') + '\n')
+      refusal(job, error)
       return finish(job, { code: 126, outcome: 'startup-failed' })
     } finally { release() }
   } else {
     fs.mkdirSync(completions, { recursive: true })
+    check(!fs.existsSync(job.evidence), 'Evidence folder: ' + job.evidence + ' exists already. Give a new name')
     fs.mkdirSync(job.evidence)
   }
   let status
@@ -529,9 +560,7 @@ async function main(args) {
     const line = [process.execPath, '--env-file=' + path.join(root, '.env.local'), __filename,
       '--supervise', job.id, ...args].map(a => { check(!a.includes('"') && !a.endsWith('\\')); return '"' + a + '"' }).join(' ')
     status = detach(line)
-  } catch (error) {
-    fs.appendFileSync(path.join(job.evidence, 'startup.log'), (error.code || 'preflight') + '\n')
-  }
+  } catch (error) { refusal(job, error) }
   return acknowledge(job, status)
 }
 if (require.main === module) main(process.argv.slice(2)).then(result => {
@@ -539,4 +568,4 @@ if (require.main === module) main(process.argv.slice(2)).then(result => {
   process.exitCode = result.code ?? 0
 }, error => { console.error(error?.hint ?? 'Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
 module.exports = { record, register, acknowledge, walkInput, command, gateResult, detach, request, verifyCheckout,
-  buildKey, reusableBuild, checkInputs, request, startFolder }
+  buildKey, reusableBuild, checkInputs, startFolder, preflight, refusal, finish }

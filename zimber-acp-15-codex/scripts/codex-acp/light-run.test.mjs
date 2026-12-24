@@ -127,6 +127,8 @@ test('l21: beside an app build no small run starts, whatever is free; the watch 
 test('l2: a walk or live run is known by its owner line; a test run is not', () => {
   assert.equal(isLive('102-03-walk-start pid=1 cmd=--next-start bash'), true)
   assert.equal(isLive('104-unit-suite cmd=npx.cmd vitest run'), false)
+  // acp.52: a walk that buys nothing leaves the small runs the same room as a queued test, not a live run's.
+  assert.equal(isLive('702-walk-0123 pid=1 cmd=--next-start --free-look bash --noprofile --norc -i'), false)
 })
 test('l3: the command runs with its own exit code and gives its place back', async () => {
   const h = home()
@@ -374,4 +376,26 @@ test('l35: no program of a run opens a window (a left run has no console of its 
   const starts = readFileSync(new URL('./light-run.mjs', import.meta.url), 'utf8').split('\n').filter((l) => /\bspawn\([^)]/.test(l) && !l.startsWith('import'))
   assert.ok(starts.length >= 2)
   for (const l of starts) assert.match(l, /windowsHide: true/, l.trim())
+})
+test('l36: a run that draws pages waits for the processor, ten minutes at the longest, and says so; the runs behind it go on', async () => {
+  const full = { freeGb: 20, needGb: 1.5, live: 1, busy: RULE.busyShare }
+  assert.equal(mayStart(full).ok, true, 'any other run: as before')
+  assert.match(mayStart({ ...full, pages: true }).why, /^the processor is full and this run draws pages in a browser/)
+  assert.equal(mayStart({ ...full, pages: true, busy: 0.8 }).ok, true)
+  assert.equal(mayStart({ ...full, pages: true, cpuWaitMs: 600000 }).ok, true)
+  assert.equal(mayStart({ ...full, freeGb: 2, pages: true }).cpu, undefined, 'short of memory it is not the processor that holds it')
+  const d = home(), now = Date.now(), wait = (at, pid, cpu) => writeFileSync(join(d, `${at}-${pid}.wait`), `${now} 1.5 0 mark folder${cpu ? ' cpu' : ''}`)
+  wait(now - 5000, process.ppid, true); wait(now - 1000, process.pid, false)
+  assert.equal(ahead(d, process.pid, now), 0)
+  wait(now - 1000, process.pid, true)
+  assert.equal(ahead(d, process.pid, now), 1, 'among themselves they keep their order')
+  const h = home(), shots = join(h, 'page-shots.mjs'), said = [], old = console.error
+  writeFileSync(shots, 'process.exit(6)')
+  let n = 0, all = 0, idle = 0
+  // Three looks of a full processor, then one at rest.
+  const look = () => { all += 100; if (++n > 4) idle += 90; return { all, idle } }
+  console.error = (line) => said.push(line)
+  try { assert.equal(await main(['--', process.execPath, shots], { home: h, sleep: nosleep, freeGb: () => 20, look }), 6) } finally { console.error = old }
+  assert.ok(n > 4)
+  assert.equal(said.filter((l) => /waiting, the processor is full/.test(l)).length, 1)
 })

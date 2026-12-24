@@ -27,11 +27,11 @@ export function planStates(branches, tracks, { landed = 'dev', from = 0, skip = 
   for (const [id, p] of seen) { const parent = /[a-z]$/.test(id) && !p.PLAN.size && !p.SUMMARY.size && seen.get(id.slice(0, -1)); if (parent && (parent.PLAN.size || parent.SUMMARY.size)) { for (const b of p.PROGRESS) parent.PROGRESS.add(b); seen.delete(id) } }
   // A plan another plan replaced is no open work; with a summary it still counts as what it became.
   for (const id of replaced) if (seen.has(id) && !seen.get(id).SUMMARY.size) seen.delete(id)
+  // A plan split into letters is done when every letter has its summary: the letters count, not the whole plan an old branch still holds.
+  for (const [id, p] of seen) if (!p.SUMMARY.size && seen.has(id + 'a')) { const parts = [...seen.values()].filter((q) => q.id.slice(0, -1) === id && /[a-z]$/.test(q.id)); if (parts.every((q) => q.SUMMARY.size)) seen.delete(id) }
   return [...seen.values()].map((p) => {
-    // One joined round may hold the plans of several tracks: the track that names the phase counts it, else the first one with that branch.
-    const holds = (t) => t.branches.some((b) => p.SUMMARY.has(b)), named = tracks.find((t) => t.phases.some((r) => inRange(p.phase, r)))
-    const joined = named && holds(named) ? named : tracks.find(holds)
-    const own = joined ?? named
+    // One joined round may hold the plans of several tracks: a plan on any of their branches is joined, and the track that names the phase counts it.
+    const joined = tracks.find((t) => t.branches.some((b) => p.SUMMARY.has(b))), own = tracks.find((t) => t.phases.some((r) => inRange(p.phase, r))) ?? joined
     const state = p.SUMMARY.has(landed) ? 'landed' : joined ? 'joined' : p.SUMMARY.size ? 'finished' : p.PROGRESS.size ? 'building' : 'open'
     return { id: p.id, phase: p.phase, track: own?.name ?? '', state }
   })

@@ -54,6 +54,23 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   count for a label until it has a new record). The older sum counted shared pages again and was a hidden margin: watch the first
   days for jobs that the memory guard stops.
 
+## Joins, free looks and big jobs (acp.51 to acp.53)
+
+- Joins: `node scripts/codex-acp/repin-join.mjs LABEL [--write-conflicts] [--generated] [--dry]` (TEST-RULES, Joins). Its settings are
+  `repin` in `.planning/acp-limits.json`. Off: take the stored ids by hand.
+- Free look: a walk whose steps buy nothing ends its heavy-detached line with `--free-look` (by hand:
+  `gate-slot.sh --signed-in-walk LABEL --next-start --free-look COMMAND`). It shares the computer with measured tests, and an app build
+  may run beside it. A step that can cost money never goes into a free look. Off: leave the option out.
+- Page jobs: both gates hold a job that draws pages while the processor is over 85% busy, 10 minutes at the longest. Built in:
+  playwright, e2e, accessibility and screenshot scripts, free looks. Your own: `ACP_PAGE_JOBS`, patterns with `;` between them,
+  matched against folder and command, for example `\brenderer\b.*(?:^|[\s/.:-])tests?\b`.
+- Who held the queue: `node scripts/codex-acp/big-jobs.mjs [FROM-ISO TO-ISO]`; the self tick runs it with `--tick`. Own kinds of job:
+  `"jobKinds": [["video tests", "video"]]` in `.planning/acp-limits.json`.
+- Left runs: `node scripts/codex-acp/left-runs.cjs` (self tick) names each ended `--leave` run once. Runs that another chat reads:
+  `"leftRunsOthers": "pattern of their folders"` in the same file.
+- Second computer: `node scripts/codex-acp/pretest-list.mjs --tip=BRANCH --since=REF [--whole=api,ui] [--skip=e2e]` lists the test
+  files for an early run of the round that lands next (vitest configs named `vitest.NAME.config.ts`).
+
 ## Machines
 
 - Scheduled tasks (Windows): Task Scheduler starts a task at priority 7 unless told otherwise, which is below normal processor

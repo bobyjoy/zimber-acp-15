@@ -1,5 +1,15 @@
 # ACP for Codex
 
+## 2026-12-24 — Zimber ACP 16.7 (source 1.11.2-acp.53-codex)
+
+The source moves from 1.11.2-acp.50-codex to 1.11.2-acp.53-codex.
+
+- **Joins.** `repin-join.mjs` takes stored file ids anew after a join (TEST-RULES.md, Joins).
+- **Ended runs are told once.** `left-runs.cjs` is now in `scripts/codex-acp/`.
+- **New tools.** `big-jobs.mjs` (which kind of job made the others wait), `pretest-list.mjs` (an early test run on a second computer).
+- **Gates.** A walk that buys nothing (`--free-look`) shares the computer; a job that draws pages waits for a free processor.
+- Left out of the package: the source's track tools and its carry of earlier test results.
+
 ## 2026-12-24 — Zimber ACP 16.6 (source 1.11.2-acp.50-codex)
 
 The source moves from 1.11.2-acp.44-codex to 1.11.2-acp.50-codex.
