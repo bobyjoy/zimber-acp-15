@@ -96,7 +96,7 @@ test('withdrawals and refusals are slot waits, including lane evidence after a r
     const row={id,lane,label,startedAt:iso(start),endedAt:iso(end),...extra}
     put('heavy-completions/'+id+'.json',row)
     put('heavy-completions/'+id+'.running.json',{id,lane,label,supervisorStartedAt:iso(start)})
-    const folder='L626-'+id
+    const folder='L726-'+id
     mkdirSync(join(dir,folder))
     put(folder+'/run.json',{id,lane,label,mode:'walk'})
     put(folder+'/owner.json',{id,startedAt:iso(start)})
@@ -238,7 +238,7 @@ test('recover legacy owner/result, split stage times, separate phone control and
   const lane='726', end=first+30*m
   for(const [id,mode] of [['old','build'],['new','build'],['phone-vs-12345678-r1','walk'],['reuse','walk-build'],
     ['cached-walk','walk'],['cached-types','types']]){
-    const dir=join(root,'.deploy-temp','L626-'+id)
+    const dir=join(root,'.deploy-temp','L726-'+id)
     mkdirSync(dir,{recursive:true})
     const save=(file,data)=>writeFileSync(join(dir,file),JSON.stringify(data))
     save('run.json',{lane,id,mode,reusedFrom:id==='reuse'?'new':undefined,
