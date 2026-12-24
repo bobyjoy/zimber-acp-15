@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { count, due, inRange, planStates, table } from './owner-report.mjs'
+import { count, due, inRange, planStates, table, replacedPlans } from './owner-report.mjs'
 
 const p = (id, k) => `.planning/phases/${id.split('-')[0]}-x/${id}-${k}.md`
 const tracks = [{ name: 'A', branches: ['a', 'a-round-2'], phases: ['650-660'] }, { name: 'B', branches: ['b'], phases: ['700'] }]
@@ -31,4 +31,20 @@ test('o3: due after the hours, at once after a landing, never at night', () => {
 })
 test('o4: a phase range', () => {
   assert.equal(inRange('655', '650-660'), true); assert.equal(inRange('661', '650-660'), false); assert.equal(inRange('700', '700'), true)
+})
+test('o5: a joined round that holds several tracks counts each plan for the track that names its phase', () => {
+  const shared = tracks.map((t) => ({ ...t, branches: [...t.branches, 'round'] }))
+  const by = Object.fromEntries(planStates([{ branch: 'round', files: [p('651-02', 'SUMMARY'), p('700-03', 'SUMMARY'), p('800-02', 'SUMMARY')] }], shared, { from: 600 }).map((x) => [x.id, `${x.track}:${x.state}`]))
+  assert.deepEqual(by, { '651-02': 'A:joined', '700-03': 'B:joined', '800-02': 'A:joined' })
+})
+test('o6: a card of a part without its own plan counts through its parent plan', () => {
+  const by = Object.fromEntries(planStates([{ branch: 'x', files: [p('651-02', 'PLAN'), p('651-02a', 'PROGRESS'), p('651-03', 'SUMMARY'), p('651-03b', 'PROGRESS'), p('651-04a', 'PROGRESS')] }], tracks, { from: 600 }).map((x) => [x.id, x.state]))
+  assert.deepEqual(by, { '651-02': 'building', '651-03': 'finished', '651-04a': 'building' })
+})
+test('o7: a plan that another plan replaced is no open work', () => {
+  const by = Object.fromEntries(planStates([{ branch: 'x', files: [p('651-02', 'PLAN'), p('651-03', 'PLAN'), p('651-03', 'SUMMARY'), p('651-04', 'PLAN')] }], tracks, { from: 600, replaced: ['651-02', '651-03', '999-01'] }).map((x) => [x.id, x.state]))
+  assert.deepEqual(by, { '651-03': 'finished', '651-04': 'open' })
+  const git = () => 'dev:.planning/phases/634-x/634-01-PLAN.md\ndev:.planning/phases/634-x/634-02-PLAN.md\n'
+  assert.deepEqual(replacedPlans(git), ['634-01', '634-02'])
+  assert.deepEqual(replacedPlans(() => { throw new Error('1') }), [])
 })

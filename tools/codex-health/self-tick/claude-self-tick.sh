@@ -28,6 +28,7 @@ node "$HERE/load-check.mjs" 2>&1 | quiet
 # Who holds the memory, how the small-run line stands, and when a progress table is due (scripts/codex-acp, when installed).
 [ -f "$REPO/scripts/codex-acp/memory-holders.mjs" ] && node "$REPO/scripts/codex-acp/memory-holders.mjs" 2>&1 | quiet
 [ -f "$REPO/scripts/codex-acp/light-run.mjs" ] && node "$REPO/scripts/codex-acp/light-run.mjs" --status 2>&1 | quiet
+node "$HERE/left-runs.cjs" 2>&1 | quiet
 [ -f "$REPO/scripts/codex-acp/owner-report.mjs" ] && [ -f "$REPO/.planning/workstreams/dev/OWNER-REPORT.json" ] && (cd "$REPO" && node scripts/codex-acp/owner-report.mjs --due 2>&1 | quiet)
 (cd "$REPO" && [ -f scripts/framework/efficiency.mjs ] && timeout 120 node scripts/framework/efficiency.mjs --due 6 --record 2>&1 | quiet)
 exit 0

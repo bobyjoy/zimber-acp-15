@@ -5,10 +5,47 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
-## 1.11.2-acp.47 (2026-12-24; public Zimber ACP 16.6)
+## 1.11.2-acp.50 (2026-12-24; public Zimber ACP 16.6)
+
+A helper no longer waits for a test it started. This entry and the five below it came with one public release. action: `FRAMEWORK.md`,
+What you rewrite yourself.
+
+- `light-run.mjs --leave=PATH.log`: a small run goes on without the helper that started it and writes PATH.log and PATH.log.exit.
+  The self tick (`left-runs.cjs`) names each run that ended. Helpers commit, write the log's path on their card and hand back.
+  Why: in 17 measured hours, helpers that waited read their whole context again (6.5% of all tokens) and looked whether a run
+  had ended (4.1%).
+- Such a run opens no window. Lesson: a tool that starts detached is tried once on the screen before helpers get it.
+- `owner-report.mjs`: a plan of a shared round counts for the track that names its phase, a part's card counts through its parent
+  plan, and a plan that another plan replaced is no open work.
+- For coordinators: a plan whose tasks change three or more of the project's largest files gets one helper per task, each with the
+  places from the card. Why: three helpers in a row filled their context on one such plan.
+- Known, not yet repaired: `wasteShare` in `efficiency.mjs` counts every call over the size limit whole. It showed 39% where the
+  measured loss was about 11%.
+- Source track tools only (not in this package): a second landing run beside the first; the memory of open knowledge cards at a join.
+
+## 1.11.2-acp.49 (2026-12-24)
+
+- `heavy-memory.cjs`: an app build for a walk is let in only when its biggest later step fits, not its small first one. Before, a
+  build took the slot for its 1.7 GB first step, was refused at the 6.4 GB step, and lost its turn.
+- `heavy-run.cjs`: a later step of such a build waits in place, up to 30 minutes, and keeps its turn.
+- `light-run.mjs`: while an app build waits for memory, one small run goes at a time.
+- `lane-admission.mjs`: a script in `.claude/hooks` on the home branch is a record, not an app change, so it no longer refuses a
+  landing's build. `settings.json` still counts.
+
+## 1.11.2-acp.48 (2026-12-24)
+
+- The first ticket of the heavy queue waits inside one program that stays until its turn comes, instead of some 37 new programs at
+  every poll of 5 s. Measured for 60 s: one waiting ticket 451 programs before, 12 after; six waiting tickets 503 before, 12 after.
+  Order, admission, markers, exit codes and the files in the queue folder are as before. A stop is answered at once. Git's answers
+  for the order are kept for up to 30 s while it waits.
+- `light-run.mjs`: at most 3 long runs at a time, a landing round never holds the last place, and one command of one folder does not
+  wait twice. A landing run keeps its processor share when it becomes long.
+- `memory-holders.mjs` names a browser that a script opened outside the line.
+
+## 1.11.2-acp.47 (2026-12-24)
 
 The queue books the memory a job really holds, a small run that grows past its booking steps back, and a joined round is checked
-once. This entry and the two below it came with one public release. action: `FRAMEWORK.md`, What you rewrite yourself.
+once.
 
 - `scripts/codex-acp/light-run.mjs`: a small run over its booking stops itself (exit 77) when a queue slot is held and under 5 GB
   is free; its peak plus a tenth is booked next time, and `end-batch.mjs` repeats it once. No small run starts while an app build

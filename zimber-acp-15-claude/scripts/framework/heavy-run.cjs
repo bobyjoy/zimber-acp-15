@@ -502,8 +502,10 @@ async function main(args, onChild, decision, ticket) {
   } finally { clearInterval(heartbeat) }
 }
 // Each stage is its own gate job under one reservation. Only the first may wait (--wait-until):
-// a later stage holds the exclusive turn, so a shortfall there is a refusal at once, never a wait.
-async function runStages({ root, label, stages, types, gate, wait = {}, start, free = freemem, disk = {} }) {
+// a later stage holds the exclusive turn, so a shortfall there is a refusal at once, never a wait. Only a walk build's later
+// stage waits in place, up to half an hour, while it keeps the turn (heavy-memory.cjs holdUntil).
+const HOLD_MS = 30 * 60000
+async function runStages({ root, label, stages, types, gate, wait = {}, start, free = freemem, disk = {}, pollMs }) {
   for (const [index, stage] of stages.entries()) {
     const type = types[index]
     const suffix = type === 'typescript' ? 'preflight' : type.slice(6)
@@ -512,7 +514,8 @@ async function runStages({ root, label, stages, types, gate, wait = {}, start, f
     const code = await withMemory(root, name, type,
       (observe, stopGiB, stats, single) => timedStage(type, () => start(single ? one.args : stage, observe, stopGiB, stats)),
       free, undefined, gate, {...disk, following: types.slice(index + 1)},
-      {...stageHeap(type, stage), ...(one && {one})}, index ? {} : wait)
+      {...stageHeap(type, stage), ...(one && {one})}, !index ? wait :
+        wait.until !== undefined ? { holdUntil: Math.min(wait.until, Date.now() + HOLD_MS), pollMs } : {})
     if (code) return code
   }
   return 0

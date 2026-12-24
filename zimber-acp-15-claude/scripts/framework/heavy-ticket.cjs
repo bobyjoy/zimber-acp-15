@@ -5,6 +5,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
+const { setTimeout: delay } = require('node:timers/promises')
 const { replaceFile } = require('./heavy-memory.cjs')
 const root = path.resolve(__dirname, '../..')
 const dir = path.join(root, '.deploy-temp/heavy-completions')
@@ -136,6 +138,115 @@ async function ended(id,code,slots) {
   return code || 70
 }
 
+const seconds = () => Math.floor(Date.now()/1000)
+const text = file => { try { return fs.readFileSync(file,'utf8') } catch { return '' } }
+const rm = file => { try { fs.rmSync(file,{force:true}) } catch { /* the next look takes it */ } }
+const exists = pid => { try { process.kill(pid,0); return true } catch (error) { return error.code!=='ESRCH' } }
+
+// Every program by its Windows pid, bash and sh marked b, for the look and for gate-slot.sh for_gone. The list only proves life, quickly
+// (tasklist took 1 to 35 s on the loaded PC): it is read again when it is 30 s old, or older than a look that misses a bash on it.
+let list = {at:0,pids:' '}
+function programs(file,since) {
+  if (list.at<since) try {
+    list = {at:seconds(),pids:' '}
+    const rows = execFileSync('ps',['-W'],{encoding:'utf8',windowsHide:true,timeout:20000,maxBuffer:2**26,stdio:['ignore','pipe','ignore']})
+    for (const [,pid,name] of rows.matchAll(/^\s*(?:[A-Z]\s+)?\d+\s+\d+\s+\d+\s+(\d+)\s(.*)$/gm)) list.pids += (/(^|[\\/ ])(ba)?sh(\.exe)?\s*$/.test(name) ? 'b' : '')+pid+' '
+    rm(file+'.pids')
+  } catch { /* no ps: tasklist answers */ }
+  if (list.pids!==' ' && !fs.existsSync(file+'.pids')) publish(file+'.pids',list.at+list.pids.trimEnd()+'\n')
+}
+// Does the bash of a ticket live? Never no on doubt; a pid that now belongs to another program is a no (Windows uses pids again).
+// Without a list a ticket behind the head is not asked one by one: 30 tasklists in a row took minutes on the full PC.
+function lives(pid,file,since,behind) {
+  if (!Number.isSafeInteger(pid) || pid<=0) return true
+  if (!exists(pid)) return false
+  if (process.platform!=='win32') return true
+  const shown = () => list.pids.includes(' b'+pid+' ')
+  if (!shown()) programs(file,since)
+  if (shown() || behind && list.pids===' ') return true
+  try {
+    const row = execFileSync('tasklist',['/FI','PID eq '+pid,'/NH'],{encoding:'utf8',windowsHide:true,timeout:20000,stdio:['ignore','pipe','ignore']})
+    return !row.trim() || RegExp('^\\s*(bash|sh)\\.exe\\s+'+pid+'(\\s|$)','im').test(row)
+  } catch { return true }
+}
+// Replaced whole; when the rename is refused (a reader holds it), written in place: a half-read look does not end in a dot.
+function publish(file,body) {
+  const tmp = file+'.'+process.pid
+  try { fs.writeFileSync(tmp,body); replaceFile(tmp,file) }
+  catch { rm(tmp); try { fs.writeFileSync(file,body) } catch { /* the next look writes it */ } }
+}
+// One look at the queue for every waiting ticket: who may pass and the order (heavy-run.cjs look; by arrival in a temporary queue), the dead tickets out
+// (their bash gone, or a v=3 ticket untouched for three polls and 30 s), the first live one is the head. slots/look says it to all:
+// "<seconds> <head ticket> <tickets that may pass, or *> .". Anything else counts as no look.
+function takeLook(slots,ticket,poll,measured=true,alive=lives) {
+  const queue = path.join(slots,'queue'), file = path.join(slots,'look')
+  const [tries,...names] = measured ? require('./heavy-run.cjs').look(queue,root).split('\n') : ['',...fs.readdirSync(queue).sort()]
+  const since = seconds()
+  let head = '', gone = false
+  programs(file,since-29)
+  for (const name of names) {
+    const at = path.join(queue,name)
+    if (name!==ticket) {
+      const dead = () => { rm(at); gone = true }
+      if (!alive(Number(name.slice(name.lastIndexOf('-')+1)),file,since,head)) { dead(); continue }
+      if (head) continue
+      const body = text(at)
+      // A launched job leaves its ticket as a barrier for the old four-slot launcher; only this one passes it.
+      if (measured && /^gate-held [a-f0-9-]{36}\n?$/.test(body)) continue
+      if (body.includes(' v=3') && Date.now()-(fs.statSync(at,{throwIfNoEntry:false})?.mtimeMs ?? Date.now())>(poll*3+30)*1000) { dead(); continue }
+    }
+    head ||= name
+  }
+  // A killed waiter leaves its marker, its bid and its logged pass error behind, and a writer killed before its rename a file with a UUID at its end.
+  const waiting = path.join(root,'.deploy-temp/managed-work/waiting')
+  for (const name of measured && fs.existsSync(waiting) ? fs.readdirSync(waiting) : []) {
+    const owner = /^(\d+-\d+)\.(?:json|error|head\.json|bid\.json|(?:head|bid)\.json\.[0-9a-f-]+)$/.exec(name)?.[1]
+    if (owner && !fs.existsSync(path.join(queue,owner))) rm(path.join(waiting,name))
+  }
+  // A dead ticket stood in the order that was asked who may pass: the next look comes at once.
+  publish(file,(seconds()-(gone ? poll*2 : 0))+' '+(head || 'none')+' '+(tries && tries+' ')+'.\n')
+  for (const name of fs.readdirSync(slots)) if (name.startsWith('look-')) rm(path.join(slots,name))
+}
+// Is the job no longer wanted: a stop (gate-slot.sh leave), its bash gone, or the run that queued it (its list goes too, so that Bash asks Windows
+// itself and withdraws; without a tasklist Bash never does, so that one counts on Windows only)?
+function over(row,slots) {
+  if (fs.existsSync(path.join(__dirname,'stop')) || !exists(row.supervisorPid)) return true
+  const run = process.env.GATE_FOR_PID
+  if (process.platform!=='win32' || !/^[1-9]\d*$/.test(run) || exists(Number(run))) return false
+  rm(path.join(slots,'look.pids'))
+  return true
+}
+// acp.48: the head of the queue waits here, inside the program of its last try: some 40 programs a poll became none. Every poll it touches its
+// ticket and looks for all; true after each new look: try again. False hands back to Bash: another ticket is the head, a slot or a
+// ticket needs Bash's own repair, this ticket is to end (gate-slot.sh leave, or its bash or run is gone), or ten minutes passed.
+async function ourTurn(row,ticket,slots,poll,end) {
+  if (/^is (not at the head|queued behind)/.test(row.holds?.at(-1)?.why)) return false
+  const file = path.join(slots,'look'), began = Date.now()
+  const read = () => {
+    const [,at,head] = /^(\d+) (\S+) (?:.* )?\.\n?$/.exec(text(file)) ?? []
+    return at<=seconds() && fs.existsSync(path.join(slots,'queue',head)) ? {at:Number(at),head} : {at:0}
+  }
+  const tried = read().at
+  for (let beat = 0;;) {
+    await delay(500)
+    if (Date.now()>end || over(row,slots)) return false
+    if (Date.now()-beat>=poll*1000) try { beat = Date.now(); fs.utimesSync(ticket,new Date(),new Date()) } catch { return false }
+    const {at} = read()
+    // A job that starts or ends takes the look away: the next order asks git afresh, or a landing that just got its new tip loses this turn.
+    if (!at) require('./heavy-priority.cjs').kept.at = 0
+    let mine = false
+    if (seconds()-at>=poll) try {
+      // The same names as gate-slot.sh claim_look: whoever creates it first takes the look.
+      fs.writeFileSync(file+'-'+at+'-'+Math.floor((seconds()-at)/(poll*2)),process.pid+'\n',{flag:'wx'})
+      takeLook(slots,path.basename(ticket),poll)
+      mine = true
+    } catch (error) { if (error.code!=='EEXIST') return false }
+    const now = read()
+    if (now.at && (mine || now.at!==tried)) return now.head===path.basename(ticket)
+    if (Date.now()-began>=poll*2000) return true
+  }
+}
+
 async function run(id,args) {
   if (!uuid.test(id) || path.basename(__dirname)!=='gate-'+id) throw Error('Unpinned gate')
   const file = active(id)
@@ -162,8 +273,23 @@ async function run(id,args) {
     row.holds = holds.slice(-HOLDS_KEPT)
     try { atomic(file,row) } catch { /* a reason that cannot be written never fails the job */ }
   }
+  const {ACP_GATE_TICKET:ticket,ACP_GATE_CANDIDATE:candidate,ACP_GATE_OWNER:owner,ACP_GATE_STAY:stay} = process.env
+  const slots = path.dirname(candidate)
+  delete process.env.ACP_GATE_STAY
+  const end = Date.now()+600000
+  if (stay) require('./heavy-priority.cjs').kept.ms = 30000
   let code = 1
-  try { code = await require('./heavy-run.cjs').main(args,child,decision,row) }
+  try {
+    do {
+      // Asked right before every try, the first one too: a look takes seconds, and its end must not start a job for nobody.
+      if (over(row,slots)) { code = 76; break }
+      // The lowest free slot at each try, as gate-slot.sh picks it; its cleanup finds the slot by our winpid.
+      let n = 1
+      while (stay && fs.existsSync(path.join(slots,'slot-'+n))) n++
+      if (stay) Object.assign(process.env,{ACP_GATE_TICKET:ticket,ACP_GATE_CANDIDATE:path.join(slots,'slot-'+n),ACP_GATE_OWNER:owner})
+      code = await require('./heavy-run.cjs').main(args,child,decision,row)
+    } while (stay && code===76 && !row.admittedAt && !row.childPid && await ourTurn(row,ticket,slots,Number(stay),end))
+  }
   finally {
     // WAIT is internal admission contention. An actual command exiting 76
     // already has a child, even if its ticket disappeared during the run.
@@ -177,7 +303,7 @@ async function cli([action,arg,...rest]) {
   else if (action==='open') process.stdout.write(open(arg,rest[0]))
   else if (action==='close') close(arg,Number(rest[0]),true,rest[1])
   else if (action==='ended') process.exitCode = await ended(arg,Number(rest[0]),rest[1])
-  else if (action==='look') process.stdout.write(require('./heavy-run.cjs').look(arg,root))
+  else if (action==='look') takeLook(arg,rest[0],Number(rest[1]),rest[2]==='measured')
   else if (action==='run') process.exitCode = await run(arg,rest)
   else throw Error('Invalid gate action')
 }
@@ -185,4 +311,4 @@ if (require.main===module) cli(process.argv.slice(2)).catch(error=>{
   console.error('gate-slot:',error.message)
   process.exitCode = 1
 })
-module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate }
+module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate,takeLook,run }

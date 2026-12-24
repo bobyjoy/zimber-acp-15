@@ -404,9 +404,14 @@ if [ $? -eq 0 ]; then ok "g24 a waiting head is passed by a smaller job, then ru
 
 # g25: a ticket behind a waiter tries to pass at most once per GATE_PASS_EVERY (30 s by default), the first at once.
 # test:e (2 TiB) is never smaller than the waiter, so every attempt waits; count its node attempts (heavy-ticket run). The shared look, which
-# since acp.45 names the tickets that may pass, is made to fail here: then each ticket tries for itself and only GATE_PASS_EVERY holds it back.
+# since acp.45 names the tickets that may pass, is made to fail here (canStart throws): then each ticket tries for itself and only GATE_PASS_EVERY holds it back.
 cat > "$repo/count.cjs" <<'JS'
-if (/heavy-ticket\.cjs$/.test(process.argv[1] || '') && process.argv[2] === 'look') process.exit(1)
+const mod = require('node:module'), load = mod._load
+mod._load = function (name, ...rest) {
+  const it = load.call(this, name, ...rest)
+  if (/heavy-memory\.cjs$/.test(name)) it.canStart = () => { throw Error('made to fail') }
+  return it
+}
 if (process.env.ACP_GATE_LABEL === 'g25-pass' && /heavy-ticket\.cjs$/.test(process.argv[1] || '') && process.argv[2] === 'run')
   require('node:fs').appendFileSync(process.env.ACP_COUNT_FILE, 'x')
 JS

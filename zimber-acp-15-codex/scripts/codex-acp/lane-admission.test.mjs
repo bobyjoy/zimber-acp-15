@@ -80,7 +80,7 @@ test('record-only dev commits preserve tested tips, mixed changes and reverted c
   assert.equal(inspectLane(cwd,'lane').behind,8);
   assert.equal(admission(cwd,'lane',base).ok,false);
 });
-test('framework prose under .claude is a record for check zero; settings, hooks, scripts and other files still count',t=>{
+test('framework prose and hook scripts under .claude are records for check zero; settings, scripts and other files still count',t=>{
   const cwd=mkdtempSync(join(tmpdir(),'acp-test-prose-'));
   t.after(()=>{ if (dirname(cwd)===resolve(tmpdir())) rmSync(cwd,{recursive:true,force:true}); });
   const git=(args,input)=>execFileSync('git',['-c','core.hooksPath=disabled-hooks','-c','user.name=Fixture',
@@ -100,12 +100,12 @@ test('framework prose under .claude is a record for check zero; settings, hooks,
   assert.equal(appVersion(cwd,rule),appVersion(cwd,base));
   const install=commit(['.claude/get-shit-done/VERSION','.claude/get-shit-done/workflows/execute-plan.md',
     '.claude/get-shit-done/.md','.claude/agents/gsd-executor.md','.claude/agents/.hidden/deep/x.md',
-    '.claude/commands/gsd/execute-phase.md'],'install');
+    '.claude/commands/gsd/execute-phase.md','.claude/hooks/check.js','.claude/hooks/x.cjs','.claude/hooks/deep/limit-rewake.mjs'],'install');
   assert.equal(appVersion(cwd,install),appVersion(cwd,base));
   assert.equal(inspectLane(cwd,'lane').behind,0);
   // Each one alone counts for Check 0, appInput and the app version alike.
   let behind=0,version=appVersion(cwd,install);
-  for (const path of ['.claude/settings.json','.claude/hooks/limit-rewake.mjs','.claude/hooks/x.cjs',
+  for (const path of ['.claude/settings.json','.claude/hooks/README.md','.claude/hooks/x.json','.claude/hooks/x.JS','.claude/hooks-old/x.js',
     '.claude/get-shit-done/bin/gsd-tools.cjs','.claude/get-shit-done/OTHER','.claude/agents/x.txt',
     '.claude/commands/gsd/x.md.bak','.claude/README.md','.claude/skills/x/SKILL.md','.claude/get-shit-done/version',
     '.claude/get-shit-done/X.MD','.claude/Agents/q.md','.CLAUDE/get-shit-done/z.md','.claude/get-shit-done-old/x.md']) {
@@ -116,7 +116,8 @@ test('framework prose under .claude is a record for check zero; settings, hooks,
     version=appVersion(cwd,sha);
   }
   for (const path of ['.claude/get-shit-done/VERSION','.claude/get-shit-done/references/coordinator.md',
-    '.claude/agents/.hidden/deep/x.md','.claude/commands/gsd/execute-phase.md']) assert.deepEqual([appInput(path),isRecord(path)],[false,true],path);
+    '.claude/agents/.hidden/deep/x.md','.claude/commands/gsd/execute-phase.md',
+    '.claude/hooks/check.js','.claude/hooks/x.cjs','.claude/hooks/deep/limit-rewake.mjs']) assert.deepEqual([appInput(path),isRecord(path)],[false,true],path);
   // Tests count for Check 0, so they are not records, although the app version leaves them out.
   for (const path of ['src/lib/unit.test.ts','src/lib/__tests__/helper.ts','scripts/e2e-autotest/run.mjs',
     '.review-artifacts/x/y.json','scripts/__tests__/x.test.mts']) {

@@ -107,3 +107,14 @@ test('m12: with the times its programs were last seen, only what they surely sta
   assert.deepEqual(treeOf(rows, 100, new Map(known), new Map([[200, 900]])).map((r) => r.pid), [302], 'another program may have held the id 200 at 990')
   assert.deepEqual(treeOf([p(100, 7, 950, 9)], 100, new Map([[100, 500]])), [])
 })
+test('m13: a browser that a script of ours opened outside the line has a name of its own, and the editor above it is not blamed (three test groups stopped)', () => {
+  const rows = [p(10, 1, 90, 0.3, 'Code'), p(50, 10, 100, 0.4, 'claude'), p(60, 50, 110, 0.01, 'bash'), p(100, 60, 200, 0.1, 'node'), p(101, 100, 210, 0.2, 'msedge'), p(102, 101, 215, 1, 'msedge'), p(400, 1, 50, 0.8, 'msedge')]
+  for (let i = 0; i < 11; i++) rows.push(p(200 + i, 101, 220 + i, 0.2, 'msedge'))
+  const t = holders(rows).find((x) => x.by)
+  assert.equal(t.by, 100); assert.equal(t.count, 13); assert.equal(t.gb.toFixed(1), '3.4')
+  const [first, second] = verdict({ freeGb: 4, top: holders(rows) }).split('\n')
+  assert.match(first, /^HIGH LOAD: a browser outside the line holds the memory the queue needs\. .*light-run/)
+  assert.doesNotMatch(first, /\d{3}/, 'no number that moves in the first line')
+  assert.match(second, /a browser outside the line 3\.4 GB in 13 programs, started by node 100/)
+  assert.equal(holders(rows, [{ pid: 100, label: 'x', askedGb: 3.5, at: 205 }]).find((x) => x.by), undefined, 'a run with a place in the line is no stranger')
+})

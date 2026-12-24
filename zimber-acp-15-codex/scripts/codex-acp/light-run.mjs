@@ -8,10 +8,10 @@
 // A run's memory need is measured, not guessed: a run that held more than it asked for asks for that at its next start (peaks.json beside the places).
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
 import os from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readPrograms, runsNow, treeOf } from './memory-holders.mjs'
 
 /** The exit code of a run that gave way. */
@@ -28,15 +28,17 @@ export const GAVE_WAY = 77
 // giveMs: so long after one run gave way no other one does; Windows needs a while to clear the memory.
 // margin: a command that held more than its own number is remembered, for keepDays, and asks for that and a tenth, up to maxLearntGb (more would never start here).
 // Why: a run asked for 3 GB and held 14; free memory fell to 0.5 GB, the guard stopped three runs of others, and nobody was told.
-export const RULE = { lineGb: 5, stepGb: 0.25, watchMs: 1000, measureMs: 30000, calmMs: 60000, giveMs: 15000, margin: 1.1, keepDays: 14, maxLearntGb: 6, secondLookMs: 20000, longMs: 300000, maxLong: 2, max: 3, maxWhileQueueWaits: 1, maxRoomy: Math.max(3, Math.floor(os.cpus().length / 2)), staleWaitMin: 30, roomyGb: 6.5, busyShare: 0.85, reserveGb: 3, jobReserveGb: 4.5, liveReserveGb: 6, pollMs: 10000 }
+export const RULE = { lineGb: 5, stepGb: 0.25, watchMs: 1000, measureMs: 30000, calmMs: 60000, giveMs: 15000, margin: 1.1, keepDays: 14, maxLearntGb: 6, secondLookMs: 20000, longMs: 300000, maxLong: 3, longLine: 20, max: 3, maxWhileQueueWaits: 1, maxRoomy: Math.max(3, Math.floor(os.cpus().length / 2)), staleWaitMin: 30, roomyGb: 6.5, busyShare: 0.85, reserveGb: 3, jobReserveGb: 4.5, liveReserveGb: 6, pollMs: 10000 }
 
 /** May a run start now? Pure: free memory in GB, the need, live light runs, what holds the heavy slot ('build' = an app build, 'live' = a live run or walk, 'job' = a test, '' = nothing), tickets waiting in the queue. */
-export const placesFor = ({ slot = '', waiting = 0, freeGb = 0, needGb = 0, busy = 0 }) =>
-  slot !== 'live' && busy < RULE.busyShare && freeGb - needGb >= RULE.roomyGb ? RULE.maxRoomy : !slot && waiting > 0 ? RULE.maxWhileQueueWaits : RULE.max
-export function mayStart({ freeGb, needGb, live, slot = '', waiting = 0, busy = 0 }) {
+// buildWaits: an app build is in the queue. It needs the most memory of all (8.4 GB), and a smaller job that passes it holds the slot meanwhile: with three
+// runs beside that job the memory never came together, and the landing's build stood still for 20 minutes (measured).
+export const placesFor = ({ slot = '', waiting = 0, freeGb = 0, needGb = 0, busy = 0, buildWaits = false }) =>
+  buildWaits ? RULE.maxWhileQueueWaits : slot !== 'live' && busy < RULE.busyShare && freeGb - needGb >= RULE.roomyGb ? RULE.maxRoomy : !slot && waiting > 0 ? RULE.maxWhileQueueWaits : RULE.max
+export function mayStart({ freeGb, needGb, live, slot = '', waiting = 0, busy = 0, buildWaits = false }) {
   if (slot === 'build') return { ok: false, why: 'an app build runs' }
-  const max = placesFor({ slot, waiting, freeGb, needGb, busy })
-  if (live >= max) return { ok: false, why: `${live} light runs are already going (limit ${max}${max < RULE.max ? ' while the queue waits for memory' : ''})` }
+  const max = placesFor({ slot, waiting, freeGb, needGb, busy, buildWaits })
+  if (live >= max) return { ok: false, why: `${live} light runs are already going (limit ${max}${max < RULE.max ? buildWaits ? ' while an app build waits for memory' : ' while the queue waits for memory' : ''})` }
   const keep = slot === 'live' ? RULE.liveReserveGb : slot ? RULE.jobReserveGb : RULE.reserveGb
   if (freeGb < keep + needGb) return { ok: false, why: `${freeGb.toFixed(1)} GB free, ${(keep + needGb).toFixed(1)} needed${slot === 'live' ? ' while a live run or walk runs' : slot ? ' while a queued job runs' : ''}` }
   return { ok: true, why: '' }
@@ -63,7 +65,9 @@ export function livePlaces(dir) {
 
 /** Long runs beside the line: a run that lasts over longMs gives its place back to the short ones, at most maxLong at a time.
  * Why: a 19 minute study, a 6 minute batch and a slow tool test held all three places while 70 short tests waited,
- * and the long ones took under one of 12 cores. Their memory is seen by every start (free memory is looked at each time). */
+ * and the long ones took under one of 12 cores. Their memory is seen by every start (free memory is looked at each time).
+ * A landing round (--first) goes aside whatever the number: a landing's render tests, a package test and a judge were the three
+ * long ones, the third kept the only place that is left while the queue waits, and 45 short tests stood still for 15 minutes. */
 export function longPlaces(dir) {
   let n = 0
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
@@ -95,6 +99,15 @@ export function ahead(dir, pid, now = Date.now(), fits = () => true) {
   return me ? all.filter((w) => (w.first === me.first ? w.at < me.at || (w.at === me.at && w.pid < pid) : w.first) && (w.need <= me.need || (now - w.at > BIG_WAIT_MS && fits(w.need)))).length : 0
 }
 
+/** One command of one folder waits once. Why: in one night 45 runs waited, several of them twice from one helper; each waiting run and its shells hold about
+ * 0.1 GB, so the line itself held over 4 GB, and the queue's next job missed 2. */
+export const sameRun = (cmd, cwd) => createHash('sha1').update(`${cwd}\n${cmd.join(' ')}`).digest('hex').slice(0, 16)
+export const waitsAlready = (dir, mark, folder = '') => (existsSync(dir) ? readdirSync(dir) : []).find((f) => {
+  const m = /^\d+-(\d+)\.wait$/.exec(f)
+  if (!m || !alive(Number(m[1]))) return false
+  try { const [seen, , , its, from] = readFileSync(join(dir, f), 'utf8').split(' '); return (folder ? from === folder : its === mark) && Date.now() - Number(seen) <= STALE_MS } catch { return false }
+})
+
 export const slotHolder = (gateDir) => {
   let held = ''
   for (const d of existsSync(gateDir) ? readdirSync(gateDir) : []) {
@@ -114,6 +127,11 @@ export const slotHolder = (gateDir) => {
 export const cpuLook = () => os.cpus().reduce((a, c) => { const t = c.times, all = t.user + t.nice + t.sys + t.idle + t.irq; return { all: a.all + all, idle: a.idle + t.idle } }, { all: 0, idle: 0 })
 export const busyBetween = (a, b) => (b.all > a.all ? 1 - (b.idle - a.idle) / (b.all - a.all) : 0)
 
+/** An app build waits in the heavy queue (a ticket that runs already says gate-held). */
+export const buildInLine = (gateDir) => {
+  const dir = join(gateDir, 'queue')
+  return (existsSync(dir) ? readdirSync(dir) : []).some((f) => { try { return /-\d+$/.test(f) && isBuild(readFileSync(join(dir, f), 'utf8')) } catch { return false } })
+}
 /** Tickets waiting in the heavy queue. */
 export const queueLength = (gateDir) => { try { return readdirSync(join(gateDir, 'queue')).filter((f) => /-\d+$/.test(f)).length } catch { return 0 } }
 
@@ -174,7 +192,8 @@ export function lower(pids, set = os.setPriority) {
  * booked, it stops its own programs, and nothing else ever; of several such runs only the one furthest over. gave() then says what it held.
  * Why: a small run booked at 3 GB opened a server of 4.4 GB, and the queue's guard stopped two tests of a landing. A wrong booking is paid by who made it.
  * aside(): the run has become a long one; its programs then leave the processor to the short runs and to the clean-up of ended programs
- * (measured: 352 of 372 browsers had ended and still held memory, because Windows found no processor time to clear them). */
+ * (measured: 352 of 372 browsers had ended and still held memory, because Windows found no processor time to clear them).
+ * Never for a landing round: a portion that took 4 minutes at normal priority took over 14 once it was lowered behind eight other runs. */
 export function watch({ root, freeGb, list = readPrograms, onPeak = () => {}, set, now = Date.now, booked = Infinity, held = () => '', dir = '', kill = (pid) => process.kill(pid, 'SIGKILL') }) {
   const known = new Map(), seen = new Map(), sum = (rows) => rows.reduce((a, p) => a + p.gb, 0), short = () => freeGb() < RULE.lineGb
   let peak = 0, last = now(), lastFree = Infinity, slower = false, going = null, gave = null, over = false
@@ -219,7 +238,7 @@ export function status({ long = 0, running, ages, freeGb, slot = '', waiting = 0
   return `small runs: ${line}`
 }
 
-export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.homedir(), '.claude'), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), freeGb = () => os.freemem() / 2 ** 30, look = cpuLook, longMs = RULE.longMs, watchMs = RULE.watchMs, list = readPrograms } = {}) {
+export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.homedir(), '.claude'), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), freeGb = () => os.freemem() / 2 ** 30, look = cpuLook, left = false, longMs = RULE.longMs, watchMs = RULE.watchMs, list = readPrograms, set } = {}) {
   let before = look()
   await sleep(1500)
   const busyNow = () => { const now = look(), share = busyBetween(before, now); before = now; return share }
@@ -254,38 +273,43 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   if (existsSync(packs) && !readdirSync(packs).length) { console.error('light-run: NOT STARTED, node_modules is empty here; tell the coordinator; neither green nor red'); return 75 }
   const dir = join(home, 'light-runs'), mine = join(dir, `${process.pid}.txt`)
   mkdirSync(dir, { recursive: true })
+  const mark = sameRun(cmd, process.cwd()), twin = waitsAlready(dir, mark)
+  if (twin) { console.error(`light-run: NOT STARTED, this same command already waits in line from this folder (program ${/-(\d+)\./.exec(twin)[1]}): wait for that one; neither green nor red`); return 75 }
+  // A folder's second waiting run, while the line is long: it costs memory and gets nowhere sooner than behind the first.
+  const folder = sameRun([], process.cwd()), inLineNow = readdirSync(dir).filter((f) => f.endsWith('.wait')).length
+  if (!first && inLineNow > RULE.longLine && waitsAlready(dir, '', folder)) { console.error(`light-run: NOT STARTED, ${inLineNow} runs wait and one of them is from this folder: put the rest into one list for end-batch.mjs, or wait for that one; neither green nor red`); return 75 }
   const peaks = join(dir, 'peaks.json'), key = commandKey(cmd, process.cwd()), own = needGb, seen = learnt(peaks, key)
   needGb = askFor(own, seen)
   if (needGb > own) console.error(`light-run: asks for ${needGb.toFixed(1)} GB, not ${own.toFixed(1)}: this command held ${seen.gb.toFixed(1)} GB on ${seen.at.slice(0, 10)}`)
   const end = Date.now() + waitMin * 60000, turn = join(dir, `${Date.now()}-${process.pid}.wait`)
   const leave = () => { try { unlinkSync(turn) } catch { /* already gone */ } }
   for (let told = ''; ;) {
-    const gate = join(home, 'gate-slots'), at = { slot: slotHolder(gate), waiting: queueLength(gate), freeGb: freeGb(), needGb, busy: busyNow() }
-    writeFileSync(turn, `${Date.now()} ${needGb} ${first}`)
+    const gate = join(home, 'gate-slots'), at = { slot: slotHolder(gate), waiting: queueLength(gate), buildWaits: buildInLine(gate), freeGb: freeGb(), needGb, busy: busyNow() }
+    writeFileSync(turn, `${Date.now()} ${needGb} ${first} ${mark} ${folder}`)
     const inLine = ahead(dir, process.pid, Date.now(), (need) => mayStart({ live: 0, ...at, needGb: need }).ok)
     const s = inLine ? { ok: false, why: `${inLine} small runs are ahead in line` } : mayStart({ live: livePlaces(dir), ...at })
     if (s.ok) {
       writeFileSync(mine, `${cmd.join(' ').replace(/\s+/g, ' ').slice(0, 300)}\nasked ${needGb} GB in ${process.cwd()}\n`)
       if (livePlaces(dir) <= placesFor(at)) { leave(); break }
       unlinkSync(mine) // two took the last place at once: both step back and wait a different time
-    } else if (told !== s.why.replace(/^\d+/, '')) { told = s.why.replace(/^\d+/, ''); console.error(`light-run: waiting, ${s.why}`) }
+    } else if (told !== s.why.replace(/^\d+/, '')) { told = s.why.replace(/^\d+/, ''); console.error(`light-run: waiting, ${s.why}${inLine > 2 && !left ? '; with a large context do not wait: stop this one, start it again with --leave=LOG, commit, write LOG on the card and hand back' : ''}`) }
     if (Date.now() >= end) { leave(); console.error(`light-run: NOT STARTED after ${waitMin} min (${s.why || 'no place'}); neither green nor red`); return 75 }
     await sleep(RULE.pollMs + (process.pid % 7) * 700)
   }
   const aside = join(dir, `long-${process.pid}.txt`)
   let eye, eyes
-  const step = setInterval(() => { if (existsSync(mine) && longPlaces(dir) < RULE.maxLong) try { renameSync(mine, aside); clearInterval(step); eye?.aside() } catch { /* next time */ } }, longMs)
+  const step = setInterval(() => { if (existsSync(mine) && (first || longPlaces(dir) < RULE.maxLong)) try { renameSync(mine, aside); clearInterval(step); if (!first) eye?.aside() } catch { /* next time */ } }, longMs)
   step.unref()
   try {
     const code = await new Promise((done) => {
       const win = process.platform === 'win32'
       const q = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
-      const child = win ? spawn(cmd.map(q).join(' '), { stdio: 'inherit', shell: true }) : spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' })
+      const child = win ? spawn(cmd.map(q).join(' '), { stdio: 'inherit', shell: true, windowsHide: true }) : spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' })
       child.on('error', (e) => { console.error(`light-run: ${e.message}`); done(127) })
       child.on('exit', (code, sig) => done(code ?? (sig ? 143 : 1)))
       // Remembered at once, not at the end: a run that grows too big is often stopped from outside.
       try { appendFileSync(mine, `root ${child.pid}\n`) } catch { /* the other runs do not see this one */ }
-      eye = watch({ root: child.pid, freeGb, list, booked: needGb, dir, held: () => slotHolder(join(home, 'gate-slots')), onPeak: (gb) => { if (gb > own) learn(peaks, key, { gb, asked: own }) } })
+      eye = watch({ root: child.pid, freeGb, list, set, booked: needGb, dir, held: () => slotHolder(join(home, 'gate-slots')), onPeak: (gb) => { if (gb > own) learn(peaks, key, { gb, asked: own }) } })
       eyes = setInterval(eye.look, watchMs)
       eyes.unref()
     })
@@ -297,4 +321,28 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   } finally { clearInterval(step); for (const f of [mine, aside]) try { unlinkSync(f) } catch { /* already gone */ } }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2))
+/** --leave=LOG: the run goes on without the helper that started it. It writes LOG and then LOG.exit; left.txt names it, so that the coordinator's tick can say when it ended.
+ * Why: a helper's short memory lasts 5 minutes; 448 calls of one night read a whole context again after a wait (221 USD of 3,411), and 2,800 more only looked
+ * whether a run had ended (141 USD). A run in a helper's background also wakes that helper again, however large it is. */
+export async function cli(args, { home = process.env.LIGHT_RUN_HOME || join(os.homedir(), '.claude'), script = fileURLToPath(import.meta.url), run = main } = {}) {
+  const cut = args.indexOf('--'), at = args.findIndex((a, n) => (cut < 0 || n < cut) && a.startsWith('--leave='))
+  const exitFile = process.env.LIGHT_RUN_EXIT
+  if (at < 0) {
+    delete process.env.LIGHT_RUN_EXIT // a run inside this run has its own end
+    const code = await run(args, { left: !!exitFile })
+    if (exitFile) writeFileSync(exitFile, String(code))
+    return code
+  }
+  const log = resolve(args[at].slice(8)), rest = args.filter((_, n) => n !== at)
+  if (cut < 0 || !log.endsWith('.log')) { console.error('light-run: --leave wants a path that ends in .log, and the command after --'); return 2 }
+  if (!rest.some((a) => a.startsWith('--wait-min='))) rest.unshift('--wait-min=360')
+  try { unlinkSync(`${log}.exit`) } catch { /* there was none */ }
+  const out = openSync(log, 'w')
+  const child = spawn(process.execPath, [script, ...rest], { detached: true, stdio: ['ignore', out, out], windowsHide: true, env: { ...process.env, LIGHT_RUN_EXIT: `${log}.exit` } })
+  child.unref(); closeSync(out)
+  mkdirSync(join(home, 'light-runs'), { recursive: true }); appendFileSync(join(home, 'light-runs', 'left.txt'), `${log}\n`)
+  console.log(`light-run: goes on by itself (program ${child.pid}). Result: ${log}, its end ${log}.exit. Do not wait: commit, write this path on the card, hand back`)
+  return 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await cli(process.argv.slice(2))

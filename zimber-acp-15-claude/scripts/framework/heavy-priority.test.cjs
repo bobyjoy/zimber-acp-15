@@ -7,9 +7,8 @@ const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, 
 const { tmpdir } = require('node:os')
 const { dirname, join, relative, resolve } = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
-const { queueOrder, BREAKER_MS, STATUS, HELD } = require('./heavy-priority.cjs')
+const { queueOrder, BREAKER_MS, STATUS, HELD, kept } = require('./heavy-priority.cjs')
 const { queueGate, nearestTicket } = require('./heavy-run.cjs')
-const shell = process.platform === 'win32' ? join(process.env.ProgramFiles,'Git','bin','bash.exe') : '/bin/bash'
 // A gate copy: heavy-priority.cjs reads holders through heavy-memory.cjs beside it (the snapshot copies both).
 const copyGate = folder => { for (const name of ['heavy-priority.cjs','heavy-memory.cjs']) copyFileSync(join(__dirname,name),join(folder,name)) }
 // This process's start, as heavy-memory.cjs takes it for its own PID.
@@ -47,24 +46,14 @@ for (const kind of ['test-media','split','walk-build','types','walk']) {
     assert.equal(gate(next).ready([]),true)
     assert.equal(readFileSync(join(dir,held),'utf8'),marker)
     if (kind!=='walk') return
-    // Exercise the real measured Bash look (one ticket takes it for all) without using a live
-    // gate, starting a job, or touching the production memory ledger.
-    const gateFile = join(__dirname,'gate-slot.sh')
-    execFileSync(shell,['-n',gateFile],{windowsHide:true})
-    const script = readFileSync(gateFile,'utf8')
-    const block = script.slice(script.indexOf('  tick() {'),script.indexOf('  # Not the head: try anyway'))
-    assert.match(block,/\n  take_look\(\) \{/)
+    // The real look that one ticket takes for all, in a copy of the gate: no live gate, job or production memory ledger.
     const folder = join(root,'scripts/framework')
     mkdirSync(folder,{recursive:true})
     copyGate(folder)
     for (const name of ['heavy-ticket.cjs','heavy-run.cjs']) copyFileSync(join(__dirname,name),join(folder,name))
-    const selected = join(folder,'order.sh')
-    writeFileSync(selected,'main() {\n  MAX=measured; DIR="$PWD"; look="$DIR/look"; frozen="$DIR/scripts/framework"; POLL=5; stale=45; mywin=1\n'+
-      '  waiting_dir=""; ticket="$DIR/queue/'+paused+'"; alive_win() { return 0; }\n'+block+'  take_look; cat "$look"\n}\nmain\n')
-    const output = execFileSync(shell,[selected],{cwd:root,windowsHide:true,encoding:'utf8'})
+    require(join(folder,'heavy-ticket.cjs')).takeLook(root,paused,5,true,()=>true)
     // The held ticket is no head; the closer one is, before the paused one that came first.
-    assert.equal(output.replace(/^\d+ /,'').split(' ')[0],next)
-    assert.match(output,/ \.\r?\n$/)
+    assert.match(readFileSync(join(root,'look'),'utf8'),RegExp('^\\d+ '+next+' \\.\n$'))
     // The order it was taken from, as every ticket of an older copy still works it out for itself.
     assert.deepEqual(require('./heavy-run.cjs').look(dir,root).split('\n'),['',held,next,paused])
   })
@@ -138,6 +127,24 @@ test('nearest exclusive drains the main PC, even beyond the old window, then adm
   rmSync(join(dir,suite))
   assert.equal(refill.ready([{slot:'slot-1',id:'running'}]),false)
   assert.equal(readFileSync(join(root,'slot-1/owner'),'utf8'),'in-flight job=running\n')
+})
+
+test('acp.48: git answers are used again only in the program that stays for the head, and only for its time',t=>{
+  const {add,order,write,git}=ranked(t)
+  t.after(()=>{ kept.ms=0 })
+  const old=add('711-split',1), next=add('712-types',2)
+  assert.deepEqual(order(),[next,old])
+  assert.equal(kept.answers.size,0)
+  kept.ms=60000
+  assert.deepEqual(order(),[next,old])
+  assert.ok(kept.answers.size>0)
+  git('-C','second','commit','--allow-empty','-qm','moved tip')
+  assert.deepEqual(order(),[next,old]) // git is not asked again
+  write('712',['Jobs','walk','types','sweep','kb'])
+  assert.deepEqual(order(),[old,next]) // a lane card is read every time
+  write('712',['Jobs'])
+  kept.at=0
+  assert.deepEqual(order(),[old,next]) // its time is over: the moved tip counts
 })
 
 test('stale or invalid declarations, completed lanes and step-aside cannot buy priority',t=>{

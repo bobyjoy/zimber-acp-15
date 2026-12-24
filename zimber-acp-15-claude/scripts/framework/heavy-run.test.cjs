@@ -637,7 +637,38 @@ test('a later landing stage never waits: its shortfall is a refusal at once, eve
   assert.equal(existsSync(marker), true)
 })
 
-// Test:kb booked 4.78 GiB at the head and stood still in 7.4 GiB free; one worker is measured at 2.05.
+// Measured: a landing's walk build got its slot for the 1.5 GiB preflight and was refused 0.63 GiB short of the compile.
+test('a walk build waits at its first stage until its biggest stage fits', async t => {
+  const { runStages } = require('./heavy-run.cjs')
+  const GiB = 1024 ** 3
+  const {root,load} = ledger(t,{peaks:{typescript:{bytes:GiB},'build-compile':{bytes:6*GiB},'build-generate':{bytes:GiB}}})
+  const gate = {name:'1797354600000000000-6161', capacity:'walk-build', ready:()=>true, enter(){}}
+  const marker = join(root,'.deploy-temp/managed-work/waiting',gate.name+'.json')
+  const ran = [], build = (free, until = Date.now()+60000) => runStages({root, label:'9900-walk-build-0123456789', stages:[['node','scripts/heavy-tsc-changes.cjs'],['compile'],['generate']],
+    types:['typescript','build-compile','build-generate'], gate, wait:{until}, free:()=>(typeof free === 'function' ? free() : free)*GiB, disk:{available:()=>100*GiB},
+    pollMs:1, start: async stage => { ran.push(stage[0]); return 0 }})
+  assert.equal(await build(7.5), 76)
+  assert.deepEqual(ran, [])
+  assert.ok(JSON.parse(readFileSync(marker,'utf8')).need >= 6*GiB)
+  assert.equal(await build(9), 0)
+  assert.deepEqual(ran, ['node','compile','generate'])
+  assert.equal(load().last.label, '9900-walk-build-generate-0123456789')
+  // Memory shrinks during the preflight. The compile keeps the turn and starts when it fits again.
+  ran.length = 0
+  let looks = 0
+  assert.equal(await build(() => ran.length === 1 && ++looks < 20 ? 7.9 : 9), 0)
+  assert.ok(looks >= 20)
+  assert.deepEqual(ran, ['node','compile','generate'])
+  // It never holds the turn past the ticket's own time: then the refusal of before.
+  ran.length = 0
+  const soon = Date.now() + 1500
+  assert.equal(await build(() => ran.length === 1 ? 7.9 : 9, soon), 75)
+  assert.ok(Date.now() >= soon)
+  assert.deepEqual(ran, ['node'])
+  assert.equal(load().last.refusal.resource, 'ram')
+})
+
+// Measured: test:kb booked 4.78 GiB at the head and stood still in 7.4 GiB free; one worker is measured at 2.05.
 test('23 Dec: a vitest job short of memory runs with one worker when its measured one-worker peak fits', async t => {
   const { runStages, oneWorker } = require('./heavy-run.cjs')
   const { jobType } = require('./heavy-memory.cjs')

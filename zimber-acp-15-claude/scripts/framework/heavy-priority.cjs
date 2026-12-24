@@ -27,8 +27,7 @@ const HELD = 'heavy-priority-held.json'
 // through git (a branch's own copy never counts), as lint-plan.mjs does. [] on any failure.
 function acpOff(root) {
   try {
-    const list = JSON.parse(execFileSync('git',['show','dev:.planning/config.json'],{cwd:root,encoding:'utf8',
-      windowsHide:true,timeout:4000,stdio:['ignore','pipe','ignore']})).acp_off
+    const list = JSON.parse(git(root,['show','dev:.planning/config.json'],4000)).acp_off
     return Array.isArray(list) ? list : []
   } catch { return [] }
 }
@@ -41,8 +40,21 @@ function remaining(row) {
       new Set(checks).size === checks.length) return beforeLanding.length
 }
 
-const git = (cwd,args) => execFileSync('git',['--no-optional-locks',...args],
-  {cwd,timeout:1500,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']})
+// kept.ms: how long an answer of git (its own refusal too, never a timeout or a git that could not start) is used again. 0, as in every program that
+// looks once: never. The program in which the head waits (heavy-ticket.cjs run) sets 30 s: it works the order out twice at every poll.
+const kept = { ms:0, at:0, answers:new Map() }
+function git(cwd, args, timeout = 1500) {
+  const key = JSON.stringify([cwd,args])
+  if (!(Date.now() - kept.at < kept.ms)) { kept.answers.clear(); kept.at = Date.now() }
+  let answer = kept.answers.get(key)
+  if (!answer) {
+    try { answer = { out:execFileSync('git',['--no-optional-locks',...args],{cwd,timeout,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']}) } }
+    catch (error) { answer = { error } }
+    if (kept.ms && (!answer.error || [1,128].includes(answer.error.status))) kept.answers.set(key,answer)
+  }
+  if (answer.error) throw answer.error
+  return answer.out
+}
 const fields = out => out.split(/\r?\n/).filter(Boolean).map(line => line.split('\t'))
 const format = '--format=%(refname)%09%(objectname)%09%(worktreepath)'
 // A plain branch name: never an option, a range, a pattern or a lock file.
@@ -377,7 +389,7 @@ function queueOrder(dir, root = resolve(__dirname, '../..'), report = true, slot
   return done(track ? 'track-land run of lane '+closer.id+' ('+closer.name+', '+closer.left+' rows left) goes before '+anchor.name :
     'lane '+closer.id+' ('+closer.name+') goes before '+first.name, names)
 }
-module.exports = { queueOrder, remaining, acpOff, BREAKER_MS, STATUS, HELD }
+module.exports = { queueOrder, remaining, acpOff, kept, BREAKER_MS, STATUS, HELD }
 
 // The one card reader. A card is .planning/workstreams/dev/lanes/<id>.json: a plain file
 // of at most 16 KiB with one link, JSON. readLane gives {row} or the refusal nearest() says.

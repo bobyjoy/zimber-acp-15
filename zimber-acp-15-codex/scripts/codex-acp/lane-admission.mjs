@@ -59,18 +59,22 @@ const files=['AGENTS.md','scripts/check-collaboration-inbox.js','scripts/codex-c
   '.claude/get-shit-done/VERSION'];
 // Framework prose (catch-up rule 2): no app code or product test reads it by path
 // (one tracked-text census greps it as it greps .planning). Exact case, any depth,
-// as the glob pathspec matches. Settings, hooks and scripts under .claude/ and
+// as the glob pathspec matches. Settings and scripts under .claude/ and
 // every other file there stay app inputs.
 const prose=['.claude/get-shit-done','.claude/agents','.claude/commands'];
+// Hook scripts run beside the coding session. No app code and no product test reads one (measured: one
+// such commit on dev refused the landing's app build). settings.json, which a product test reads, still counts.
+const hookKinds=['js','cjs','mjs'], hookFile=/^\.claude\/hooks\/.+\.(?:js|cjs|mjs)$/;
 const records=[...dirs.map(dir=>':(top,exclude,glob)'+dir+'/**'),
   ...prose.map(dir=>':(top,exclude,glob)'+dir+'/**/*.md'),
+  ...hookKinds.map(kind=>':(top,exclude,glob).claude/hooks/**/*.'+kind),
   ...files.map(file=>':(top,exclude,literal)'+file)];
 
 // The Check 0 record set itself, the same lists as the pathspecs above. Tests are
 // not records: appInput exempts them from the app version only.
 export function isRecord(file) {
   return files.includes(file)||dirs.some(dir=>file.startsWith(dir+'/'))||
-    prose.some(dir=>file.startsWith(dir+'/')&&file.endsWith('.md'));
+    prose.some(dir=>file.startsWith(dir+'/')&&file.endsWith('.md'))||hookFile.test(file);
 }
 
 // Use paths, modes and blob IDs, independent of commit ancestry or timestamps.

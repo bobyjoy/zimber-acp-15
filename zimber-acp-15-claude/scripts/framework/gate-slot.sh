@@ -23,11 +23,12 @@
 #   a ticket behind a waiter tries at most every 30 s.
 # What waiting costs (acp.45): one ticket per poll looks at the queue for all (take_look: the order, who lives, who may pass) and
 #   writes $DIR/look; every other ticket only sleeps and reads that file, inside its own Bash, without starting a program. The
-#   head, and a ticket the look names, still tries for admission, and only the admission decides, under its lock. The look belongs
-#   to nobody: any ticket takes the next one when the last is a poll old, names a head that left, or was removed (a job that
-#   starts or ends removes it, so the next head tries within about a second). A ticket that dies while it looks leaves only its
-#   claim, a name good for two polls. Waiting tickets of an older copy look for themselves and share nothing: both kinds read
-#   the same queue folder, touch their tickets and ask the same admission, so they run side by side.
+#   head, and a ticket the look names, still tries for admission, and only the admission decides, under its lock. The head looks
+#   and tries inside one program that stays until its turn comes (acp.48, attend; before, 7.5 programs a second for one waiting
+#   ticket). The look belongs to nobody: any other ticket takes the next one when the last is two polls old, names a head that
+#   left, or was removed (a job that starts or ends removes it, so the next head tries within seconds). A ticket that dies while
+#   it looks leaves only its claim, a name good for two polls. Older copies (acp.45 to acp.47) read and write the same look, those
+#   before them look for themselves; all share the queue folder, touch their tickets and ask the same admission, side by side.
 # Wrap ONLY heavy runs with it: one vitest config, a playwright run, next build, tsc, a render batch.
 # Light commands (git, grep, a single test file) need no slot. Never hold a slot while waiting for something else.
 # The changed-files type check (heavy-tsc-changes.cjs, also inside a bash -c line or a script) is refused with exit 2 before any
@@ -229,7 +230,8 @@ main() {
   fi
   mkdir -p "$DIR/queue" 2>/dev/null || { echo "gate-slot: cannot write the queue folder $DIR/queue (is it writable?); set GATE_SLOTS_DIR to a writable folder or GATE_SLOTS_OFF=1" >&2; return 3; }
 
-  mywin=$(cat "/proc/$$/winpid" 2>/dev/null)
+  # Read without a program: with a wrong number here the job would count as one whose bash is gone (heavy-ticket.cjs over).
+  mywin=""; { read -r mywin; } 2>/dev/null < "/proc/$$/winpid"
   [ -n "$mywin" ] || mywin=$$
 
   # alive_win N: 0 when Windows lists a bash process N (or when it cannot be asked: never reclaim on doubt), 1 when it is gone
@@ -287,8 +289,10 @@ main() {
       if [ ! -f "$ticket" ] || [ "$(<"$ticket")" != "$ticket_body" ]; then interrupted=""; fi
       node "$frozen/heavy-ticket.cjs" close "$attempt" "$code" "$interrupted" || echo "gate-slot: verify missing receipt $attempt" >&2
     fi
-    # remove the slot only when it is still ours (its owner file holds our winpid)
-    if [ -n "$mine" ] && grep -q " winpid=$mywin " "$mine/owner" 2>/dev/null; then rm -rf "$mine"; fi
+    # remove the slot only when it is still ours (its owner file holds our winpid); a try that stayed picked its number itself
+    if [ -n "$mine" ]; then
+      for s in "$DIR"/slot-*; do [[ "$(cat "$s/owner" 2>/dev/null)" == *" winpid=$mywin "* ]] && rm -rf "$s"; done
+    fi
     [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json" "$waiting_dir/${ticket##*/}.bid.json"
     # The look goes with the ticket (or with the slot): the next waiter takes a new one at once.
     if [ -n "$ticket" ]; then rm -f "$ticket" "$look" "$look.pids"; elif [ -n "$mine" ]; then rm -f "$look" "$look.pids"; fi
@@ -297,8 +301,15 @@ main() {
   trap cleanup EXIT
   # A stop often comes twice (timeout signals the process, then its group). The wait answers the first at once, so the second must
   # not cut the cleanup short: it left the ticket behind.
-  trap 'trap "" INT TERM; interrupted=SIGINT; exit 130' INT
-  trap 'trap "" INT TERM; interrupted=SIGTERM; exit 143' TERM
+  # leave SIGNAL CODE: a try that stays (attend) is asked to end and waited for; when its job runs already, that ends first, as ever.
+  child=""
+  leave() {
+    trap '' INT TERM; interrupted=$1
+    [ -z "$child" ] || { : > "$frozen/stop"; wait "$child"; }
+    exit "$2"
+  }
+  trap 'leave SIGINT 130' INT
+  trap 'leave SIGTERM 143' TERM
 
   ticket_body="$label winpid=$mywin start=$(date -u +%FT%TZ) v=3"
   write_ticket() {
@@ -313,7 +324,6 @@ main() {
     echo "gate-slot: $label attempt $attempt" >&2
   fi
   write_ticket
-  stale=$(( POLL * 3 + 30 ))
 
   # tick: the clock, without a program. nap: one second of sleep without one: a read from a pipe that nobody writes to (its file is
   # removed at once; a signal ends it at once). Without mkfifo it is a plain sleep.
@@ -348,59 +358,14 @@ main() {
     set +o noclobber
     return $taken
   }
-  # take_look: what every waiter did for itself at every poll before acp.45.
+  # take_look: one look for all (heavy-ticket.cjs takeLook). Without an answer: by arrival, and each ticket tries for itself.
   take_look() {
-    local out="" live="" t w body tm m gone="" at
-    if [ "$MAX" = measured ]; then
-      # Who may pass, then the order (heavy-run.cjs look). Without an answer: by arrival, and each ticket tries for itself.
-      if out=$(node --no-warnings "$frozen/heavy-ticket.cjs" look "$DIR/queue"); then
-        tries=" ${out%%$'\n'*} "; out=${out#*$'\n'}
-      else tries=" * "; out=$(ls "$DIR/queue" 2>/dev/null | sort); fi
-    else tries=" "; out=$(ls "$DIR/queue" 2>/dev/null | sort); fi
-    # Every process by its Windows pid, bash and sh marked b, read after the queue: a ticket on the list had its process by then. It
-    # only proves life, quickly (tasklist took 1 to 35 s on the loaded PC); a pid it does not show as a bash is asked of tasklist.
-    tick; at=$now
-    if command -v tasklist >/dev/null 2>&1; then
-      live=$(ps -W 2>/dev/null | awk '{ sub(/^[A-Z] +/, "") } $4 ~ /^[0-9]+$/ { printf " %s%s", ($0 ~ /(^|[\/\\ ])(ba)?sh(\.exe)?$/ ? "b" : ""), $4 }')
-      [ -n "$live" ] && printf '%s%s\n' "$at" "$live" 2>/dev/null > "$look.pids.$mywin" && mv -f "$look.pids.$mywin" "$look.pids" 2>/dev/null
+    local first
+    if ! node --no-warnings "${frozen:-$framework}/heavy-ticket.cjs" look "$DIR" "${ticket##*/}" "$POLL" "$MAX"; then
+      first=$(grep -L '^gate-held ' "$DIR"/queue/* 2>/dev/null | head -n 1); tick
+      printf '%s %s * .\n' "$now" "${first##*/}" 2>/dev/null > "$look"; rm -f "$look"-*
     fi
-    # dead tickets (winpid gone, not a bash, or untouched for 3 polls) are removed; the first eligible live one is the head. Behind the
-    # head those whose winpid is gone go too, when ps gave the list (measured: 15 of 34 tickets had no program for up to 40 minutes).
-    head=""
-    for t in $out; do
-      w=${t##*-}
-      if [ -n "$head" ]; then
-        if [ -n "$live" ] && [ "$DIR/queue/$t" != "$ticket" ] && [[ "$live " != *" b$w "* ]] && ! alive_win "$w"; then rm -f "$DIR/queue/$t"; gone=1; fi
-        continue
-      fi
-      if [ "$DIR/queue/$t" != "$ticket" ]; then
-        if [[ "$live " != *" b$w "* ]] && ! alive_win "$w"; then rm -f "$DIR/queue/$t"; gone=1; continue; fi
-        body=""; { IFS= read -r body; } 2>/dev/null < "$DIR/queue/$t"
-        # A launched project job leaves its ticket as a barrier for the old
-        # four-slot launcher. Only this launcher can safely pass that barrier.
-        if [ "$MAX" = measured ] && [[ "$body" =~ ^gate-held\ [a-f0-9-]{36}$ ]]; then continue; fi
-        if [[ "$body" == *' v=3'* ]]; then
-          tick; tm=$(stat -c %Y "$DIR/queue/$t" 2>/dev/null || echo "$now")
-          if [ $(( now - tm )) -gt "$stale" ]; then rm -f "$DIR/queue/$t"; gone=1; continue; fi
-        fi
-      fi
-      head=$t
-    done
-    # A killed waiter leaves its marker, its bid and its logged pass error behind, and a writer killed between its temp write and the
-    # rename a file with a UUID at its end: remove those whose ticket is gone.
-    if [ "$MAX" = measured ] && [ -d "$waiting_dir" ]; then
-      for m in "$waiting_dir"/*; do
-        [[ "${m##*/}" =~ ^([0-9]+-[0-9]+)\.(json|error|head\.json|bid\.json|(head|bid)\.json\.[0-9a-f-]+)$ ]] || continue
-        [ -e "$DIR/queue/${BASH_REMATCH[1]}" ] || rm -f "$m"
-      done
-    fi
-    tick; look_at=$now
-    # A dead ticket stood in the order that was asked who may pass: the next look comes at once.
-    [ -n "$gone" ] && at=$(( now - POLL )) || at=$now
-    # Published whole; when the rename is refused (a reader holds it), written in place: a half-read one does not end in a dot.
-    { printf '%s %s%s.\n' "$at" "${head:-none}" "$tries" > "$look.$mywin" && mv -f "$look.$mywin" "$look"; } 2>/dev/null ||
-      { printf '%s %s%s.\n' "$at" "${head:-none}" "$tries" > "$look"; } 2>/dev/null
-    rm -f "$look"-* "$look.$mywin"
+    tick; read_look
   }
 
   # Not the head: try anyway when the head waits for memory (a smaller job that fits may pass it; heavy-memory.cjs
@@ -417,15 +382,25 @@ main() {
     fi
     [ -n "$until_epoch" ] && [ "$now" -ge "$until_epoch" ]
   }
+  # attend: the head's second try and every later one is one program that stays while the job must wait (heavy-ticket.cjs ourTurn). It runs beside
+  # this Bash, so that a signal is answered at once.
+  attend() {
+    local code
+    ( trap - INT; [ -z "$nap" ] || exec {nap}<&-; ACP_GATE_STAY=$POLL launch_job "$@" ) <&0 & child=$!
+    wait "$child"; code=$?; child=""; for_checked=0
+    return $code
+  }
   me=${ticket##*/}; tick; began=$now; beaten=$now; said=""; looked=""; tried=0; tried_look=""
   while :; do
     tick
     [ $(( now - beaten )) -ge "$POLL" ] && beat
     # The first look is always our own: nobody else knows this ticket yet.
-    if [ -z "$looked" ]; then looked=1; take_look; tick; beat
+    if [ -z "$looked" ]; then looked=1; take_look; beat
     else
       read_look
-      if [ $(( now - look_at )) -ge "$POLL" ] && claim_look; then take_look; tick; beat; fi
+      # The head looks every poll; the others only when no look came for two (the head left, or is slow).
+      [ "$head" = "$me" ] && old=$POLL || old=$(( POLL * 2 ))
+      if [ $(( now - look_at )) -ge "$old" ] && claim_look; then take_look; beat; fi
     fi
     if for_gone; then
       echo "gate-slot: $label withdrawn, the run that queued it (pid $GATE_FOR_PID) has ended" >&2
@@ -445,7 +420,7 @@ main() {
       i=1
       while [ -e "$DIR/slot-$i" ]; do i=$((i + 1)); done
       mine="$DIR/slot-$i"
-      if [ -n "$nap" ]; then launch_job "$@" {nap}<&-; else launch_job "$@"; fi; rc=$?
+      if [ -n "$turn" ] && [ -n "$said" ]; then attend "$@"; elif [ -n "$nap" ]; then launch_job "$@" {nap}<&-; else launch_job "$@"; fi; rc=$?
       # Node marks the ticket before starting the command. An actual
       # command exit of 76 must pass through without executing a second time.
       if [ "$rc" -ne 76 ] || [ -f "$receipts/$attempt.gate.json" ] || grep -Eq '^gate-held [a-f0-9-]{36}$' "$ticket" 2>/dev/null; then return "$rc"; fi

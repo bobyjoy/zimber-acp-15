@@ -893,6 +893,15 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
   let code = 1, peak = 0, real = 0, booked = 0, registered = false, ran = false
   try {
     prewarm(root)
+    // A later stage of a walk build already holds the turn, and the light line starts nothing beside a build: it waits in place
+    // until the runs that still go have ended, instead of giving the turn up (measured: refused 0.14 GiB short of the
+    // compile, 42 s after its first stage had fitted).
+    if (solo && Number.isFinite(wait?.holdUntil)) {
+      const required = needFor(plannedPeak(state(root), type, heap).peak) + 2 * GiB
+      if (free() < required && Date.now() < wait.holdUntil) console.error('gate-slot: ' + label + ' holds its turn and waits for ' +
+        (Math.ceil((required - free()) / GiB * 100) / 100).toFixed(2) + ' GiB, until ' + new Date(wait.holdUntil).toISOString() + ' at the latest')
+      while (free() < required && Date.now() < wait.holdUntil) await delay(wait.pollMs ?? 5000)
+    }
     const status = await locked(root, async data => {
       const peers = running(data)
       const head = !gate || gate.ready(peers)
@@ -942,6 +951,9 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       if (heap.within ? bound : own ? own !== kept[key] : peak !== kept[type]) job.baseline = peak
       const size = sizeOf(data, type, one || plan, { full, solo })
       job.need = needFor(peak)
+      // A walk build is let in for its biggest stage, not for its small first one: a later stage may not wait, so it would be
+      // refused at once (measured: in on 1.5 GiB for the preflight, refused a minute later 0.63 GiB short of the compile's 6.4).
+      if (solo && job.need) job.need = Math.max(job.need, ...(disk.following ?? []).map(stage => needFor(plannedPeak(data, stage, {}).peak) || 0))
       if (full && !job.need) throw Error('Missing measured peak for full types: ' + type)
       if (heap.workers && !own) console.error('gate-slot: ' + key + ' plans from ' + type + ' until it has its own peak')
       if (heap.capMiB && !own) {

@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url'
 const FILE = /\.planning\/phases\/[^/]+\/((\d+)-\d+[a-z]?)-(PLAN|SUMMARY|PROGRESS)\.md$/
 
 /** Reads [{ branch, files }] into the state of every plan. Pure. */
-export function planStates(branches, tracks, { landed = 'dev', from = 0, skip = [] } = {}) {
+export function planStates(branches, tracks, { landed = 'dev', from = 0, skip = [], replaced = [] } = {}) {
   const seen = new Map()
   for (const { branch, files } of branches) for (const f of files) {
     const m = FILE.exec(f)
@@ -23,9 +23,15 @@ export function planStates(branches, tracks, { landed = 'dev', from = 0, skip = 
     if (!seen.has(m[1])) seen.set(m[1], { id: m[1], phase: m[2], PLAN: new Set(), SUMMARY: new Set(), PROGRESS: new Set() })
     seen.get(m[1])[m[3]].add(branch)
   }
+  // A card of a part (12-02a) without a plan file of its own is work on its parent plan: it counts only through the parent.
+  for (const [id, p] of seen) { const parent = /[a-z]$/.test(id) && !p.PLAN.size && !p.SUMMARY.size && seen.get(id.slice(0, -1)); if (parent && (parent.PLAN.size || parent.SUMMARY.size)) { for (const b of p.PROGRESS) parent.PROGRESS.add(b); seen.delete(id) } }
+  // A plan another plan replaced is no open work; with a summary it still counts as what it became.
+  for (const id of replaced) if (seen.has(id) && !seen.get(id).SUMMARY.size) seen.delete(id)
   return [...seen.values()].map((p) => {
-    const joined = tracks.find((t) => t.branches.some((b) => p.SUMMARY.has(b)))
-    const own = joined ?? tracks.find((t) => t.phases.some((r) => inRange(p.phase, r)))
+    // One joined round may hold the plans of several tracks: the track that names the phase counts it, else the first one with that branch.
+    const holds = (t) => t.branches.some((b) => p.SUMMARY.has(b)), named = tracks.find((t) => t.phases.some((r) => inRange(p.phase, r)))
+    const joined = named && holds(named) ? named : tracks.find(holds)
+    const own = joined ?? named
     const state = p.SUMMARY.has(landed) ? 'landed' : joined ? 'joined' : p.SUMMARY.size ? 'finished' : p.PROGRESS.size ? 'building' : 'open'
     return { id: p.id, phase: p.phase, track: own?.name ?? '', state }
   })
@@ -35,6 +41,13 @@ export function planStates(branches, tracks, { landed = 'dev', from = 0, skip = 
 export function inRange(phase, range) {
   const [a, b = a] = String(range).split('-').map(Number)
   return Number(phase) >= a && Number(phase) <= b
+}
+
+/** The ids of the plans whose file on REV says "> SUPERSEDED". */
+export function replacedPlans(git, rev = 'dev') {
+  let out = ''
+  try { out = git(['grep', '-l', '-E', '^> (\\*\\*)?SUPERSEDED', rev, '--', '.planning/phases/*-PLAN.md']) } catch { /* no such plan: git grep ends with 1 */ }
+  return out.split('\n').map((l) => FILE.exec(l)?.[1]).filter(Boolean)
 }
 
 /** Counts per track, and the phases that no track names. Pure. */
@@ -88,7 +101,7 @@ export function main(argv, { root = process.cwd(), now = Date.now(), log = conso
     // Another repository has a dev or a main of its own: only this one's dev means landed.
     for (const b of names) branches.push({ branch: repo === root ? b : `other:${b}`, files: git(repo, ['ls-tree', '-r', '--name-only', b, '--', '.planning/phases']).split('\n') })
   }
-  const here = count(planStates(branches, setup.tracks, setup), setup.tracks)
+  const here = count(planStates(branches, setup.tracks, { ...setup, replaced: replacedPlans((a) => git(root, a)) }), setup.tracks)
   log(table(here, last))
   if (argv[0] === '--sent') writeFileSync(stateFile, JSON.stringify({ at: now, ...here }, null, 1))
   return 0

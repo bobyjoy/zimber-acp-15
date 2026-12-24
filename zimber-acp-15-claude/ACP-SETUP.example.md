@@ -30,7 +30,7 @@ the decision that moves it, named on its line.
 - Alone (example): the production build, signed-in walks, the slowest full browser-test configs.
 - Disk (example): 50 GiB free on the system drive plus the projected growth of the job and its peers (`heavy-memory.cjs`).
 
-## Light runs and the programs that are not ours (acp.45 to acp.47)
+## Light runs and the programs that are not ours (acp.45 to acp.50)
 
 The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they live in `scripts/codex-acp/`. Both sides use them.
 
@@ -39,6 +39,8 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   the heavy queue. Exit 75 = not started, 77 = gave way to the queue over its own booking: neither is green or red. A
   changed-files type check is never a ticket in the heavy queue (`gate-slot.sh` refuses it). Off: run such work as before and
   set `ACP_ALLOW_QUEUED_TYPES=1`.
+- A run without its helper: `light-run.mjs --leave=PATH.log -- COMMAND` returns at once; the run writes PATH.log and PATH.log.exit, and
+  the self tick names it when it ended. Off: leave the flag out.
 - End runs (standard-brief rule 12): `node scripts/codex-acp/end-batch.mjs LISTFILE` runs a plan's end tests after its helper
   handed back. Off: the helper runs them itself.
 - Programs that are not ours: `node scripts/codex-acp/memory-holders.mjs` runs in the self tick and prints HIGH LOAD with the

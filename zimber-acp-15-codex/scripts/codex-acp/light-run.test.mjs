@@ -1,9 +1,10 @@
+import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { ahead, askFor, busyBetween, commandKey, furthest, GAVE_WAY, isBuild, isLive, learn, learnt, livePlaces, longPlaces, lower, main, mayStart, named, queueLength, RULE, slotHolder, status, watch } from './light-run.mjs'
+import { buildInLine, ahead, cli, askFor, busyBetween, commandKey, furthest, GAVE_WAY, isBuild, isLive, learn, learnt, livePlaces, longPlaces, lower, main, mayStart, named, queueLength, RULE, sameRun, slotHolder, status, watch } from './light-run.mjs'
 
 const home = () => mkdtempSync(join(os.tmpdir(), 'light-run-'))
 const nosleep = async () => {}
@@ -143,18 +144,50 @@ test('l5: the place of an ended program is given back; an unknown option is refu
   assert.equal(livePlaces(d), 1)
   assert.equal(await main(['--fast', '--', 'x'], { home: h }), 2)
 })
-test('l13: a run that lasts long gives its place back to the short ones, at most two at a time', async () => {
+test('l13: a run that lasts long gives its place back to the short ones, at most three at a time; a landing round always', async () => {
   const h = home(), d = join(h, 'light-runs'), code = "setTimeout(() => {}, 1500)"
   const run = main(['--', process.execPath, '-e', code], { home: h, sleep: nosleep, freeGb: () => 30, longMs: 300 })
   await new Promise((r) => setTimeout(r, 150)); assert.equal(livePlaces(d), 1); assert.equal(longPlaces(d), 0)
   await new Promise((r) => setTimeout(r, 700)); assert.equal(livePlaces(d), 0); assert.equal(longPlaces(d), 1)
   assert.equal(await run, 0)
   assert.deepEqual(readdirSync(d), [])
-  writeFileSync(join(d, `long-${process.pid}.txt`), ''); writeFileSync(join(d, `long-${process.ppid}.txt`), '')
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 9000)'], { stdio: 'ignore' })
+  for (const pid of [process.pid, process.ppid, other.pid]) writeFileSync(join(d, `long-${pid}.txt`), '')
   const third = main(['--', process.execPath, '-e', code], { home: h, sleep: nosleep, freeGb: () => 30, longMs: 300 })
-  await new Promise((r) => setTimeout(r, 900)); assert.equal(livePlaces(d), 1, 'two long runs are the limit')
+  await new Promise((r) => setTimeout(r, 900)); assert.equal(livePlaces(d), 1, 'three long runs are the limit')
   assert.equal(await third, 0)
+  const landing = main(['--first', '--', process.execPath, '-e', code], { home: h, sleep: nosleep, freeGb: () => 30, longMs: 300 })
+  await new Promise((r) => setTimeout(r, 900)); assert.equal(livePlaces(d), 0, 'a landing round never holds a short place for long')
+  assert.equal(await landing, 0); other.kill()
   assert.match(status({ running: 3, long: 2, ages: [1], freeGb: 10 }), /^small runs: 3 \+ 2 long run, 1 wait/)
+})
+test('l28: the same command of the same folder does not wait twice; another folder or another command may', async () => {
+  const h = home(), d = join(h, 'light-runs'), cmd = ['--', process.execPath, '-e', '0']
+  mkdirSync(d)
+  const wait = join(d, `1-${process.ppid}.wait`), put = (mark) => writeFileSync(wait, `${Date.now()} 1.5 0 ${mark}`)
+  put(sameRun(cmd.slice(1), process.cwd()))
+  assert.equal(await main(cmd, { home: h, sleep: nosleep, freeGb: () => 30 }), 75)
+  assert.deepEqual(readdirSync(d), [`1-${process.ppid}.wait`], 'the one that waits stays')
+  for (const mark of [sameRun(cmd.slice(1), 'C:/work/other'), sameRun([process.execPath, '-e', '1'], process.cwd())]) {
+    put(mark); unlinkSync(wait) // it got its place meanwhile
+    put(mark); assert.notEqual(mark, sameRun(cmd.slice(1), process.cwd()))
+  }
+  unlinkSync(wait)
+  assert.equal(await main(cmd, { home: h, sleep: nosleep, freeGb: () => 30 }), 0)
+})
+test('l29: while the line is long one folder waits with one run; a landing round is free of it', async () => {
+  const h = home(), d = join(h, 'light-runs'), cmd = ['--', process.execPath, '-e', '0'], here = process.cwd()
+  mkdirSync(d)
+  const fill = (n, folder) => { for (const f of readdirSync(d)) if (f.endsWith('.wait')) unlinkSync(join(d, f))
+    for (let i = 0; i < n; i++) writeFileSync(join(d, `${Date.now() + 1e6 + i}-${process.ppid}.wait`), `${Date.now()} 9 0 other${i} ${sameRun([], i ? 'C:/work/x' + i : folder)}`) }
+  const opts = { home: h, sleep: nosleep, freeGb: () => 30 }
+  fill(RULE.longLine + 1, here)
+  assert.equal(await main(cmd, opts), 75)
+  assert.equal(await main(['--first', ...cmd], opts), 0, 'a landing round')
+  fill(RULE.longLine + 1, 'C:/work/x0')
+  assert.equal(await main(cmd, opts), 0, 'this folder had none in line')
+  fill(3, here)
+  assert.equal(await main(cmd, opts), 0, 'a short line')
 })
 test('l14: an emptied packages folder starts nothing and is neither green nor red', async () => {
   const h = home(), here = process.cwd(), tree = home()
@@ -209,6 +242,16 @@ test('l18: the programs of a run are measured only when memory is short, and at 
   assert.equal(await w.end(), 7.5)
   const deaf = watch({ root: 5, freeGb: () => 1, now: () => t, list: async () => { throw new Error('no list') } })
   await deaf.look(); assert.equal(await deaf.end(), 0)
+})
+test('l31: a landing round keeps its processor share when it becomes a long run; any other run is lowered', async () => {
+  const lowered = async (flags) => {
+    const h = mkdtempSync(join(os.tmpdir(), 'light28-')), slowed = [], me = { pid: 0 }
+    const list = async () => { const f = readdirSync(join(h, 'light-runs')).map((n) => readFileSync(join(h, 'light-runs', n), 'utf8')).join(' '); me.pid = Number(/root (\d+)/.exec(f)?.[1] ?? 0); return me.pid ? [p(me.pid, process.pid, Date.now(), 0.1)] : [] }
+    await main([...flags, '--', process.execPath, '-e', 'setTimeout(() => {}, 1500)'], { home: h, sleep: nosleep, freeGb: () => 30, longMs: 200, list, set: (pid) => slowed.push(pid) })
+    return slowed.length
+  }
+  assert.equal(await lowered(['--first']), 0)
+  assert.ok(await lowered([]) >= 1)
 })
 test('l19: a run that became a long one leaves the processor to others: its own living programs only, once', async () => {
   let t = 0
@@ -296,4 +339,39 @@ test('l27: a real run over its booking gives way beside a held slot, ends with i
   const [entry] = Object.values(JSON.parse(readFileSync(join(h, 'light-runs', 'peaks.json'), 'utf8')))
   assert.ok(entry.gb > 0.1 && entry.asked === 0.1, JSON.stringify(entry))
   assert.deepEqual(readdirSync(join(h, 'light-runs')).sort(), ['gives-way.txt', 'peaks.json'], 'its place is given back')
+})
+test('l32: while an app build waits in the queue one small run goes at a time, also beside the smaller job that passed it', () => {
+  const g = join(home(), 'gate-slots'), q = join(g, 'queue')
+  assert.equal(buildInLine(g), false)
+  mkdirSync(q, { recursive: true }); writeFileSync(join(q, '100-7'), '701-ship-W1 winpid=7 v=3')
+  assert.equal(buildInLine(g), false)
+  writeFileSync(join(q, '101-8'), '9900-walk-build-2ea42d5aef-789fbf69 winpid=8 v=3')
+  assert.equal(buildInLine(g), true)
+  const at = { freeGb: 7, needGb: 1.5, waiting: 2, buildWaits: true }
+  assert.equal(mayStart({ ...at, live: 0, slot: 'job' }).ok, true)
+  assert.deepEqual(mayStart({ ...at, live: 1, slot: 'job' }), { ok: false, why: '1 light runs are already going (limit 1 while an app build waits for memory)' })
+  assert.equal(mayStart({ ...at, live: 1, slot: 'live', freeGb: 20 }).ok, false)
+  assert.equal(mayStart({ ...at, live: 1, freeGb: 20 }).ok, false, 'much free memory is what the build waits for')
+  assert.equal(mayStart({ ...at, live: 1, slot: 'job', buildWaits: false }).ok, true)
+})
+
+test('l33: a left run goes on without its helper, writes its log and its end, and names itself for the coordinator', async () => {
+  const h = home(), log = join(h, 'run.log'), said = [], was = console.log, home0 = process.env.LIGHT_RUN_HOME
+  process.env.LIGHT_RUN_HOME = h; console.log = (l) => said.push(l)
+  const from = Date.now()
+  try { assert.equal(await cli([`--leave=${log}`, '--need-gb=0', '--', process.execPath, '-e', "setTimeout(()=>{console.log('ran '+(process.env.LIGHT_RUN_EXIT??'clean'));process.exit(3)},1500)"], { home: h }), 0) } finally { console.log = was; if (home0 === undefined) delete process.env.LIGHT_RUN_HOME; else process.env.LIGHT_RUN_HOME = home0 }
+  assert.ok(Date.now() - from < 1500, 'the start comes back at once'); assert.match(said[0], /goes on by itself/)
+  assert.equal(readFileSync(join(h, 'light-runs', 'left.txt'), 'utf8'), `${log}\n`)
+  for (let i = 0; i < 300 && !existsSync(`${log}.exit`); i++) await new Promise((r) => setTimeout(r, 200))
+  assert.equal(readFileSync(`${log}.exit`, 'utf8'), '3'); assert.match(readFileSync(log, 'utf8'), /ran clean/)
+})
+test('l34: a left run needs a log and a command', async () => {
+  const was = console.error; console.error = () => {}
+  try { assert.equal(await cli(['--leave=out.txt', '--', 'x'], { home: home() }), 2); assert.equal(await cli(['--leave=out.log'], { home: home() }), 2) } finally { console.error = was }
+  assert.equal(await cli(['--need-gb=1', '--', 'x', '--leave=no.log'], { home: home(), run: async (a) => a.length }), 4, 'an option after -- belongs to the command')
+})
+test('l35: no program of a run opens a window (a left run has no console of its own, so Windows would give each one a black window)', () => {
+  const starts = readFileSync(new URL('./light-run.mjs', import.meta.url), 'utf8').split('\n').filter((l) => /\bspawn\([^)]/.test(l) && !l.startsWith('import'))
+  assert.ok(starts.length >= 2)
+  for (const l of starts) assert.match(l, /windowsHide: true/, l.trim())
 })

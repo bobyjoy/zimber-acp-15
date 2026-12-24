@@ -14,10 +14,12 @@ import { promisify } from 'node:util'
 // needGb: the smallest queued job (about 2.2) plus the queue's own reserve (4). bigGb: one program that by itself keeps a job from starting.
 // manyGb: the same for many small programs of one name (a normal editor holds about 3 GB in 35 programs). over: a run of ours that holds this much more than it asked for.
 export const RULE = { needGb: 6.5, bigGb: 2.5, manyGb: 4, over: 1.5 }
+const BROWSER = /^(msedge|chrome|chrome-headless-shell)$/, OUTSIDE = 'a browser outside the line'
 /** What is known to help, by program name. A program without a line here gets the general advice. */
 export const HINTS = {
   Code: 'a full TypeScript helper (tsserver): VS Code user setting "js/ts.tsserver.useSyntaxServer": "always"; it works at once, without a restart',
   MsMpEng: 'the antivirus: exclude the project folders (the owner decides)',
+  [OUTSIDE]: 'a script of ours opened it without a place in the line: find its helper by the command of that node, and let it start through light-run.mjs --need-gb=N',
 }
 
 /** Lines "pid|parent pid|start in ms|private bytes|working set|handles|name". The real memory of a program is the smaller of the two sizes: private bytes
@@ -47,15 +49,17 @@ export function treeOf(rows, root, known = new Map(), seen) {
 }
 
 /** Pure: all programs added up, biggest first. A program belongs to the topmost run of ours above it, else to the programs of its own name; those whose
- * start program has ended stand apart (left). runs: { pid, label, askedGb, at }, at = when the run wrote its record: a program younger than that only took its id. */
+ * start program has ended stand apart (left), and so does each browser that a script of ours opened without a place in the line (outside): one of
+ * 3.3 GB took the memory under the guard's limit, and three test groups of a landing were stopped. runs: { pid, label, askedGb, at }, at = when the run wrote its record: a program younger than that only took its id. */
 export function holders(rows, runs = []) {
   const byId = byPid(rows), all = new Map()
   const runOf = new Map(runs.filter((r) => byId.get(r.pid)?.at <= r.at).map((r) => [r.pid, r]))
   for (const p of rows) {
-    let run, top = p
-    for (let q = p, n = 0; q && n < 99; q = parentOf(byId, q), n++) { top = q; run = runOf.get(q.pid) ?? run }
-    const left = !run && top.name === p.name, key = run ? run.pid : `${p.name} ${left}`
-    const t = all.get(key) || { name: p.name, pid: p.pid, gb: 0, maxGb: 0, count: 0, ended: 0, left, label: run?.label, askedGb: run?.askedGb }
+    let run, top = p, script
+    for (let q = p, n = 0; q && n < 99; q = parentOf(byId, q), n++) { top = q; run = runOf.get(q.pid) ?? run; if (q.name === 'node') script = q }
+    const outside = !run && script && BROWSER.test(p.name)
+    const left = !run && top.name === p.name, key = run ? run.pid : outside ? `outside ${script.pid}` : `${p.name} ${left}`
+    const t = all.get(key) || { name: outside ? OUTSIDE : p.name, pid: p.pid, gb: 0, maxGb: 0, count: 0, ended: 0, left, label: run?.label, askedGb: run?.askedGb, ...(outside && { by: script.pid }) }
     if (p.gb > t.maxGb) Object.assign(t, { maxGb: p.gb, pid: p.pid })
     t.gb += p.gb; t.count += 1; if (p.ended) t.ended += 1
     all.set(key, t)
@@ -67,9 +71,9 @@ export function holders(rows, runs = []) {
 export function verdict({ freeGb, top, rule = RULE }) {
   const name = (t) => (t.label ? `our run "${t.label}"` : t.name)
   const size = (t) => (t.count > 1 || t.label ? ` ${t.gb.toFixed(1)} GB in ${t.count} programs` : ` ${t.pid} ${t.gb.toFixed(1)} GB`)
-  const say = (t) => name(t) + size(t) + (t.label ? `, asked for ${t.askedGb ? `${t.askedGb.toFixed(1)} GB` : 'an unknown size'}` : t.count > 1 && !t.left ? `, the biggest ${t.pid} ${t.maxGb.toFixed(1)} GB` : '') +
+  const say = (t) => name(t) + size(t) + (t.label ? `, asked for ${t.askedGb ? `${t.askedGb.toFixed(1)} GB` : 'an unknown size'}` : t.by ? `, started by node ${t.by}` : t.count > 1 && !t.left ? `, the biggest ${t.pid} ${t.maxGb.toFixed(1)} GB` : '') +
     (t.ended ? `, ${t.ended} have ended and are not cleared yet` : '') + (t.left && t.count > 1 ? ', the program that started them has ended' : '')
-  const alarm = (t) => (t.label ? t.gb >= rule.bigGb && !(t.gb <= rule.over * t.askedGb) : (t.maxGb ?? t.gb) >= rule.bigGb || t.gb >= rule.manyGb)
+  const alarm = (t) => (t.label ? t.gb >= rule.bigGb && !(t.gb <= rule.over * t.askedGb) : (t.by ? t.gb : t.maxGb ?? t.gb) >= rule.bigGb || t.gb >= rule.manyGb)
   const big = top.filter(alarm), numbers = `memory ${freeGb.toFixed(1)} GB free, biggest: ${[...new Set([...top.slice(0, 3), ...big.slice(0, 3)])].map(say).join('; ')}`
   if (freeGb >= rule.needGb || !big.length) return numbers
   const help = (t) => (t.label ? 'a run of ours over its size: start nothing beside it until it ends, and find out why it grew'

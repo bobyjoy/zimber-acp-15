@@ -95,12 +95,11 @@ if want q1; then
   total=$(( (after - before) * 60 / took ))
   echo "q1: $(tickets) waiting tickets started $total programs a minute ($(( total / n )) each):" \
     "$(tail -n "+$((before + 1))" count.log | sort | uniq -c | sort -rn | head -14 | awk '{printf "%s %s, ", $2, $1}')"
-  # The tries of the head and one shared look per poll: the same for 3 tickets or 300. Old code: 1227 on a PC so slow that a
-  # ticket woke 1.3 times a minute instead of 12 (measured), 30 programs a wake.
+  # The head looks and tries in one program that stays (acp.48): the same for 3 tickets or 300, and nearly nothing. acp.45 to acp.47: 183 for 6.
   # A ticket not touched for three polls is dropped and comes back with its waiter's next look: on a full processor 27 of the 30 stood
   # there at one moment. All must be there at some moment, so none started and none was lost.
   until_ 60 enough "$n"; all=$?
-  check "q1 $n waiting tickets start at most ${QUEUE_BOUND:-300} programs a minute together" "$([ $all -eq 0 ] && [ $total -le "${QUEUE_BOUND:-300}" ] && echo yes)" "$total a minute, $(tickets) tickets"
+  check "q1 $n waiting tickets start at most ${QUEUE_BOUND:-60} programs a minute together" "$([ $all -eq 0 ] && [ $total -le "${QUEUE_BOUND:-60}" ] && echo yes)" "$total a minute, $(tickets) tickets"
   stop; unset QUEUE_COUNT QUEUE_COUNT_NODE
 fi
 
@@ -197,13 +196,13 @@ if want q6; then
 fi
 
 if want q7; then
-  # q7: a full queue loses no time: the head starts within seconds of the end of the job it waits for.
+  # q7: a full queue loses no time: the head starts within 10 s of the end of the job it waits for (until_: five times that on a loaded PC).
   repo q7; hold
   start gate q-first bash -c 'date +%s%3N > first.ran'; until_ 60 has_ticket q-first
   for i in 1 2 3 4; do start gate "q-more-$i" npm run test:small; done; until_ 60 enough 5; sleep 8
-  touch hold.stop; wait "$HOLD"; freed=$(date +%s%3N); until_ 60 exists first.ran
-  echo "q7: the head started $(( $(cat first.ran) - freed )) ms after the slot was free"
-  check "q7 the head starts after the slot frees" "$([ -f first.ran ] && echo yes)"
+  touch hold.stop; wait "$HOLD"; freed=$(date +%s%3N); written() { [ -s first.ran ]; }
+  until_ 10 written; ok=$?; late=$(( $(cat first.ran 2>/dev/null || date +%s%3N) - freed )); echo "q7: the head started $late ms after the slot was free"
+  check "q7 the head starts soon after the slot frees" "$([ $ok -eq 0 ] && echo yes)" "not after $late ms"
   stop
 fi
 
@@ -229,6 +228,24 @@ if want q9; then
   last() { [[ "$(tail -n 1 "$1.log")" == *" never started" ]]; }
   check "q9 a run that never started is never 0 and says so last; an unknown option is refused" "$([ "$codes" = "70 143 0 7 2 2 " ] && last ended && last stopped &&
     last help && ! last passes && ! last fails && [ "$left" -eq 0 ] && gone '*.ran' && gone 'test-slots/queue/*' && echo yes)" "codes=$codes left=$left $(tail -n 1 ended.log) | $(tail -n 1 stopped.log)"
+  stop
+fi
+
+if want q10; then
+  # q10 (acp.48): the head that waits in one program answers a stop at once, and ends by itself, without its job, when Windows ends only its bash.
+  repo q10; hold
+  row_of() { grep -l "\"label\":\"$1\"" .deploy-temp/heavy-completions/*.json 2>/dev/null | head -n 1; }
+  stays() { grep -Eq '"times":([3-9]|[1-9][0-9])' "$(row_of "$1")" /dev/null; }
+  monitor() { node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).monitorPid' "$(row_of "$1")" 2>/dev/null; }
+  start gate q-stop bash -c 'touch stop.ran'; s=$LAST; until_ 60 stays q-stop; m1=$(monitor q-stop)
+  t0=$(date +%s); kill -TERM "$s"; wait "$s"; rs=$?; took=$(( $(date +%s) - t0 ))
+  start gate q-alone bash -c 'touch alone.ran'; a=$LAST; until_ 60 stays q-alone; m2=$(monitor q-alone)
+  t=$(ticket_of q-alone); end_pid "${t##*-}"; wait "$a"; ra=$?; touch hold.stop; wait "$HOLD"
+  start gate q-after bash -c 'touch after.ran'; wait "$LAST"; rl=$?
+  left() { node -e 'process.exit(process.argv.slice(1).some(p=>{try{process.kill(Number(p),0);return true}catch{return false}})?0:1)' "$m1" "$m2"; }
+  left; alive=$?
+  check "q10 a head that stays is stopped at once, and never outlives its bash" "$([ $rs -eq 143 ] && [ $took -le 20 ] && [ $ra -ne 0 ] && [ $rl -eq 0 ] && [ -n "$m1" ] && [ -n "$m2" ] && [ $alive -eq 1 ] &&
+    grep -q '"outcome":"withdrawn"' "$(row_of q-stop)" && [ ! -e stop.ran ] && [ ! -e alone.ran ] && gone 'test-slots/queue/*' && gone 'test-slots/slot-*' && echo yes)" "rs=$rs took=$took ra=$ra rl=$rl m=$m1,$m2 alive=$alive $(tail -5 out.log)"
   stop
 fi
 

@@ -245,3 +245,70 @@ test('an isolated gate records a terminal for invalid signed-in launch without s
   assert.equal(done.code,1)
   assert.equal(done.childPid,undefined)
 })
+
+// The program in which the head waits, with no program started: the real heavy-ticket.cjs in a fixture folder; the look's order, the try for admission
+// (heavy-run.cjs), ps, tasklist and the test for a live pid are stand-ins.
+function waiter(t) {
+  const cp=require('node:child_process'), {root,dir,folder}=fixture(t), id=randomUUID(), run=7001
+  const frozen=join(root,'.deploy-temp','gate-'+id), slots=join(root,'test-slots'), name=Date.now()+'000000-'+process.pid
+  for (const path of [frozen,dir,join(slots,'queue')]) fs.mkdirSync(path,{recursive:true})
+  for (const file of ['heavy-ticket.cjs','heavy-memory.cjs','heavy-priority.cjs']) fs.copyFileSync(join(folder,file),join(frozen,file))
+  fs.writeFileSync(join(frozen,'heavy-run.cjs'),'module.exports={}\n')
+  const gone=new Set(), calls=[], answer={ps:()=>'  12  1  12  '+run+'  ?  197609 03:00:00 /usr/bin/node\n'}
+  t.mock.method(cp,'execFileSync',(file,args,options)=>{ calls.push({file,options}); return answer[file](args) })
+  t.mock.method(process,'kill',pid=>{ if (gone.has(pid)) throw Object.assign(Error('gone'),{code:'ESRCH'}); return true })
+  const keys=['ACP_HEAVY_ID','ACP_GATE_TICKET','ACP_GATE_CANDIDATE','ACP_GATE_OWNER','ACP_GATE_STAY','GATE_FOR_PID'], before=keys.map(key=>process.env[key])
+  const set=values=>keys.forEach((key,i)=>{ if (values[i]===undefined) delete process.env[key]; else process.env[key]=values[i] })
+  t.after(()=>set(before))
+  set([])
+  const add=ticket=>fs.writeFileSync(join(slots,'queue',ticket),'999-wait winpid='+ticket.split('-')[1]+' v=3\n')
+  add(name)
+  const ticket=require(join(frozen,'heavy-ticket.cjs')), stub=require(join(frozen,'heavy-run.cjs'))
+  ticket.open('999-wait',name)
+  return {frozen,slots,name,gone,calls,answer,stub,ticket,run,add,look:join(slots,'look'),receipt:join(dir,id+'.gate.json'),
+    start:stay=>{ set([,join(slots,'queue',name),join(slots,'slot-1'),'job',stay,String(run)]); return ticket.run(id,[]) }}
+}
+
+for (const [what,end] of [['a stop',w=>fs.writeFileSync(join(w.frozen,'stop'),'')],['the end of the run that queued it',w=>w.gone.add(w.run)],
+  ['the end of its bash',w=>w.gone.add(process.pid)]]) {
+  test('acp.48: '+what+' during a look starts no job, though the slot is free by then',
+    {skip:what.includes('queued') && process.platform!=='win32' && 'Bash withdraws such a ticket on Windows only'},async t=>{
+      const w=waiter(t)
+      let tries=0
+      w.stub.main=async()=>tries++ ? 0 : 76 // the second try would be admitted and end with 0
+      w.stub.look=()=>{ end(w); return '\n'+w.name }
+      assert.equal(await w.start('1'),76)
+      assert.equal(tries,1)
+      if (w.gone.has(w.run)) assert.equal(fs.existsSync(w.look+'.pids'),false) // it still named the run: Bash has to ask Windows itself
+      // The first try and a pass try, which do not stay, ask too.
+      assert.equal(await w.start(),76)
+      assert.equal(tries,1)
+      assert.equal(fs.existsSync(w.receipt),false) // Bash closes the attempt
+    })
+}
+
+test('acp.48: git is asked afresh when the look is gone, as after a job that ended, and not while it stands',async t=>{
+  const w=waiter(t), {kept}=require(join(w.frozen,'heavy-priority.cjs')), asked=[]
+  w.stub.main=async()=>{
+    kept.at=1
+    if (asked.length===2) fs.rmSync(w.look)
+    return asked.length<3 ? 76 : 0
+  }
+  w.stub.look=()=>{ asked.push(kept.at); return '\n'+w.name }
+  assert.equal(await w.start('1'),0)
+  assert.deepEqual(asked,[0,1,0])
+})
+
+test('acp.48: when ps gives no list, a look asks tasklist up to the head only, and not for ever',{skip:process.platform!=='win32'},t=>{
+  const w=waiter(t), others=[1,2,3,4,5].map(n=>(Date.now()-60000+n)+'000000-'+(9000+n))
+  others.forEach(w.add)
+  w.gone.add(9005)
+  w.answer.ps=()=>{ throw Error('no ps') }
+  w.answer.tasklist=args=>'bash.exe  '+args[1].split(' ').at(-1)+' Console\n'
+  w.ticket.takeLook(w.slots,w.name,5,false)
+  assert.deepEqual(w.calls.map(call=>call.file),['ps','tasklist'])
+  assert.equal(w.calls[1].options.timeout,20000)
+  assert.match(fs.readFileSync(w.look,'utf8'),RegExp('^\\d+ '+others[0]+' \\.\n$'))
+  // One whose pid is gone altogether needs no list.
+  assert.deepEqual(fs.readdirSync(join(w.slots,'queue')).sort(),[...others.slice(0,4),w.name].sort())
+})
