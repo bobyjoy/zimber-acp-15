@@ -78,12 +78,17 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   carried, the rest runs. Settings: `landingCarry` in `.planning/acp-limits.json` (the head of the script lists them); declare by hand what a
   package's tests read outside its folder. Everything runs after 7 days, with `--full` and after a changed lock file: use `--full` before each
   release. Off: `--full` always, or your full sweep.
+- What a test really opened: each landing run writes it beside the greens (`.deploy-temp/landing-reads-sweep.json`, `landing-reads-beside.json` in
+  the landing tree). While nothing of it and none of its imports has changed, the file keeps its green whatever its text could reach. A test that
+  starts a program or a thread, loads a native module or opens a file git does not track is judged by its text. Off: `LANDING_READS=off`.
+  Judge it by files run again and minutes at your next three repeats.
 - Before a push: `node scripts/codex-acp/push-check.mjs --from origin/dev --to dev --env FILE`, one `--env` for each file with keys. It reads every
   file version the push would send. Push only after "result ok". Your own providers: add the shape of their keys to `PATTERNS` in the script.
 - Values that stayed old: `node scripts/codex-acp/repin-join.mjs --left=REF` names each file that still holds a value the change renewed elsewhere.
 - Programs of ours on no list: `memory-holders.mjs` prints `LOOK a program of ours on no list: ID since START, WHY: COMMAND`. Your folders:
   `"ourFolders": ["My App"]` in `.planning/acp-limits.json` (trees beside it, My-App-2, count with it; without the setting the name of your main checkout counts). It never stops one: look at the start and
   the command, find its helper, and stop that one id only when nobody needs it.
+- A try-out of `left-runs.cjs` gets a folder of its own with `LEFT_RUNS_HOME`: each look takes lines off the list it reads.
 - Idle hands: `left-runs.cjs` prints LOW LOAD when under 4 helpers write, another chat rests and checked plans need no paid check
   (`idle-hands.cjs`), at most once in half an hour.
 - A check with a real time limit starts with `light-run.mjs --timed`; every other small run gets less of the processor than the rest.

@@ -23,9 +23,9 @@ const NONE=-1, STARTED=1, DONE=2, COME_UP_MS=5*60*1000
 export function besideExec({env=process.env}={}) {
   const bell=new Int32Array(new SharedArrayBuffer(4))
   return {
-    start(command,{cwd,log}) {
+    start(command,{cwd,log,env:own=env}) {
       const box=new Int32Array(new SharedArrayBuffer(8)), at=Date.now()
-      new Worker(new URL(import.meta.url),{workerData:{beside:{command,cwd,log,env:{...env},box,bell}}}).unref()
+      new Worker(new URL(import.meta.url),{workerData:{beside:{command,cwd,log,env:{...own},box,bell}}}).unref()
       const lost=()=>Atomics.load(box,0)===0 && Date.now()-at>COME_UP_MS
       return {done:()=>Atomics.load(box,0)===DONE || lost(),
         result:()=>({status:Atomics.load(box,0)!==DONE || Atomics.load(box,1)===NONE ? null : Atomics.load(box,1)})}

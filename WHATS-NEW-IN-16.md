@@ -19,7 +19,8 @@ copy. The Claude half moves to `1.11.2-acp.60`, the Codex half to `1.11.2-acp.60
 
 - Helpers handed over at 200k (Codex: near 120k) of context to save cost. Measured on 376 helpers, a call costs the same at 100k and at
   300k, but each successor reads everything again: 30 percent of all cost was reading before the first written line.
-- A repair of a few test files made a landing run over half of all test files again, one group after the other.
+- A repair of a few test files made a landing run over half of all test files again, one group after the other. The tools judged a test by
+  what its text could read, and a test that lists the source folder could read everything.
 - The programs of the self tick and the builder rules had two copies. Four programs had drifted apart, and nobody saw it.
 - A stopped test could leave a waiting program behind that used a whole core for hours.
 - In this package the self tick never listed failed heavy runs (16.6 and 16.7). It does now, so old failures may show once: write the
@@ -31,9 +32,11 @@ copy. The Claude half moves to `1.11.2-acp.60`, the Codex half to `1.11.2-acp.60
 |---|---|---|---|
 | Hand over later | `standard-brief.md` rule 12, `context-guard.mjs`, `WORKER-CARD.md` | Both | A helper finishes in one context; it hands over only above 300k with much work left |
 | Greens are kept | `landing-carry.mjs` (with `carry-select.mjs`, `run-beside.mjs`, `listed-folders.mjs`) | Both | Runs only the test files whose inputs changed since they last passed, three groups at once |
+| Real reads count | `landing-reads.mjs`, `read-recorder.cjs` | Both | Records which files each test really opened; while none of them changes, its green goes on. Measured: one repair ran 403 files again; with the record about 100 (estimated from a sample) |
 | Check before a push | `push-check.mjs` | Both | Looks for keys in every file version a push would send; never prints one |
 | One copy in git | `tools/codex-health/self-tick/`, `self-tick-in-git.test.mjs` | Claude | The tick runs from git; a test fails when a program is missing there |
 | Builder rules | `references/builder-brief.md` | Claude | The newest rules for a helper that builds, each one once |
+| Your own prompts | `references/builder-brief.md`, `TEST-RULES.md` | Both | A wrong AI result is also looked for in the full prompt that was sent; ideas for big system prompts go on a list |
 | Programs nobody waits for | `stray-programs.mjs` | Both | Named in the self tick, never stopped |
 | Idle hands | `idle-hands.cjs` | Both | Says when plans are ready and few helpers work |
 | Values that stayed old | `repin-join.mjs --left=REF` | Both | Names files that still hold a value renewed elsewhere; ids that record history are left alone |
@@ -46,9 +49,12 @@ copy. The Claude half moves to `1.11.2-acp.60`, the Codex half to `1.11.2-acp.60
 1. Copy `scripts/framework/`, `scripts/codex-acp/`, `.claude/get-shit-done/` and `tools/codex-health/` again.
 2. In `.planning/acp-limits.json` set `contextGuard.first` to 300000 and add `ourFolders`.
 3. Start the self tick from `tools/codex-health/self-tick/` and delete a second copy if you have one.
-4. For `landing-carry.mjs` add `landingCarry` (example: `acp-limits.example.json`). Its first run tests everything. The packages
-   `typescript` and `vitest` must be installed in the project.
+4. For `landing-carry.mjs` add `landingCarry` (example: `acp-limits.example.json`). Its first run tests everything and records
+   what each file opened. The packages `typescript` and `vitest` must be installed in the project; the record needs Vitest 4 and Node 22.15.
+   `LANDING_READS=off` switches the record off.
 5. Before your next push run `push-check.mjs`.
+
+Known and harmless: case q9 of `gate-queue.test.sh` prints a line with `ENOENT` and `.gate.running.json` at times. Its exit codes are right.
 
 Not shipped, because they are bound to the source project: the track tools, the link to a second computer and the replay of past
 landings in `landing-carry.mjs`. Needs Windows for the memory and process measures, as before.

@@ -46,6 +46,11 @@ When code, tests and cards are committed and only the end runs are left, hand ba
 3. Hand back at most 20 lines: commits, what works for the user now, tests with counts and every red by name, deviations, looks owed
    (`NNN-LOOKS.md`), and `END RUNS: PATH`. The coordinator runs the list (`end-batch.mjs`) and starts a small helper only for a red.
 
+## When a result is wrong
+Look also at what our own texts told the model: read the full prompt that was sent, as it was sent, not the template. A cause in one of the big system
+prompts is not changed inside your plan: write `NN-PROMPT-IDEAS.md` beside the plan (the prompt, the exact sentence, the real example, the text you
+propose, how to test it), and the coordinator puts it on the list for the prompt work. Small texts of the feature you build may change.
+
 ## Texts that describe the code
 When a check lists a text your change may have made wrong, open and read it before you judge it, and give a reason that names what THIS text says. One reason for
 many texts, or a script that writes it, counts as not judged. On a joined round they are read once, there.

@@ -35,3 +35,12 @@ test('a failed run is listed until a later pass, and not while its lane is at wo
   const said = execFileSync(process.execPath, [join(here, 'tick-extras.cjs')], { encoding: 'utf8', cwd: repo, env: { ...process.env, ACP_MAIN_REPO: repo, ACP_SECOND_PC_LINK: join(repo, 'none') } })
   assert.deepEqual([...said.matchAll(/lane (\d+) /g)].map((m) => m[1]).sort(), ['701', '705'])
 })
+
+// Measured: a broken escape put a piece of the program into the pattern, so a label with a dot never matched its own rerun.
+test('a later run with a letter at the end clears the red one, also when the label holds a dot', () => {
+  const text = readFileSync(join(here, 'tick-extras.cjs'), 'utf8')
+  const part = text.slice(text.indexOf('const base = '), text.indexOf('\n', text.indexOf('const same = ')))
+  const same = new Function(part + '\nreturn same')()
+  assert.equal(same('walk-1.5c', 'walk-1.5'), true)
+  assert.equal(same('walk-1x5c', 'walk-1.5'), false)
+})

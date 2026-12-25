@@ -7,11 +7,16 @@ The source moves from 1.11.2-acp.53-codex to 1.11.2-acp.60-codex.
 - **Size.** A worker finishes in one context and hands off only above 300k tokens with more than about 40 calls left (before: near 120k).
   WORKER-CARD.md, COORDINATOR-START.md; the monitor's alarm moved to the same number.
 - **Landing.** `landing-carry.mjs` keeps the greens of test files whose inputs did not change and runs three groups at once (TEST-RULES.md).
+  It also records what each test file really opened (`landing-reads.mjs`, `read-recorder.cjs`): a repair runs only the files whose real reads
+  changed. Off: `LANDING_READS=off`.
 - **One copy in git** of rules and tick programs, and `push-check.mjs` before a push (COORDINATOR-START.md, One copy).
+- **A wrong result** is also looked for in the full prompt that was sent (TEST-RULES.md).
+- **Ended runs** in a scratch folder wait while their worker works there; `LEFT_RUNS_HOME` is for a try-out of `left-runs.cjs`.
 - **Programs nobody waits for** are named: `stray-programs.mjs`, printed by `memory-holders.mjs`.
 - **Joins.** `repin-join.mjs` leaves ids that record history and names stored values that stayed old (`--left=REF`).
 - **Small runs** get less of the processor than others; a check with a real time limit takes `--timed`.
 - One reading and one repair for each plan; no fact about an outside model in code (TEST-RULES.md).
+- Known and harmless: `gate-queue.test.sh` case q9 prints an ENOENT line of `.gate.running.json` at times; its exit codes are right.
 
 ## 2026-12-24 — Zimber ACP 16.7 (source 1.11.2-acp.53-codex)
 

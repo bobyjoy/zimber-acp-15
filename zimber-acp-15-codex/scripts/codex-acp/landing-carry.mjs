@@ -16,6 +16,8 @@
 //              through the small line; each: N files a portion, each portion proves its files. Without the two its own "npm test" runs in the queue.
 //   portions   names of configs that run in portions beside "scenarios", the slowest suite
 // After a repair that changed only test files, a file that cannot be judged runs again only when it can come to a test file (testReaders).
+// A run also records what each test file really opened (landing-reads.mjs); while none of that has changed, the green goes on, whatever its
+// text could reach. LANDING_READS=off: neither recorded nor asked.
 // State: TREE/.deploy-temp/landing-green-PART.json, the commit at which each file, whole config (*) or package last passed.
 // Everything runs again after 7 days, with --full, after a changed Node or lock file, and with no earlier record.
 // What the carry does not see: a read hidden inside an installed package (TOOL names the known ones). The weekly full round does.
@@ -23,9 +25,10 @@ import {execFileSync,spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {createRequire} from 'node:module'
-import {dirname,join,relative,resolve} from 'node:path'
+import {basename,dirname,join,relative,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {changedSince,gateCommand,gateExec,quietGit,releaseMemory,uncertainFs} from './carry-select.mjs'
+import {dropReads,keepReads,readReads,readerEnv,readsFile,readsJudge,readsOn,treeNames} from './landing-reads.mjs'
 import {frameworkFile} from './layout.mjs'
 import {listedFolders} from './listed-folders.mjs'
 import {leftBehind} from './repin-join.mjs'
@@ -207,7 +210,7 @@ export function facts(root,tip,ctx=reachContext(root,{rev:tip})) {
     if (!diffs.has(sha)) {
       const there=/^[0-9a-f]{40}$/.test(sha) && tryGit(root,'cat-file','-e',sha+'^{commit}')!==null
       const changed=there ? git(root,'diff','--name-only','--no-renames','-z',sha,tip).split('\0').filter(Boolean) : null
-      diffs.set(sha,changed && {changed,index:reachIndex(changed),testsOnly:changed.length>0 && changed.every(file=>TEST_FILE.test(file) || WALK_FILE.test(file)),
+      diffs.set(sha,changed && {from:sha,changed,index:reachIndex(changed),testsOnly:changed.length>0 && changed.every(file=>TEST_FILE.test(file) || WALK_FILE.test(file)),
         configs:changedSince({rows,reach},changed)})
     }
     return diffs.get(sha)
@@ -229,6 +232,17 @@ export function facts(root,tip,ctx=reachContext(root,{rev:tip})) {
     const file=reach.tests.get(test).files.find(f=>blind.has(f))
     return file ? blind.get(file)+(file===test ? '' : ' in '+file) : ''
   }
+  // '' when nothing the test file opened at its last pass has changed, else what has, or undefined when no record can say (then its text decides).
+  // The files its imports reach today stay in force beside the record, and vite alone knows what an import.meta.glob listed.
+  const globs=new Map()
+  own.opened=(config,test,sha,since)=>{
+    if (!own.reads) return undefined
+    const files=reach.tests.get(test).files
+    if (!globs.has(test)) globs.set(test,files.some(f=>ctx.facts.get(f).always.includes('import.meta.glob')))
+    if (globs.get(test)) return undefined
+    const told=own.reads(config,test,sha,since), hit=told==='' && files.find(f=>since.index.exact.has(f.toLowerCase()))
+    return hit ? 'reaches '+hit : told
+  }
   own.testReader=(test,since)=>(since.reader ??= testReaders(root,tip,ctx,reach,since.changed))(test)
   own.packageInputs=dir=>{
     if (!packages.has(dir)) packages.set(dir,packageInputs(root,ctx,dir))
@@ -246,7 +260,8 @@ export function packageInputs(root,ctx,dir) {
 }
 
 const listable=(group,run)=>(PORTIONED.has(group.name) || run.join(' ').length<LIST_CAP) && run.every(test=>/^[\w./@+-]+$/.test(test))
-// One group against the shas its files last passed at: {run, why (file -> reason), carried, done, blind, whole}.
+// One group against the shas its files last passed at: {run, why (file -> reason), carried, done, blind, whole}, byReads: those of carried whose record of
+// opened files says so.
 // A key whose sha is the tip passed here already and never runs twice at one tip (rule a).
 export function judge(f,group,known={}) {
   if (group.kind==='package') {
@@ -265,7 +280,7 @@ export function judge(f,group,known={}) {
   // No include grammar: one key for the config, and it runs whole at every new tip.
   if (group.error) return known['*']===f.tip ? {run:[],why:{},carried:[],done:['*'],blind:[],whole:true} :
     {run:['*'],why:{'*':'outside the include grammar: '+group.error},carried:[],done:[],blind:['*'],whole:true}
-  const why={}, blind=[], rest=[], done=[]
+  const why={}, blind=[], rest=[], done=[], byReads=[]
   for (const test of group.tests) {
     const sha=known[test]
     if (sha===f.tip) { done.push(test); continue }
@@ -276,6 +291,12 @@ export function judge(f,group,known={}) {
     // Only this file: since ITS last pass nobody can say what the change reaches. (Measured: one file that had not run for two days made 65 others run again that had passed that hour.)
     if (!picked || picked.mode==='whole') { why[test]=picked?.why ?? 'not judged'; continue }
     const because=picked.because?.[test]
+    const told=because==='changed test' ? undefined : f.opened?.(group.config,test,sha,since)
+    if (told!==undefined) {
+      if (told) why[test]=told
+      else { rest.push(test); byReads.push(test) }
+      continue
+    }
     if (since.testsOnly && (!because || because.startsWith('always: '))) {
       const how=f.testReader(test,since)
       if (how) { why[test]='always: '+how; blind.push(test) }
@@ -296,9 +317,9 @@ export function judge(f,group,known={}) {
   // A group that starts in parts (PORTIONED) never has its whole list on one line (measured: 398 files again, half an hour of slow ones just passed).
   if (run.length && !listable(group,run) && run.length<group.tests.length) {
     for (const test of [...carried,...done]) why[test]='the file list does not fit a command line'
-    return {run:[...group.tests],why,carried:[],done:[],blind,whole:true}
+    return {run:[...group.tests],why,carried:[],done:[],blind,whole:true,byReads:[]}
   }
-  return {run,why,carried,done,blind,whole:run.length===group.tests.length}
+  return {run,why,carried,done,blind,whole:run.length===group.tests.length,byReads}
 }
 
 // ---- the state ----
@@ -439,6 +460,7 @@ const savedMs=(state,group,verdict)=>{
 function line(group,verdict) {
   const why=verdict.blind.length ? ' ('+mostFrequent(verdict.blind.map(k=>verdict.why[k]))+')' : ''
   return group.name+': run '+verdict.run.length+(verdict.run.length && verdict.whole ? ' (whole)' : '')+', carried '+verdict.carried.length+
+    (verdict.byReads?.length ? ' (by what they opened '+verdict.byReads.length+')' : '')+
     ', cannot-judge '+verdict.blind.length+why+(verdict.done.length ? ', passed here already '+verdict.done.length : '')+
     (group.kind==='package' && verdict.run.length ? ': '+verdict.why[group.dir] : '')
 }
@@ -474,7 +496,8 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
   file ??= stateFile(tree,part)
   const key=envKey(tree,part), begin=stateFor(readState(file),{env:key,tip,full,now:now()})
   let state=begin.state
-  const f=facts(tree,tip)
+  const f=facts(tree,tip), reading=readsOn(env), readsAt=join(dirname(file),basename(readsFile(tree,part)))
+  if (reading) f.reads=readsJudge({tree,tip,ctx:f.ctx,record:readReads(readsAt)})
   const scripts=JSON.parse(readAt(f.ctx,['package.json']).get('package.json') ?? '{}').scripts
   const groups=[...groupsOf(f.rows,scripts).filter(g=>g.part===part && (g.error || g.tests.length)),...(part==='beside' ? besideJobs(f.ctx) : [])]
     .filter(g=>!only || only.includes(g.name))
@@ -532,16 +555,20 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
     const out=(alone ? '.deploy-temp/'+lane+'-batch-'+alone : dir)+'/'+name+'.json'
     if (alone) mkdirSync(join(tree,dirname(out)),{recursive:true})
     const label=alone ? lane+'-scenarios-'+alone : lane+'-land-'+tip.slice(0,10)+'-'+name+(again ? '-2' : '')
-    return {job,log,out,started,run:door.start(commandOf({main,label,group,verdict,part,out}),{cwd:tree,log,env:runEnv})}
+    const reads=reading && group.kind==='vitest' && !group.error && log.replace(/\.log$/,'-reads')
+    if (reads) mkdirSync(reads,{recursive:true})
+    return {job,log,out,started,reads,run:door.start(commandOf({main,label,group,verdict,part,out}),{cwd:tree,log,env:reads ? readerEnv(runEnv,{dir:reads,tree}) : runEnv})}
   }
-  const end=({job,log,out,started,run})=>{
+  let names
+  const end=({job,log,out,started,reads,run})=>{
     const {group,verdict,name,again}=job, ran=run.result()
     // A changed tree makes every job void that ran during it, also one that ends when the change is gone again.
     halt ||= treeNow()
-    if (halt) { print('stopped, '+name+' proves nothing: '+halt); stopped=true; return }
+    if (halt) { print('stopped, '+name+' proves nothing: '+halt); stopped=true; dropReads(reads); return }
     const got=ran.error ? {incomplete:ran.error.message} : outcome({tree,group,verdict,code:ran.status,report:join(tree,out),log})
     results.push({name,code:ran.status,...got})
     if (got.incomplete) {
+      dropReads(reads)
       const later=!again && STOPPED_FROM_OUTSIDE.includes(ran.status)
       print('INCOMPLETE '+name+': '+got.incomplete+' ('+slash(log)+')'+(later ? '; it runs once more at the end of the list' : ''))
       if (later) jobs.push({group,verdict,name,again:true}); else stopped=true
@@ -565,6 +592,9 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
       const times=s.times[group.kind==='package' ? 'packages' : group.config] ??= {}
       Object.assign(times,group.kind==='package' ? {[group.dir]:now()-started} : got.times)
     })
+    if (reads) try {
+      keepReads({tree,file:readsAt,dir:reads,config:group.config,passed:got.passed,sha:tip,names:names ??= treeNames(f.ctx),keep:(config,test,sha)=>state.files[config]?.[test]===sha})
+    } catch (e) { print('what '+name+' opened is not kept: '+e.message) } // its files are judged by their text next time
     if (got.failed.length) red=true
     print((got.failed.length ? 'RED ' : 'green ')+name+': '+got.passed.length+' passed'+
       (got.failed.length ? ', red: '+(got.shown?.length ? got.shown : got.failed).join(', ') : '')+' ('+slash(log)+')')

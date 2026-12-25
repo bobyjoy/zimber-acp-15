@@ -43,7 +43,7 @@ export function hitsOf(text, secrets) {
   return hits
 }
 
-async function main(argv) {
+export async function main(argv) {
   const all = (n) => argv.flatMap((a, i) => (a === n ? [argv[i + 1]] : []))
   const from = all('--from')[0], to = all('--to')[0] ?? 'dev'
   if (!from) { console.error('use: push-check.mjs --from origin/dev --to dev [--env FILE ...]'); return 2 }
@@ -55,6 +55,7 @@ async function main(argv) {
     .map((l) => l.split(' ')).filter((p) => p[1] === 'blob').map(([id, , size]) => ({ id, size: +size }))
   const tooBig = blobs.filter((b) => b.size > 100 * 1024 * 1024), skipped = blobs.filter((b) => b.size > 8 * 1024 * 1024)
   const read = blobs.filter((b) => b.size <= 8 * 1024 * 1024 && b.size > 0)
+  if (!names.size) { console.log(`nothing between ${from} and ${to}\nresult ok`); return 0 }
   const found = []
   const child = spawn('git', ['cat-file', '--batch'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   child.stdin.on('error', () => {}); child.stdin.end(read.map((b) => b.id).join('\n') + '\n')

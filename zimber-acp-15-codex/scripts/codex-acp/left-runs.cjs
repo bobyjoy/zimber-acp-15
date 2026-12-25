@@ -38,10 +38,11 @@ function leftRuns({ file, sessions, others, root, now = Date.now() }) {
   let waiting = 0
   let tails
   // When a helper last worked in the tree of a log. The main checkout is named in every transcript, so it says nothing about a helper.
+  // A log outside every tree (a scratch folder) is known by its last two folders: such runs woke the coordinator while their helper was at work.
   const lastWork = (log) => {
     const tree = /^(.*)\/\.deploy-temp\//.exec(slash(log))?.[1]
-    if (!tree || tree.toLowerCase() === slash(root).toLowerCase()) return 0
-    const name = tree.split('/').at(-1).toLowerCase()
+    if (tree?.toLowerCase() === slash(root).toLowerCase()) return 0
+    const name = (tree ? tree.split('/').at(-1) : slash(path.dirname(log)).split('/').slice(-2).join('/')).toLowerCase()
     return Math.max(0, ...(tails ??= transcripts(sessions, now)).filter((t) => t.text.includes(name)).map((t) => t.at))
   }
   for (const log of new Set(was.split(/\r?\n/).filter(Boolean))) {
@@ -62,7 +63,7 @@ function leftRuns({ file, sessions, others, root, now = Date.now() }) {
 }
 
 if (require.main === module) {
-  const root = path.resolve(__dirname, '../..'), home = path.join(os.homedir(), '.claude')
+  const root = path.resolve(__dirname, '../..'), home = process.env.LEFT_RUNS_HOME || path.join(os.homedir(), '.claude') // LEFT_RUNS_HOME: a try-out never takes lines of the real list
   let others
   try { others = JSON.parse(fs.readFileSync(path.join(root, '.planning/acp-limits.json'), 'utf8')).leftRunsOthers } catch { /* no settings: every run is told */ }
   const line = leftRuns({ file: process.env.LEFT_RUNS_FILE || path.join(home, 'light-runs', 'left.txt'), sessions: path.join(home, 'projects', root.replace(/[^A-Za-z0-9]/g, '-')), others, root })

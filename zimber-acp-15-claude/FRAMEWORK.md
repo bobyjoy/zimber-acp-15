@@ -238,7 +238,9 @@ For acp.54 to acp.60 (public 16.8): copy `scripts/framework/`, `scripts/codex-ac
 `contextGuard.first` in `.planning/acp-limits.json` to 300000. Run the self tick from its folder in git and delete any second copy; keep only its
 state (`heavy-classified.json`, the log) in `.deploy-temp/tick-watch/`. Copy `references/builder-brief.md` with the rest and name it in the brief of
 every helper that builds a plan; <MAIN> in it is your main checkout. Optional settings (`ACP-SETUP.example.md` says what each does): `landingCarry`,
-`ourFolders`, `ACP_BUILD_SETTINGS`. `landing-carry.mjs` and `stored-copies.mjs` need the package `typescript` in the project.
+`ourFolders`, `ACP_BUILD_SETTINGS`. `landing-carry.mjs` and `stored-copies.mjs` need the package `typescript` in the project. The first landing run
+after the copy also records what each test file opened (Vitest 4, Node 22.15); the next one carries by that record. `LANDING_READS=off` before the
+command switches it off; do so when a full round shows a red that a carried file should have shown.
 
 For acp.51 to acp.53 (public 16.7): copy `scripts/framework/` and `scripts/codex-acp/` again. Before the first join, add `repin` to
 `.planning/acp-limits.json` (example: `acp-limits.example.json`). If your self tick calls `left-runs.cjs` beside itself, call

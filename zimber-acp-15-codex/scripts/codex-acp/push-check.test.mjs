@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hitsOf, secretsOf } from './push-check.mjs'
+import { hitsOf, main, secretsOf } from './push-check.mjs'
 
 const made = (p, n) => p + 'a1'.repeat(n)
 test('settings: long secret values are taken, public and short ones are not', () => {
@@ -15,3 +15,4 @@ test('a stored value and a known pattern are both found, and the value is not in
   assert.ok(!hits.join().includes(v))
 })
 test('ordinary text has no hit', () => assert.deepEqual(hitsOf('sk-test eyJ hello AIza', [['K', made('k', 12)]]), []))
+test('nothing between the two ends is no reason to stop', async () => assert.equal(await main(['--from', 'HEAD', '--to', 'HEAD']), 0))

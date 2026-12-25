@@ -160,8 +160,8 @@ keeps the same steps.
    every 30 minutes and acts on its lines, because the script decides when a track is ready and the coordinator only acts:
    - JOIN and NEXT LANDING: `track-train.mjs --start` (the landing branch in the landing tree, the joining tracks merged
      oldest first); `node scripts/codex-acp/landing-carry.mjs --run TIP --part sweep` and `--part beside`, side by side in the
-     background (what is proven unchanged since it last passed is carried, the rest runs; once a week by itself, and before
-     each release with `--full`, everything runs); then the build, the walk and the types; the home branch takes the landing
+     background (what is proven unchanged since it last passed is carried, the rest runs; from acp.59 the proof is what each
+     test file really opened at its last pass; once a week by itself, and before each release with `--full`, everything runs); then the build, the walk and the types; the home branch takes the landing
      branch in the main checkout with `git merge --no-ff`, between gate chains; `track-train.mjs --land-record SHA` with the merge, whose ON lines become the
      owner's notice. The landing's agent tokens get one TOKEN-LEDGER row named after the landing branch.
    - SYNC: `track-train.mjs --sync ID` (the track takes in the home branch: a clean merge or an abort, then its bounded

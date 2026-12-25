@@ -19,7 +19,28 @@ release. action: `FRAMEWORK.md`, What you rewrite yourself.
   values of your own env files (`--env FILE`). It prints the file and the kind, never the value; result ok, exit 0. Not every key has a known
   shape: a clean result covers these shapes and your files, nothing else.
 - `tick-extras.cjs` names a failed heavy run without a later pass again. In 16.6 and 16.7 of this package that list was always empty, because a
-  helper function stood inside the part for a second computer and its error was swallowed.
+  helper function stood inside the part for a second computer and its error was swallowed. A label with a dot is compared rightly there.
+- `left-runs.cjs`: an ended run whose log lies in a scratch folder waits as long as its helper works there (before: it woke the coordinator at
+  once). `LEFT_RUNS_HOME` is the folder for a try-out: it never takes lines off the real list.
+- `references/builder-brief.md`, "When a result is wrong": the full prompt that was sent is read too, and an idea for a big system prompt goes on
+  a list instead of into the prompt.
+- Known and harmless: case q9 of `gate-queue.test.sh` prints a line `gate-slot: ENOENT ... .gate.running.json` at times, from a waiting program
+  that ends after "never started". Every exit code is right; the case is then red for that line alone. Not repaired yet.
+
+## 1.11.2-acp.59 (2026-12-25; public Zimber ACP 16.8)
+
+- `landing-carry.mjs`: a repeat of the landing list runs only the test files whose real reads changed. `read-recorder.cjs`, loaded through
+  NODE_OPTIONS and awake only in Vitest workers, writes down what each test file opened, listed and asked for (exists, stat);
+  `landing-reads.mjs` keeps it beside the greens (`landing-reads-sweep.json`, `landing-reads-beside.json`). While no opened file has other
+  content, no listed folder other names, no asked path came or went and no file of its imports changed, the green goes on.
+- Why: the text of a test says what it COULD read. A test that walks src, or has a helper that does, ran again after every change in src.
+  Measured in the source: the repair of one test file ran 403 files again, 335 of them for that reason alone.
+- No record, so judged by its text as before: a test that starts a program or a thread, loads a native module other than sharp, uses
+  node:wasi or node:sqlite, opens a file outside the tree or one git does not track, or has an import.meta.glob below it. A red has none; a
+  changed .gitattributes counts as no record for all. The recorder is written for Vitest 4 and Node 22.15 or later; older ones leave no record.
+- Measured in the source: of 65 files of that repeat 20 run and 45 are carried, and the 45 are green when they run anyway. The recorder
+  costs 0.4 percent more processor time.
+- The first run only records. Off: `LANDING_READS=off`; use it when a full round shows a red that a carried file should have shown.
 
 ## 1.11.2-acp.58 (2026-12-25; public Zimber ACP 16.8)
 

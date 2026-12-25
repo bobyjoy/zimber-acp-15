@@ -14,6 +14,7 @@ function world(t) {
   mkdirSync(sessions)
   return {
     root: join(dir, 'main'),
+    logs,
     // run TREE NAME: a log in that tree; min: when it ended (null: it still goes)
     run(tree, name, min, exit = '0') {
       const folder = join(dir, tree, '.deploy-temp'), log = join(folder, name + '.log')
@@ -23,7 +24,7 @@ function world(t) {
     },
     // helper SESSION TREE: a transcript that names the tree, last written that many minutes ago
     helper(session, tree, min) {
-      const folder = join(sessions, session, 'subagents'), f = join(folder, tree + '.jsonl')
+      const folder = join(sessions, session, 'subagents'), f = join(folder, tree.replace(/\W/g, '-') + '.jsonl')
       mkdirSync(folder, { recursive: true }); writeFileSync(f, JSON.stringify({ command: 'cd C:\\' + tree + '\\src' })); utimesSync(f, ago(min), ago(min))
     },
     // look(others, again): again = the list as the last look left it
@@ -78,4 +79,13 @@ test('more than four ends: four are named and go, the rest are named by the next
 
 test('without a list there is nothing to say', () => {
   assert.equal(leftRuns({ file: join(tmpdir(), 'no-such-left-runs.txt'), sessions: tmpdir(), root: tmpdir() }), '')
+})
+
+test('a log in a scratch folder: quiet while its helper works there, told when no helper names its folder', (t) => {
+  const w = world(t), folder = join(w.root, '..', 'scratch', 'logs', 't68'), log = join(folder, 'part.log')
+  mkdirSync(folder, { recursive: true }); writeFileSync(log, 'x'); writeFileSync(log + '.exit', '1'); utimesSync(log + '.exit', ago(3), ago(3))
+  w.logs.push(log)
+  assert.match(w.look().line, /part\.log exit 1/)
+  w.helper('one', 'logs\\t68', 1)
+  assert.deepEqual(w.look(), { line: '', kept: [log] })
 })
