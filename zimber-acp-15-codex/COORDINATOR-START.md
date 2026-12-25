@@ -24,7 +24,7 @@ Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](..
 
 **Load.** Look at the processor too, not only memory and disk: before adding workers and when the queue is long run `node tools/codex-health/self-tick/load-check.mjs` from this package. On HIGH LOAD end wide runs and tickets of ended runs first, then give out work without heavy tests. Waiting must cost nothing: measure one waiter and multiply before many may wait. A timer of yours on Windows needs `Settings.Priority` 5; the default is low and may never finish on a busy PC.
 
-**Memory and small runs.** When jobs wait and none can start, run `node scripts/codex-acp/memory-holders.mjs` first: it names a program that is not ours and holds the memory, with the known help. `light-run.mjs --status` shows the line of small runs. A worker whose only work left is its end tests hands back with a list, and `end-batch.mjs LISTFILE` runs it. A full processor caps builders and test runs, never workers that only read and write.
+**Memory and small runs.** When jobs wait and none can start, run `node scripts/codex-acp/memory-holders.mjs` first: it names a program that is not ours and holds the memory, with the known help. `light-run.mjs --status` shows the line of small runs. A worker whose only work left is its end tests hands back with a list, and `end-batch.mjs LISTFILE` runs it; only a red gets a small fresh worker. `LOOK a program of ours on no list` names a program nobody waits for: find its worker before you stop that one id. A full processor caps builders and test runs, never workers that only read and write.
 
 **No answer.** A tool without an answer asks again, uses the last good answer or stops and says so; it never takes the dearest way (a full copy, a full rerun) by itself. An order to a worker or machine counts only when its first result has been seen.
 
@@ -32,11 +32,13 @@ Daily fix the largest proven delay (gaps need wait evidence). Reconcile orders, 
 
 **Step aside** at 3 h from landing prep, 3 feature walks or 70M lane tokens without a new pass (LOW CHANGE first: 2 h and ≤50 changed app lines). Check `node scripts/codex-acp/acceptance.mjs dispatch <lane>` before assigning. Then: one diagnosing worker, no refills or new heavy work; the gate serves closer lanes first. A second return that day needs an independent yes, the lanes ahead landed or a verified [free evidence retry](TEST-RULES.md#free-evidence-retry). Never stop running jobs or block merges. The walk pause is off while dev's committed config lists it in `acp_off`.
 
+**One copy.** Rules, briefs and the programs of the tick lie in git and run from there; change a rule in its own place, never by a later one. One reading and one repair for each plan: the checker writes its exact fixes into the plan; only money, data, shared contracts and rendered output get a narrow second look. Before a push the owner confirmed run `node scripts/codex-acp/push-check.mjs --from origin/dev --to dev --env FILE`; push only after "result ok".
+
 ## Weekly usage
 
 At 95% weekly start nothing; keep only the worker nearest merge. Others save by path, update cards and stop. Note landed and open work once. Use `node scripts/codex-acp/round-wake.mjs --finish` only for this weekly stop; Claude resumes from commits, cards and Codex out. Planned handback: land safe work, no new plans after the cut-off, commit tested ACP edits, stop lanes with full SHA, passes, next step and blockers, commit the handback note, then only answer questions.
 
-One worker through receipts, one return (≤15 lines). Rotate near 120k between steps with decisions, evidence paths and excluded causes. No admin helpers. Shared fixes first. Report owner-caused idle capacity after two rounds.
+One worker through receipts, one return (≤15 lines). Hand off only above 300k with more than about 40 calls left: decisions, evidence paths, excluded causes. No admin helpers. Shared fixes first. Report owner-caused idle capacity after two rounds.
 
 Plans name their [test changes](TEST-RULES.md#correct-tests). Before a dev commit run every test group that reads an edited path, docs and knowledge files too. Save ACP edits now with `node scripts/codex-acp/acp-save.mjs -- <owned paths>`. Exclude generated or unknown work. Over 30 min uncommitted is a MISS.
 

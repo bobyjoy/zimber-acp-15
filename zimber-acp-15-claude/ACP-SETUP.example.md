@@ -71,6 +71,26 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
 - Second computer: `node scripts/codex-acp/pretest-list.mjs --tip=BRANCH --since=REF [--whole=api,ui] [--skip=e2e]` lists the test
   files for an early run of the round that lands next (vitest configs named `vitest.NAME.config.ts`).
 
+## Landings that keep their greens, and one copy of the rules (acp.54 to acp.60)
+
+- Landing carry: `node scripts/codex-acp/landing-carry.mjs --dry|--run TIP --part sweep|beside [--lines=3] [--tree=DIR] [--lane=NAME]` from the main
+  checkout. The landing tree is a clean test checkout without env files. A test file whose inputs did not change since it last passed there is
+  carried, the rest runs. Settings: `landingCarry` in `.planning/acp-limits.json` (the head of the script lists them); declare by hand what a
+  package's tests read outside its folder. Everything runs after 7 days, with `--full` and after a changed lock file: use `--full` before each
+  release. Off: `--full` always, or your full sweep.
+- Before a push: `node scripts/codex-acp/push-check.mjs --from origin/dev --to dev --env FILE`, one `--env` for each file with keys. It reads every
+  file version the push would send. Push only after "result ok". Your own providers: add the shape of their keys to `PATTERNS` in the script.
+- Values that stayed old: `node scripts/codex-acp/repin-join.mjs --left=REF` names each file that still holds a value the change renewed elsewhere.
+- Programs of ours on no list: `memory-holders.mjs` prints `LOOK a program of ours on no list: ID since START, WHY: COMMAND`. Your folders:
+  `"ourFolders": ["My App"]` in `.planning/acp-limits.json` (trees beside it, My-App-2, count with it; without the setting the name of your main checkout counts). It never stops one: look at the start and
+  the command, find its helper, and stop that one id only when nobody needs it.
+- Idle hands: `left-runs.cjs` prints LOW LOAD when under 4 helpers write, another chat rests and checked plans need no paid check
+  (`idle-hands.cjs`), at most once in half an hour.
+- A check with a real time limit starts with `light-run.mjs --timed`; every other small run gets less of the processor than the rest.
+- Early check of a walk: when its entry script reads `ACP_WALK_CHECK`, `heavy-detached.cjs` runs its checks before it takes a place in the queue.
+- Build settings: a build's list may hold `NEXT_PUBLIC_` names and those in `ACP_BUILD_SETTINGS` (names with commas between them).
+- One copy: rules, briefs and the programs of the tick lie in git and run from there. `.deploy-temp/tick-watch/` holds only their state.
+
 ## Machines
 
 - Scheduled tasks (Windows): Task Scheduler starts a task at priority 7 unless told otherwise, which is below normal processor
@@ -97,11 +117,12 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
 
 ## Agent hand-off (standard-brief rule 12)
 
-- Hand-off threshold (example): 200k tokens of context (`node scripts/framework/usage.mjs --context`), checked at a plan
-  boundary; past it the next plan goes to a fresh helper started from the progress card; below it keep-warm (`wait-run.mjs`)
-  continues. Set it from your model's measured cost per call: in that project half of the agents' spend was in calls over
-  200k context, and the cost per call more than doubled between about 76k and 315k. A trial, judged after one week against
-  tokens per plan (`.planning/TOKEN-LEDGER.md`); the value before it was 300k.
+- Hand-off threshold (example): 300k tokens of context (`node scripts/framework/usage.mjs --context`). A helper finishes its task in one
+  context, commits and keeps its card after every step, and hands back FRESH-NEEDED only above it and with more than about 40 calls left.
+  A continue after a cold cache (a stopped helper, last turn long ago) keeps its limit of about 150k, because it writes the whole context
+  again. Set the number from your model's measured cost per call: in that project 376 helpers cost 0.09 to 0.10 USD a call whether they
+  ended at 100k or above 300k, reading until the first written line was 30 percent of all cost, and a fresh start cost about 1.2 USD.
+  The context guard speaks at `contextGuard.first` in `.planning/acp-limits.json`: keep it at the same number.
 
 ## Landing and pace (coordinator.md)
 
@@ -208,6 +229,6 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
 - The coordinator's thread: pass its id as an argument, or set `CODEX_COORDINATOR_THREAD` (the top-level thread whose user
   messages start with "ACP wake"). Its data is in `<HOME>/.codex/state_5.sqlite` (threads) and the rollout files.
 - Targets (examples; set your own): weekly pace at most 1.4 points per hour, main chat at most 10M tokens per hour, a quiet
-  round of about 3 steps, helpers under 120k and starting under 60k, at most 4 reads of one file per chat in 30 minutes, a
+  round of about 3 steps, helpers under 300k and starting under 60k, at most 4 reads of one file per chat in 30 minutes, a
   restart size after compaction under 60k.
 - Disk floor: <DISK_FLOOR_GB> GB free on <DRIVE>. RAM: see "Memory and disk" above.

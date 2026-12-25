@@ -1,7 +1,9 @@
 // Small direct test runs outside the heavy queue: at most 3 at once on this PC, one per two cores with much free memory and a processor that is not full, 1 while the queue waits for memory, never into the memory a queued job or a paid live run needs.
-// Usage: node light-run.mjs [--first] [--need-gb=1.5] [--wait-min=60] -- command args...
+// Usage: node light-run.mjs [--first] [--timed] [--need-gb=1.5] [--wait-min=60] -- command args...
 // --first: only for a round of finished plans on its way into the home branch; it goes before the end tests of single plans (measured: a round's
 // record run stood behind 27 of them, and every one of those plans waited for that round).
+// --timed: a check with a real time limit (a picture service that answers within 170 s): it keeps its full share of the processor, and so does a --first run;
+// every other run gets less (calmly).
 //        node light-run.mjs --status   (one line for the self tick: how many run and wait; LOW LOAD when they wait beside free memory)
 // Exit: the command's own code; 75 = it never started (not enough free memory or no place in time); 77 = it gave way to the heavy queue (see watch). Both are neither green nor red.
 // Why: direct test runs of several helpers opened 89 test browsers (7 GB); the memory guard then stopped a paid live run.
@@ -174,10 +176,25 @@ export function learnt(file, key, now = Date.now()) {
 }
 /** Keeps the larger peak of a command; a smaller one takes its place when that one is too old. Whole file or nothing: written beside and renamed. */
 export function learn(file, key, { gb, asked }, now = Date.now()) {
+  keep(file, (all) => { if (!(all[key]?.gb >= gb)) all[key] = { gb: Math.round(gb * 100) / 100, asked, at: new Date(now).toISOString() } }, now)
+}
+function keep(file, edit, now) {
   const all = Object.fromEntries(Object.entries(readPeaks(file)).filter(([, e]) => now - Date.parse(e.at) <= RULE.keepDays * DAY))
-  if (!(all[key]?.gb >= gb)) all[key] = { gb: Math.round(gb * 100) / 100, asked, at: new Date(now).toISOString() }
+  edit(all)
   const beside = `${file}.${process.pid}.tmp`
   try { writeFileSync(beside, `${JSON.stringify(all, null, 1)}\n`); renameSync(beside, file) } catch { try { unlinkSync(beside) } catch { /* never written */ } }
+}
+/** A list of files of one vitest config is a new command each time, so its own record is empty. It asks for what lists of its size held: the
+ * middle of the last five, by config, worker flag and doubling of the file count; without one of its size, the next smaller size.
+ * Why: measured, lists booked at 1.5 GB held 2.8 to 3.1, and the queue's guard stopped two groups that were inside their numbers. 13 lists in
+ * 95 minutes held 1.7 to 4.9 GB on 1.5. The middle, not the largest: too high a number would keep the small line waiting. */
+export const listOf = (cmd) => { const w = queue.partOf?.(cmd); return w && { name: `list ${w.name} ${w.workers ? 'w' + w.workers : 'd'}-`, size: Math.floor(Math.log2(w.files)) } }
+export function listHeld(file, list, now = Date.now()) {
+  for (let n = list.size; n >= 0; n--) { const e = learnt(file, list.name + n, now); if (e) return e }
+}
+export function learnList(file, list, gb, now = Date.now()) {
+  const recent = [...(learnt(file, list.name + list.size, now)?.recent ?? []), Math.round(gb * 100) / 100].slice(-5)
+  keep(file, (all) => { all[list.name + list.size] = { gb: [...recent].sort((a, b) => a - b)[recent.length >> 1], recent, at: new Date(now).toISOString() } }, now)
 }
 /** What the next start asks for. Pure: its own number, or the larger measured one as far as such a run can still start. */
 export const askFor = (own, seen) => Math.max(own, Math.min((seen?.gb ?? 0) * RULE.margin, RULE.maxLearntGb))
@@ -191,6 +208,15 @@ export function named(dir, pid = 0, now = Date.now()) {
   if (!pid) return 0
   try { unlinkSync(file) } catch { /* there was none */ }
   try { writeFileSync(file, String(pid), { flag: 'wx' }); return pid } catch { return 0 }
+}
+
+/** Starts a program below normal priority: Windows hands that on to all it starts, from the first moment. This program itself goes back at once: it watches the memory.
+ * Why: measured, a check of a picture service with its own limit of 170 s was red three times beside small tests on a full processor, each time in another leg. */
+export function calmly(start, { get = os.getPriority, set = os.setPriority } = {}) {
+  const was = get(), low = os.constants.priority.PRIORITY_BELOW_NORMAL
+  if (was >= low) return start()
+  set(0, low)
+  try { return start() } finally { set(0, was) }
 }
 
 /** Gives these programs less processor than others; one that has ended meanwhile is passed over. Returns how many took it. */
@@ -273,9 +299,10 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   const cut = argv.indexOf('--')
   const opts = cut < 0 ? argv : argv.slice(0, cut)
   const cmd = cut < 0 ? [] : argv.slice(cut + 1)
-  let needGb = 1.5, waitMin = 60, first = 0
+  let needGb = 1.5, waitMin = 60, first = 0, timed = false
   for (const o of opts) {
     if (o === '--first') { first = 1; continue }
+    if (o === '--timed') { timed = true; continue }
     const m = /^--(need-gb|wait-min)=(\d+(?:\.\d+)?)$/.exec(o)
     if (!m) { console.error(`light-run: unknown option ${o}`); return 2 }
     if (m[1] === 'need-gb') needGb = Number(m[2]); else waitMin = Number(m[2])
@@ -291,9 +318,9 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   // A folder's second waiting run, while the line is long: it costs memory and gets nowhere sooner than behind the first.
   const folder = sameRun([], process.cwd()), inLineNow = readdirSync(dir).filter((f) => f.endsWith('.wait')).length
   if (!first && inLineNow > RULE.longLine && waitsAlready(dir, '', folder)) { console.error(`light-run: NOT STARTED, ${inLineNow} runs wait and one of them is from this folder: put the rest into one list for end-batch.mjs, or wait for that one; neither green nor red`); return 75 }
-  const peaks = join(dir, 'peaks.json'), key = commandKey(cmd, process.cwd()), own = needGb, seen = learnt(peaks, key)
+  const peaks = join(dir, 'peaks.json'), key = commandKey(cmd, process.cwd()), own = needGb, lot = listOf(cmd), known = learnt(peaks, key), seen = known ?? (lot && listHeld(peaks, lot))
   needGb = askFor(own, seen)
-  if (needGb > own) console.error(`light-run: asks for ${needGb.toFixed(1)} GB, not ${own.toFixed(1)}: this command held ${seen.gb.toFixed(1)} GB on ${seen.at.slice(0, 10)}`)
+  if (needGb > own) console.error(`light-run: asks for ${needGb.toFixed(1)} GB, not ${own.toFixed(1)}: ${known ? 'this command' : 'a list of this size'} held ${seen.gb.toFixed(1)} GB on ${seen.at.slice(0, 10)}`)
   const end = Date.now() + waitMin * 60000, turn = join(dir, `${Date.now()}-${process.pid}.wait`)
   const leave = () => { try { unlinkSync(turn) } catch { /* already gone */ } }
   const pages = drawsPages(cmd, process.cwd())
@@ -315,23 +342,29 @@ export async function main(argv, { home = process.env.LIGHT_RUN_HOME || join(os.
   }
   const aside = join(dir, `long-${process.pid}.txt`)
   let eye, eyes
-  const step = setInterval(() => { if (existsSync(mine) && (first || longPlaces(dir) < RULE.maxLong)) try { renameSync(mine, aside); clearInterval(step); if (!first) eye?.aside() } catch { /* next time */ } }, longMs)
+  const step = setInterval(() => { if (existsSync(mine) && (first || longPlaces(dir) < RULE.maxLong)) try { renameSync(mine, aside); clearInterval(step); if (!first && !timed) eye?.aside() } catch { /* next time */ } }, longMs)
   step.unref()
   try {
     const code = await new Promise((done) => {
       const win = process.platform === 'win32'
       const q = (a) => (/^[\w@%+=:,./\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`)
-      const child = win ? spawn(cmd.map(q).join(' '), { stdio: 'inherit', shell: true, windowsHide: true }) : spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' })
+      const go = () => (win ? spawn(cmd.map(q).join(' '), { stdio: 'inherit', shell: true, windowsHide: true }) : spawn(cmd[0], cmd.slice(1), { stdio: 'inherit' }))
+      const child = first || timed ? go() : calmly(go)
       child.on('error', (e) => { console.error(`light-run: ${e.message}`); done(127) })
       child.on('exit', (code, sig) => done(code ?? (sig ? 143 : 1)))
       // Remembered at once, not at the end: a run that grows too big is often stopped from outside.
       try { appendFileSync(mine, `root ${child.pid}\n`) } catch { /* the other runs do not see this one */ }
-      eye = watch({ root: child.pid, freeGb, list, set, booked: needGb, dir, held: () => slotHolder(join(home, 'gate-slots')), onPeak: (gb) => { if (gb > own) learn(peaks, key, { gb, asked: own }) } })
+      eye = watch({ root: child.pid, freeGb, list, set, booked: needGb, dir, held: () => slotHolder(join(home, 'gate-slots')), onPeak: (gb) => {
+        if (gb > own) learn(peaks, key, { gb, asked: own })
+        // For the queue's guard (heavy-run.cjs overBooked): it lets this run go first when it holds more than it asked for.
+        for (const f of [mine, aside]) if (existsSync(f)) try { appendFileSync(f, `held ${gb.toFixed(2)} GB\n`); break } catch { /* moved just now: the next peak says it */ }
+      } })
       eyes = setInterval(eye.look, watchMs)
       eyes.unref()
     })
     clearInterval(eyes)
     const peak = await eye.end(), gave = eye.gave(), next = askFor(own, { gb: peak }).toFixed(1)
+    if (lot && peak > 0) learnList(peaks, lot, peak)
     if (gave) console.error(`light-run: GAVE WAY to the heavy queue: held ${gave.gb.toFixed(1)} GB, booked ${needGb.toFixed(1)} GB, ${gave.freeGb.toFixed(1)} GB free; neither green nor red; its next start asks for ${next} GB`)
     else if (peak > own) console.error(`light-run: held ${peak.toFixed(1)} GB, its own number is ${own.toFixed(1)}: the next start of this command asks for ${next} GB`)
     return gave ? GAVE_WAY : code

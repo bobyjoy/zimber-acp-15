@@ -70,9 +70,10 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 11. One hand-back, at the end: commits (sha, one line each), gates (each with its command, exit code, counts, log path and
     first failure verbatim), deviations, what was not done and why. An exit 0 or a finished wrapper is not a pass: the counts
     are. Never an interim hand-back: it ends your run.
-12. FRESH-NEEDED: when the coordinator's message says FRESH-NEEDED (your context passed the hand-off threshold in
-    `.planning/ACP-SETUP.md`, checked at a plan boundary), finish the current task, commit the card, and hand back with
-    FRESH-NEEDED as the first line; a fresh helper goes on from the card. A gate job you queued or started is not yours to
+12. FRESH-NEEDED (acp.58): finish the task in one context; commit and keep the card after every step. Hand back FRESH-NEEDED
+    only above the hand-off threshold in `.planning/ACP-SETUP.md` (300k) AND with more than about 40 calls left; never before
+    the first code commit because of size. Then finish the current step, commit the card, and hand back with FRESH-NEEDED as
+    the first line; a fresh helper goes on from the card. A gate job you queued or started is not yours to
     wait for then: write its ticket or label and exit file into the card and hand back; the fresh helper waits for it.
     Below the threshold you stay warm (rule 3). A planner or checker follows the same limit without being told, and names a
     long test run for the executor or the coordinator instead of waiting for it. The

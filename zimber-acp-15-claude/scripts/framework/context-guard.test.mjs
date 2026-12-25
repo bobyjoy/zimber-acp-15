@@ -30,13 +30,14 @@ function helper(dir, { type = 'gsd-executor', limits } = {}) {
   return { file, input, opts, at: (ctx, over = {}) => { fs.appendFileSync(file, call(ctx)); return guard({ ...input, ...over }, opts); } };
 }
 
-test('tells at the first pass of 150k, then once at every further 40k', async () => {
+test('tells at the first pass of 300k, then once at every further 40k', async () => {
   const h = helper(mk()); const told = [];
-  for (const k of [100, 149, 151, 160, 189, 191, 200, 229, 275, 280, 311]) if (await h.at(k * 1000)) told.push(k);
-  assert.deepEqual(told, [151, 191, 275, 311]);
+  for (const k of [200, 299, 301, 310, 339, 341, 350, 379, 425, 430, 461]) if (await h.at(k * 1000)) told.push(k);
+  assert.deepEqual(told, [301, 341, 425, 461]);
   const h2 = helper(mk());
-  const text = await h2.at(163400);
-  assert.match(text, /now 163k tokens; the limit for a helper here is 150k/);
+  const text = await h2.at(313400);
+  assert.match(text, /now 313k tokens; the limit for a helper here is 300k/);
+  assert.match(text, /hand back only if more than about 40 calls are left and your first code commit is made/);
   assert.match(text, /finish the step you are in, commit, write your card, hand back; take no new reads/);
 });
 
@@ -58,19 +59,19 @@ test('limits come from the project, a wrong value falls back, false switches off
   assert.match(await own.at(60000), /helper here is 50k/);
   assert.equal(await helper(mk(), { limits: '{"contextGuard":false}' }).at(300000), null);
   assert.deepEqual(limitsOf([helper(mk(), { limits: '{broken' }).opts.projectDir]), DEFAULTS);
-  assert.equal(levelOf(149999, DEFAULTS), 0); assert.equal(levelOf(150000, DEFAULTS), 1); assert.equal(levelOf(190000, DEFAULTS), 2);
+  assert.equal(levelOf(299999, DEFAULTS), 0); assert.equal(levelOf(300000, DEFAULTS), 1); assert.equal(levelOf(340000, DEFAULTS), 2);
 });
 
 test('a compacted helper is told again; two hooks at once tell once', async () => {
   const h = helper(mk());
-  assert.ok(await h.at(200000));
+  assert.ok(await h.at(350000));
   assert.equal(await h.at(60000), null);
-  assert.ok(await h.at(155000));
+  assert.ok(await h.at(305000));
   const file = path.join(mk(), 'x.txt'); let wins = 0;
   // The other hook appended between our first read and our own line: ours is second, so it stays silent.
   const real = fs.appendFileSync;
-  fs.appendFileSync = (f, d) => { if (f === file) real(f, '1 150001 other\n'); return real(f, d); };
-  try { if (claim(file, 1, 150002, 'mine')) wins++; } finally { fs.appendFileSync = real; }
+  fs.appendFileSync = (f, d) => { if (f === file) real(f, '1 300001 other\n'); return real(f, d); };
+  try { if (claim(file, 1, 300002, 'mine')) wins++; } finally { fs.appendFileSync = real; }
   assert.equal(wins, 0);
 });
 
@@ -88,11 +89,11 @@ const run = (input, dir) => spawnSync(process.execPath, [path.join(HERE, 'contex
   env: { ...process.env, CLAUDE_PROJECT_DIR: dir, TEMP: dir, TMP: dir, TMPDIR: dir } });
 
 test('the script itself: JSON for the model once, then nothing; any fault is silent with exit 0', () => {
-  const dir = mk(); const h = helper(dir); fs.writeFileSync(h.file, call(170000));
+  const dir = mk(); const h = helper(dir); fs.writeFileSync(h.file, call(370000));
   const one = run(JSON.stringify(h.input), dir);
   assert.equal(one.status, 0);
   const out = JSON.parse(one.stdout).hookSpecificOutput;
-  assert.equal(out.hookEventName, 'PostToolUse'); assert.match(out.additionalContext, /170k/);
+  assert.equal(out.hookEventName, 'PostToolUse'); assert.match(out.additionalContext, /370k/);
   for (const bad of [JSON.stringify(h.input), '', 'not json', 'null', JSON.stringify({ ...h.input, agent_id: 'gone' })]) {
     const r = run(bad, dir); assert.equal(r.status, 0); assert.equal(r.stdout, '');
   }

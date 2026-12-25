@@ -10,7 +10,7 @@ The numbers below are one project's measured settings, not rules. Keep yours in 
 
 ## 2. Fresh context
 - One fresh executor per plan (or per 2-3 small plans). It reads the plan, the stream digest and the files it changes. It hands back once, at the end or at a real blocker. It sends no progress messages.
-- Set the agent hand-off point from the model's measured cost per call, and keep it in the setup file (for example 200k of context, past which the cost per call more than doubled). Check it at a plan boundary: past it, the next plan goes to a fresh agent started from the progress card. Never copy the number from another tool.
+- Set the agent hand-off point from the model's measured cost per call, and keep it in the setup file (for example 300k of context). Count what a fresh start costs too: its successor reads everything again. A helper finishes its task in one context and commits after every step; it hands off only past that point and with much work left. Never copy the number from another tool.
 - The coordinator restarts instead of compacting (`/gsd:pause-work`, `/clear`, `/gsd:resume-work`). At each compaction, after each merge round, or once a day at a quiet moment, it writes the stream digest (what is running, what lands next, open questions, the last commit), and a fresh coordinator session starts from that digest.
 
 ## 3. Finish before starting

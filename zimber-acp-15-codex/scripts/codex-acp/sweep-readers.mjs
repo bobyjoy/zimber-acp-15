@@ -323,7 +323,7 @@ const PATH_CALLS=/^(?:path\.(?:posix\.|win32\.)?|posix\.|nodePath\.)?(join|resol
 // (a parameter, a binding or a second declaration of the name makes it unknown). Paths under the root start ROOT_MARK.
 // A named local helper's parameters take the folded arguments of each of its call sites (envs); prefix gives the
 // known folder of a path whose tail is known only at run time (path.join(DIR, name), `${DIR}/${name}.json`).
-function staticValue(file,tree) {
+export function staticValue(file,tree) {
   const consts=new Map(), unknown=new Set(), declared=new Map(), refs=new Map()
   const fileAbs=ROOT_MARK+'/'+file, dirAbs=path.dirname(fileAbs)
   const declare=name=>declared.set(name,(declared.get(name) ?? 0)+1)
@@ -504,7 +504,7 @@ function staticValue(file,tree) {
   return {value,values,prefix:node=>prefix(node)}
 }
 // A folded value as a path in the tree: root-relative, null outside the tree (it never shows in a diff), '' the root.
-function inTree(v) {
+export function inTree(v) {
   let at=(v.startsWith('file://') ? v.slice(7) : v).replaceAll('\\','/')
   if (at===ROOT_MARK || at.startsWith(ROOT_MARK+'/')) at=at.slice(ROOT_MARK.length+1)
   else if (at.startsWith('/') || /^[a-z]:/i.test(at)) return null

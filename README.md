@@ -8,7 +8,7 @@ real software project, plus a small exchange that lets the two AIs review each o
 - **Zimber ACP 15 Codex** (folder `zimber-acp-15-codex/`): for OpenAI Codex. A coordinator plus workers, with rules and scripts.
 - **Exchange** (folder `exchange/`): the Claude-to-Codex review and handover protocol, and the scripts that watch for new notes.
 
-**Current version: 16.7**, tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
+**Current version: 16.8**, tools and rule text on top of 16.0, the first version of the tracks era. What is new: see
 [WHATS-NEW-IN-16.md](WHATS-NEW-IN-16.md); versions 15.0 to 15.6 are in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md). The package
 name, the repository and the folders keep "15"; only the version number moved. The research behind it is in [docs/research-codex-frameworks.md](docs/research-codex-frameworks.md).
 
@@ -33,7 +33,7 @@ Going back to the old way: use tag `v15.6` of this repository.
 | `zimber-acp-15-codex/` | `AGENTS.md`, coordinator card, worker card, test rules (new in 15.3; landing, catch-up and retry rules added in 15.4; lane-card rules in 15.6), topic index, lessons, changelog, version |
 | `zimber-acp-15-codex/checker/` | The Codex-side checker: Codex watches the Claude side on a timer, one hour by default (new in 16.4) |
 | `zimber-acp-15-codex/leads/` | One example lane charter |
-| `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools, landing timeline, step aside, test-group planning, rule saving, lost-job checks, isolated lane sweeps, catch-up sweeps after a dev merge (new in 15.4); the light line for small runs, end runs, memory holders and a progress table (`light-run`, `light-types`, `end-batch`, `memory-holders`, `owner-report`, new in 16.6; both halves use them); join ids, ended runs, big jobs and the early test list (`repin-join`, `left-runs`, `big-jobs`, `pretest-list`, new in 16.7) |
+| `zimber-acp-15-codex/scripts/codex-acp/` | Status, lane admission, round reports, capacity watch, wake and receipt tools, landing timeline, step aside, test-group planning, rule saving, lost-job checks, isolated lane sweeps, catch-up sweeps after a dev merge (new in 15.4); the light line for small runs, end runs, memory holders and a progress table (`light-run`, `light-types`, `end-batch`, `memory-holders`, `owner-report`, new in 16.6; both halves use them); join ids, ended runs, big jobs and the early test list (`repin-join`, `left-runs`, `big-jobs`, `pretest-list`, new in 16.7); landings that keep their greens, the check before a push, programs nobody waits for and idle hands (`landing-carry`, `push-check`, `stray-programs`, `idle-hands`, new in 16.8) |
 | `exchange/` | `PROTOCOL.md` and the inbox/monitor scripts in `exchange/scripts/` |
 | `zimber-acp-15-claude/OPERATING-RULES.md` | One short page of operating rules every Claude session reads (new in 15) |
 | `tools/token-split.mjs` | Measures where Codex tokens went, by purpose and per agent (read-only) |
@@ -76,6 +76,6 @@ Between them
 - Some files mention other project files that are not included (for example `SESSION-COORDINATION.md`). Treat those as examples
   of how the original project was organised.
 - Version strings inside files (for example `1.11.2-acp.15`) are kept from the original project, except `zimber-acp-15-codex/VERSION`,
-  which holds the package version (16.7). "Zimber ACP 15" is the package name.
+  which holds the package version (16.8). "Zimber ACP 15" is the package name.
 - This was extracted from a working project and is shared as-is. It is not a polished product. Read it, copy the parts you like,
   and expect to adapt it.

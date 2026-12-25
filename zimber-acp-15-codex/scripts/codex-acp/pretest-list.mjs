@@ -12,9 +12,11 @@ import {pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 
 const TEST=/\.test\.tsx?$/, SKIP=/^(?:evals|.*-eval)$/ // model runs that cost money
+// Comment lines go first: a config may quote the include of another one in its head, and its files then stood under the wrong group.
 export function includesOf(text) {
-  return [...text.matchAll(/include\s*:\s*\[([\s\S]*?)\]\s*,/g)].flatMap(m=>[...m[1].replace(/^\s*\/\/.*$/gm,'').matchAll(/'([^'\n]+)'/g)].map(x=>x[1]))
+  return [...text.replace(/^\s*\/\/.*$/gm,'').matchAll(/include\s*:\s*\[([\s\S]*?)\]\s*,/g)].flatMap(m=>[...m[1].matchAll(/'([^'\n]+)'/g)].map(x=>x[1]))
 }
+const fileOf=name=>name==='base' ? 'vitest.config.ts' : `vitest.${name}.config.ts`
 // configs: [{name, matches(file)}], files: every test file of the tip, changed: Set, whole: names of configs that run in full.
 export function pretestLines(configs,files,changed,whole=[]) {
   const parts=[new Map(),new Map()]
@@ -24,7 +26,7 @@ export function pretestLines(configs,files,changed,whole=[]) {
     const part=parts[changed.has(file) ? 0 : 1]
     part.set(config.name,[...(part.get(config.name) ?? []),file])
   }
-  return parts.flatMap((part,i)=>[...part].map(([name,list])=>`part${i+1} ${name} :: npx vitest run --config vitest.${name}.config.ts ${list.join(' ')}`))
+  return parts.flatMap((part,i)=>[...part].map(([name,list])=>`part${i+1} ${name} :: npx vitest run --config ${fileOf(name)} ${list.join(' ')}`))
 }
 function main(argv) {
   const arg=name=>argv.find(a=>a.startsWith('--'+name+'='))?.slice(name.length+3)
@@ -32,8 +34,8 @@ function main(argv) {
   if (!tip || !since) { console.error('Expected --tip=BRANCH --since=REF [--whole=api,ui] [--skip=e2e] [--out=FILE]'); return 2 }
   const git=(...a)=>execFileSync('git',a,{encoding:'utf8',maxBuffer:1e8,windowsHide:true}).split('\n').filter(Boolean)
   const match=createRequire(join(process.cwd(),'package.json'))('picomatch'), tree=git('ls-tree','-r','--name-only',tip)
-  const configs=tree.map(f=>f.match(/^vitest\.(.+)\.config\.ts$/)?.[1]).filter(name=>name && !SKIP.test(name) && !skip.includes(name)).map(name=>{
-    const globs=includesOf(git('show',tip+':vitest.'+name+'.config.ts').join('\n')).map(g=>match(g))
+  const configs=tree.map(f=>f==='vitest.config.ts' ? 'base' : f.match(/^vitest\.(.+)\.config\.ts$/)?.[1]).filter(name=>name && !SKIP.test(name) && !skip.includes(name)).map(name=>{
+    const globs=includesOf(git('show',tip+':'+fileOf(name)).join('\n')).map(g=>match(g))
     return {name,matches:file=>globs.some(g=>g(file))}
   })
   const lines=pretestLines(configs,tree.filter(f=>TEST.test(f)),new Set(git('diff','--name-only',since,tip)),(arg('whole') ?? '').split(',').filter(Boolean))

@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const DEFAULTS = { first: 150000, step: 40000, quiet: ['gsd-plan-checker'] };
+export const DEFAULTS = { first: 300000, step: 40000, quiet: ['gsd-plan-checker'] };
 export const stateDir = () => path.join(os.tmpdir(), 'acp-context-guard');
 
 /** The limits of the first folder that has a limits file; null = switched off. A wrong value falls back to its default. */
@@ -32,8 +32,9 @@ export const levelOf = (ctx, { first, step }) => (ctx < first ? 0 : 1 + Math.flo
 export function textFor(ctx, { first }) {
   const k = (n) => `${Math.round(n / 1000)}k`;
   return `Size note from this project's context guard: your context is now ${k(ctx)} tokens; the limit for a helper here is ${k(first)}. ` +
-    'Every further step pays for all of it again, so a fresh helper is cheaper than going on. What the project asks at this size: finish ' +
-    'the step you are in, commit, write your card, hand back; take no new reads. If work is left, the report starts with FRESH-NEEDED.';
+    'What the project asks at this size: hand back only if more than about 40 calls are left and your first code commit is made. Then finish ' +
+    'the step you are in, commit, write your card, hand back; take no new reads; the report starts with FRESH-NEEDED. Otherwise finish ' +
+    'your task here, commit and keep the card after every step.';
 }
 
 /**

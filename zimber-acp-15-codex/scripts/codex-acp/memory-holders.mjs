@@ -12,8 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 // needGb: the smallest queued job (about 2.2) plus the queue's own reserve (4). bigGb: one program that by itself keeps a job from starting.
-// manyGb: the same for many small programs of one name (a normal editor holds about 3 GB in 35 programs). over: a run of ours that holds this much more than it asked for.
-export const RULE = { needGb: 6.5, bigGb: 2.5, manyGb: 4, over: 1.5 }
+// manyGb: the same for many small programs of one name (a normal editor holds 3 to 5 GB in 35 programs, with long chats open). over: a run of ours that holds this much more than it asked for.
+export const RULE = { needGb: 6.5, bigGb: 2.5, manyGb: 4, over: 1.5, editorGb: 5.5 }
 const BROWSER = /^(msedge|chrome|chrome-headless-shell)$/, OUTSIDE = 'a browser outside the line'
 /** What is known to help, by program name. A program without a line here gets the general advice. */
 export const HINTS = {
@@ -30,8 +30,8 @@ export const parse = (text) => text.trim().split(/\r?\n/).filter(Boolean).map((l
 })
 
 /** The program that started p; none when it has ended. A child older than its parent has a parent id that was given to a later program. */
-const parentOf = (byId, p) => { const q = byId.get(p.ppid); return q && q !== p && q.at <= p.at ? q : undefined }
-const byPid = (rows) => new Map(rows.map((r) => [r.pid, r]))
+export const parentOf = (byId, p) => { const q = byId.get(p.ppid); return q && q !== p && q.at <= p.at ? q : undefined }
+export const byPid = (rows) => new Map(rows.map((r) => [r.pid, r]))
 
 /** Pure: every program that root started, itself included, by parent ids only. known keeps the members between two looks (id to start time), so that
  * a browser stays in the tree when the test program that opened it has ended. seen (id to the time a member was last seen) makes it strict: of an ended
@@ -73,7 +73,7 @@ export function verdict({ freeGb, top, rule = RULE }) {
   const size = (t) => (t.count > 1 || t.label ? ` ${t.gb.toFixed(1)} GB in ${t.count} programs` : ` ${t.pid} ${t.gb.toFixed(1)} GB`)
   const say = (t) => name(t) + size(t) + (t.label ? `, asked for ${t.askedGb ? `${t.askedGb.toFixed(1)} GB` : 'an unknown size'}` : t.by ? `, started by node ${t.by}` : t.count > 1 && !t.left ? `, the biggest ${t.pid} ${t.maxGb.toFixed(1)} GB` : '') +
     (t.ended ? `, ${t.ended} have ended and are not cleared yet` : '') + (t.left && t.count > 1 ? ', the program that started them has ended' : '')
-  const alarm = (t) => (t.label ? t.gb >= rule.bigGb && !(t.gb <= rule.over * t.askedGb) : (t.by ? t.gb : t.maxGb ?? t.gb) >= rule.bigGb || t.gb >= rule.manyGb)
+  const alarm = (t) => (t.label ? t.gb >= rule.bigGb && !(t.gb <= rule.over * t.askedGb) : (t.by ? t.gb : t.maxGb ?? t.gb) >= rule.bigGb || t.gb >= (t.name === 'Code' ? rule.editorGb ?? rule.manyGb : rule.manyGb))
   const big = top.filter(alarm), numbers = `memory ${freeGb.toFixed(1)} GB free, biggest: ${[...new Set([...top.slice(0, 3), ...big.slice(0, 3)])].map(say).join('; ')}`
   if (freeGb >= rule.needGb || !big.length) return numbers
   const help = (t) => (t.label ? 'a run of ours over its size: start nothing beside it until it ends, and find out why it grew'
@@ -108,13 +108,13 @@ const LIST = "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,
 const BLOCK = "$n=[uri].Assembly.GetType('Microsoft.Win32.NativeMethods').GetMethod('NtQuerySystemInformation',[Reflection.BindingFlags]'Static,Public,NonPublic');$m=[Runtime.InteropServices.Marshal];" +
   "for($k=4MB;$k -le 64MB;$k*=2){$p=$m::AllocHGlobal([int]$k);$a=@(5,$p,[int]$k,0);if($n.Invoke($null,$a) -eq 0){$b=New-Object byte[] $a[3];$m::Copy($p,$b,0,$b.Length);" +
   "$o=[Console]::OpenStandardOutput();$o.Write([BitConverter]::GetBytes($p.ToInt64()),0,8);$o.Write($b,0,$b.Length);$o.Flush();exit 0};$m::FreeHGlobal($p)};exit 1"
-/** That block as rows like those of parse. Pure (64-bit places of SYSTEM_PROCESS_INFORMATION). */
+/** That block as rows like those of parse, with the processor time in ms (cpu). Pure (64-bit places of SYSTEM_PROCESS_INFORMATION). */
 export function parseRaw(buf) {
   const base = buf.readBigInt64LE(0), d = buf.subarray(8), rows = []
   for (let at = 0, next = 1; next; at += next) {
     const n = (o) => Number(d.readBigInt64LE(at + o)), name = Number(d.readBigInt64LE(at + 64) - base), len = d.readUInt16LE(at + 56)
     next = d.readUInt32LE(at)
-    rows.push({ pid: n(80), ppid: n(88), at: Math.max(0, Math.floor(n(32) / 1e4) - 11644473600000), gb: Math.min(n(200), n(144)) / 2 ** 30, ended: d.readUInt32LE(at + 96) === 0,
+    rows.push({ pid: n(80), ppid: n(88), at: Math.max(0, Math.floor(n(32) / 1e4) - 11644473600000), gb: Math.min(n(200), n(144)) / 2 ** 30, cpu: Math.round((n(40) + n(48)) / 1e4), ended: d.readUInt32LE(at + 96) === 0,
       name: len ? d.toString('utf16le', name, name + len).replace(/\.exe$/i, '') : '' })
   }
   return rows
@@ -130,11 +130,22 @@ export async function readPrograms(question = ask) {
   if (process.platform !== 'win32') return []
   try { return parseRaw(await question(BLOCK)) } catch { return parse((await question(LIST)).toString('utf8')) }
 }
+/** The command lines of these programs: id to text. Asked only by the self tick (stray-programs.mjs): the list above does not hold them. */
+export async function commandsOf(pids, question = ask) {
+  const said = (await question("[Console]::OutputEncoding=[Text.Encoding]::UTF8;$w=@(" + pids.map(Number).join(',') + ");Get-CimInstance Win32_Process -Property ProcessId,CommandLine | " +
+    "Where-Object { $w -contains $_.ProcessId } | ForEach-Object { '{0}|{1}' -f $_.ProcessId,($_.CommandLine -replace '\\s+',' ') }")).toString('utf8')
+  return new Map([...said.matchAll(/^(\d+)\|(.*?)\r?$/gm)].map((m) => [Number(m[1]), m[2]]))
+}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const shared = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', windowsHide: true }).trim()
-    const runs = runsNow({ places: join(process.env.LIGHT_RUN_HOME || join(os.homedir(), '.claude'), 'light-runs'), record: join(dirname(shared), '.planning', 'workstreams', 'dev', 'HEAVY-PAUSES.json') })
-    console.log(verdict({ freeGb: os.freemem() / 2 ** 30, top: holders(await readPrograms(), runs) }))
+    const places = join(process.env.LIGHT_RUN_HOME || join(os.homedir(), '.claude'), 'light-runs')
+    const runs = runsNow({ places, record: join(dirname(shared), '.planning', 'workstreams', 'dev', 'HEAVY-PAUSES.json') }), rows = await readPrograms(), byId = byPid(rows)
+    console.log(verdict({ freeGb: os.freemem() / 2 ** 30, top: holders(rows, runs) }))
+    const { look } = await import('./stray-programs.mjs')
+    let folders = [basename(dirname(shared))]
+    try { folders = JSON.parse(readFileSync(new URL('../../.planning/acp-limits.json', import.meta.url), 'utf8')).ourFolders ?? folders } catch { /* no settings here */ }
+    for (const line of await look({ rows, parentOf: (p) => parentOf(byId, p), runs, file: join(places, 'busy-programs.json'), commandsOf, folders })) console.log(line)
   } catch (e) { console.log(`memory holders: not read (${String(e.message).split('\n')[0].slice(0, 120)})`) }
 }

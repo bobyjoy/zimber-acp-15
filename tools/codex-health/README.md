@@ -15,7 +15,7 @@ cannot lose them.
 | `coord-health.cjs` | The report covers the coordinator's context size and compactions, its reads, loops and polling, and its workers (idle, silent, context). It also covers landings and the time since the last one, how far each lane is behind the base branch, idle capacity on the second PC, free memory and the heavy-job slot, open owner questions, whether rule files are committed, and gaps between turns. Every git call is read only (`--no-optional-locks`). |
 | `speed-check.mjs` | New in 15.2. The speed rules, measured from records: build and walk minutes per lane, a rebuild after a passed build with no app file changed (REUSE MISS), dev merges into lanes that carry no app files, landings and the time since the last one, rule and ACP-script commits since the rules were sent and ACP files left uncommitted, workers and tokens per lane against the step-aside budget, and the heavy-job slot and queue. |
 | `codex-eff.mjs` | Token efficiency for the last 30 minutes, per thread: cache hit %, average and peak context, cache misses, unchanged rereads, repeated identical calls, short waits, outputs over 30 KB and the weekly-usage pace. `coord-health.cjs` runs it. |
-| `tokloops.mjs` | New in 16.3. TOKEN LOOPS: wake rounds (steps, input) apart from owner and note turns, the round report's size as it reaches the chat, the false-alarm count, the restart floor after a compaction, purposes, helpers over 120k and helpers that start full, re-reads, the weekly pace against the lasting pace. Its 4th argument writes `measures.json` for the tracker. |
+| `tokloops.mjs` | New in 16.3. TOKEN LOOPS: wake rounds (steps, input) apart from owner and note turns, the round report's size as it reaches the chat, the false-alarm count, the restart floor after a compaction, purposes, helpers over 300k and helpers that start full, re-reads, the weekly pace against the lasting pace. Its 4th argument writes `measures.json` for the tracker. |
 | `fixwatch.mjs` | New in 16.3. FIX TRACKER: one status per agreed fix (OPEN, IMPROVING, DONE, REGRESSED). DONE means the target was met in 2 checks in a row, counted only on a new 30-minute window. It prints a FIX-CHANGE line when a status changes. Its table of fixes is an example; replace the rows with your own. |
 | `CHECKLIST.md` | New in 16.3. The standing check areas, covered in every report. |
 | `dig/` | New in 16.3 (includes `myturns.mjs`, the monitor session's own cost by turn). Read-only investigation scripts (weekly history, per-call detail, wake rounds, restart floor, helpers); see `dig/README.md`. |
@@ -164,6 +164,8 @@ context limit, worktrees to clean, and the efficiency audit. `stall-guard.mjs` a
 CAPACITY FREE lines; `tick-extras.cjs` says whether a second PC is busy or idle and lists failed heavy runs with no later pass;
 `load-check.mjs` measures the processor and the waiting jobs (HIGH LOAD) and, while the owner has lifted the phase cap, the busy
 helpers (LOW LOAD).
+The programs run from this folder in git, and this is their only copy (`self-tick-in-git.test.mjs`). What they remember lies in
+`.deploy-temp/tick-watch/` of the main checkout: `heavy-classified.json`, your list of failed runs that are understood, `{"RUN-LABEL": "why"}`.
 Settings: `ACP_MAIN_REPO`, `ACP_HOME_BRANCH`, `ACP_EXTRA_TREES`, `ACP_SECOND_PC_LINK`, `ACP_MONITOR_PREFIX`. Run it under
 `scripts/framework/tick-watch.mjs` so the model wakes only on a new line.
 

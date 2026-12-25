@@ -36,7 +36,33 @@
       "layer": "guard",
       "where": "scripts/framework/context-guard.mjs (switch it on: install-context-guard.mjs); references/standard-brief.md, rule 12",
       "since": "2030-01-01T00:00:00Z",
-      "retired": "In the source the cost did not hold: a fresh helper at the limit cost the same. The limit stays in the brief for quality and for waits."
+      "retired": "The size limit cost more than it saved: a call cost the same at 100k and at 300k, and each successor read everything again. See finish-in-one-context."
+    },
+    {
+      "id": "finish-in-one-context",
+      "principle": "A fresh start is not free. Before you cap the size of a helper, measure what a call costs at each size and what a successor pays until its first written line.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "oversizeShare",
+      "measure": 2,
+      "before": 0.1,
+      "target": 0.05,
+      "layer": "rule",
+      "where": "references/standard-brief.md, rule 12; .planning/acp-limits.json, contextGuard",
+      "since": "2030-01-01T00:00:00Z"
+    },
+    {
+      "id": "one-copy-that-runs",
+      "principle": "What steers the work lies in git, in one copy, and runs from there. A second copy that somebody has to renew by hand drifts, and the rule to renew it does not help.",
+      "cause": "Example: write what made it happen in your project.",
+      "evidence": "Example: write your own measurement.",
+      "metric": "wasteShare",
+      "measure": 2,
+      "before": 0.15,
+      "target": 0.06,
+      "layer": "guard",
+      "where": "tools/codex-health/self-tick/self-tick-in-git.test.mjs",
+      "since": "2030-01-01T00:00:00Z"
     },
     {
       "id": "freeze-what-is-tested",

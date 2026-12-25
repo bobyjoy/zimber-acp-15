@@ -228,10 +228,12 @@ plan's verification.
   with the SUMMARY (acp.14: never deleted).
 - Continue or restart: an agent is continued by message only while it is warm (its last turn under 5 minutes ago) or for a
   small follow-up under about 150k context, never in a parallel wave; otherwise a fresh agent reads the card (execute-phase
-  checkpoint_handling step 6). A plan checker is continued by message at any size, never split.
-- Fresh at the hand-off threshold (acp.14 trial; the number is the project's `.planning/ACP-SETUP.md`, checked at a plan
-  boundary): past it (`usage.mjs --context`) the coordinator messages
-  FRESH-NEEDED; the helper finishes its task, commits the card and hands back; a fresh one starts from the card.
+  checkpoint_handling step 6). A plan checker is continued by message at any size, never split. This 150k is not the hand-off
+  threshold below: a continue after a cold cache writes the whole context again, while a running helper only reads it.
+- Fresh at the hand-off threshold (acp.58; the number is the project's `.planning/ACP-SETUP.md`, 300k): a helper finishes its
+  task in one context and commits and keeps its card after every step. It hands back FRESH-NEEDED only past the threshold
+  (`usage.mjs --context`) AND with more than about 40 calls left, never before its first code commit because of size; a fresh
+  one starts from the card.
 - A lane run (acp.8): one executor may run 2-3 consecutive plans of one lane, each with its own card, END gate, SUMMARY and
   metadata commit; the next 2-3 go to a fresh executor that reads the card and the SUMMARYs before it (execute-phase, Lane runs).
 - A file over about 1,500 lines: `node scripts/framework/outline.mjs FILE` first (one line per function, class,

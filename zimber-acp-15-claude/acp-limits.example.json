@@ -3,7 +3,7 @@
   "testRows": ".deploy-temp/heavy-completions",
   "checkReports": null,
   "contextGuard": {
-    "first": 150000,
+    "first": 300000,
     "step": 40000,
     "quiet": [
       "gsd-plan-checker"
@@ -24,6 +24,30 @@
     "gates": "^phase-gate\\.\\d+\\.test\\.ts$",
     "generated": [
       "generated-list"
+    ]
+  },
+  "ourFolders": [
+    "My App"
+  ],
+  "landingCarry": {
+    "sweep": [
+      "bug-fixes"
+    ],
+    "always": [
+      "scripts/__tests__/e2e-rows.test.mjs"
+    ],
+    "portions": [
+      "drawing"
+    ],
+    "packages": [
+      {
+        "dir": "service-a",
+        "atOnce": 2,
+        "files": [],
+        "folders": [
+          "fixtures/pages/"
+        ]
+      }
     ]
   },
   "limits": {}

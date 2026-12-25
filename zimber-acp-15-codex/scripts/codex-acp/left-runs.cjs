@@ -1,5 +1,5 @@
 // Names the runs started with "light-run.mjs --leave=LOG" that have ended and that nobody has read, for the self tick.
-//   node scripts/codex-acp/left-runs.cjs   one LOOK line, or nothing
+//   node scripts/codex-acp/left-runs.cjs   one LOOK line, or nothing; then the line of idle-hands.cjs, so that the tick needs no step more
 // ~/.claude/light-runs/left.txt holds one log path a line; a run has ended when LOG.exit is there. An end is told ONCE and its line goes with
 // that: the list is the only memory, so no watcher, restart or newer copy of this file can tell it again (the watcher compares whole
 // lines, so a line of four ends was new each time one of them came or went). At most 4 are named; the rest wait for the next look.
@@ -67,5 +67,6 @@ if (require.main === module) {
   try { others = JSON.parse(fs.readFileSync(path.join(root, '.planning/acp-limits.json'), 'utf8')).leftRunsOthers } catch { /* no settings: every run is told */ }
   const line = leftRuns({ file: process.env.LEFT_RUNS_FILE || path.join(home, 'light-runs', 'left.txt'), sessions: path.join(home, 'projects', root.replace(/[^A-Za-z0-9]/g, '-')), others, root })
   if (line) console.log(line)
+  try { const idle = require('./idle-hands.cjs').here(root); if (idle) console.log(idle) } catch (e) { console.log('idle-hands: ' + e.message) }
 }
 module.exports = { leftRuns }

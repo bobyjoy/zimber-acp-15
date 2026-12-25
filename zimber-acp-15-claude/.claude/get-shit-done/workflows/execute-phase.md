@@ -299,10 +299,11 @@ Execute each wave in sequence. Autonomous plans within a wave run in parallel.
    **Fresh helper at the hand-off threshold (acp.14 trial; the number: `.planning/ACP-SETUP.md`):** at each plan boundary (a
    lane run's next plan included) a helper's size is `node scripts/framework/usage.mjs --context <its transcript,
    agent-ID.jsonl, or a background helper's task-output file, <id>.output (acp.13)>` (the turn and cache-read totals are
-   cumulative, never the size). Past the threshold, message it
+   cumulative, never the size). Past the threshold, with more than about 40 calls left and a first code commit made, message it
    FRESH-NEEDED: it finishes its current task, commits the card and hands back; a fresh helper starts from the card and the
    remaining tasks. A helper idle over 5 minutes with more than about 150,000 tokens is never continued by message: a fresh
-   one starts from the card. A plan checker is continued by message at any size, never split.
+   one starts from the card (lower than the hand-off threshold, because a cold continue writes the whole context again).
+   A plan checker is continued by message at any size, never split.
 
 2. **Read files and spawn all autonomous agents in wave simultaneously:**
 

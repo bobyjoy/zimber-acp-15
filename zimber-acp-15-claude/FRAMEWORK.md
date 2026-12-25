@@ -234,6 +234,12 @@ Then one commit naming the six paths (`git commit -m MSG -- PATHS`), so the fram
 ### What you rewrite yourself
 
 New rules apply to plans written after the re-pull; in-flight plans are grandfathered unless the changelog's action says rewrite. The action phrase per change in `CHANGELOG-ACP.md` (none, re-pull only, rewrite WHAT) is the authority.
+For acp.54 to acp.60 (public 16.8): copy `scripts/framework/`, `scripts/codex-acp/`, `.claude/get-shit-done/` and `tools/codex-health/` again. Set
+`contextGuard.first` in `.planning/acp-limits.json` to 300000. Run the self tick from its folder in git and delete any second copy; keep only its
+state (`heavy-classified.json`, the log) in `.deploy-temp/tick-watch/`. Copy `references/builder-brief.md` with the rest and name it in the brief of
+every helper that builds a plan; <MAIN> in it is your main checkout. Optional settings (`ACP-SETUP.example.md` says what each does): `landingCarry`,
+`ourFolders`, `ACP_BUILD_SETTINGS`. `landing-carry.mjs` and `stored-copies.mjs` need the package `typescript` in the project.
+
 For acp.51 to acp.53 (public 16.7): copy `scripts/framework/` and `scripts/codex-acp/` again. Before the first join, add `repin` to
 `.planning/acp-limits.json` (example: `acp-limits.example.json`). If your self tick calls `left-runs.cjs` beside itself, call
 `scripts/codex-acp/left-runs.cjs` instead. Optional: `ACP_PAGE_JOBS`, `jobKinds`, `leftRunsOthers`; `ACP-SETUP.example.md` says what each does.
@@ -285,11 +291,11 @@ Each trial is kept only if the measured cost drops; otherwise the rule before it
   every session's standard wait on a helper's own background run (`references/standard-brief.md` rule 3), with no trial
   words in any brief.
 - The acp.13 features: the trial of the next 6 delivered plans (Switching a feature off, below).
-- Agent hand-off at 200k context (acp.14, adapting the Codex side's hand-off rule; from 2026-12-17): a helper past the threshold in
-  `.planning/ACP-SETUP.md`, checked at a plan boundary, gets FRESH-NEEDED and a fresh one starts from its card; keep-warm
-  continues below it. Why: the source project's token audit found half of all agent spend in calls over 200k context,
-  and the cost per call more than doubled between about 76k and 315k. Judged after one week against tokens per plan
-  (`.planning/TOKEN-LEDGER.md`); if tokens per plan do not drop, the threshold goes back to 300k.
+- Agent hand-off at 300k context (acp.58; 200k from acp.14 until then): a helper finishes its task in one context and hands back
+  FRESH-NEEDED only past the threshold in `.planning/ACP-SETUP.md` and with more than about 40 calls left, never before its first
+  code commit because of size; a continue after a cold cache keeps its limit of about 150k. Why: measured over 36 hours in the
+  source project, the cost per call hardly moved with the size, while each successor paid its reading again. Judged by the cost
+  until the first written line and the number of hand-offs (`node scripts/framework/efficiency.mjs`, the HANDOFFS line).
 - Earlier compaction (the side project A session first): a coordinating session may set `"autoCompactWindow": 400000` in its own
   worktree's `.claude/settings.local.json` (a Claude Code setting, also `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; 1M-context models
   already compact near 400K by default). First measure whether the session really runs past 400K
@@ -308,7 +314,8 @@ Each trial is kept only if the measured cost drops; otherwise the rule before it
   the owner's word or on the trial's verdict; other branches take it by a merge of dev; deleting the name switches it on.
 - The gate queue: `GATE_SLOTS_OFF=1` in a run's environment makes `gate-slot.sh` run the command at once, with no slot.
 - The acp.14 tools (heavy-detached, sweep-catchup and sweep-readers, sweep-plan, landing-time): each has its off line in
-  `.planning/ACP-SETUP.md`; the 200k hand-off goes back to 300k by changing that one number on dev.
+  `.planning/ACP-SETUP.md`; the 300k hand-off goes back to 200k by changing that number there and `contextGuard`
+  in `.planning/acp-limits.json` on dev.
 - Tracks (acp.16): each tool's off line is in `.planning/ACP-SETUP.md` (remove home from the cards and land lanes into dev as
   in acp.15). The whole version: this package's tag v15.6, the last version of the old landing architecture.
 - The wait (`wait-run.mjs`, standard-brief rule 3) was measured and kept (Trials); dropping it is a change to that rule on dev.

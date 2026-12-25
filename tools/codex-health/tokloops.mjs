@@ -1,7 +1,7 @@
 // Read-only TOKEN LOOPS block for the 30-minute check (monitor kit v7). node tokloops.mjs [minutes=30] [coordinatorThreadIdPrefix] [measures.json]
 // The coordinator's thread id (or its first characters) comes from the 2nd argument or CODEX_COORDINATOR_THREAD.
 // Prints: totals and cost mix, weekly pace and ETA, coordinator rounds (trigger, steps, M), restart floor, coordinator purposes,
-// helpers over 120k and their re-reads, top-level threads that are not the coordinator.
+// helpers over 300k and their re-reads, top-level threads that are not the coordinator.
 import { DatabaseSync } from 'node:sqlite'
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import readline from 'node:readline'
 const MIN = +(process.argv[2] || 30), COORD = process.argv[3] || process.env.CODEX_COORDINATOR_THREAD || '', JSON_OUT = process.argv[4] || ''
@@ -64,18 +64,18 @@ for (const { t, isChild, isCoord } of lines.sort((a, b) => b.t.inp - a.t.inp)) {
     console.log('  PURPOSES: ' + Object.entries(t.purp).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => `${k} ${v[0]}st ${M(v[1])}`).join(', '))
     const rr = Object.entries(t.reads).filter(([, c]) => c > 2).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([f, c]) => f + ' x' + c).join(', '); if (rr) console.log('  re-reads >2: ' + rr)
   } else if (isChild) {
-    if (t.peak > 120000) { OVER.push(t.nick + ' ' + Math.round(t.peak / 1000) + 'k') } { const rr5 = Object.entries(t.reads).filter(([, c]) => c >= 5); if (rr5.length) HRR.push(t.nick + ': ' + rr5.map(([f, c]) => f + ' x' + c).join(', ')) } const rr = Object.entries(t.reads).filter(([, c]) => c > 2).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, c]) => f + ' x' + c).join(', ')
-    console.log(`  helper ${t.nick.padEnd(18)} ${M(t.inp).padStart(6)} ${String(t.steps).padStart(3)} steps | start ${Math.round((t.first || 0) / 1000)}k peak ${Math.round(t.peak / 1000)}k${t.peak > 120000 ? ' OVER-120k' : ''}${rr ? ' | re-reads ' + rr : ''}`)
+    if (t.peak > 300000) { OVER.push(t.nick + ' ' + Math.round(t.peak / 1000) + 'k') } { const rr5 = Object.entries(t.reads).filter(([, c]) => c >= 5); if (rr5.length) HRR.push(t.nick + ': ' + rr5.map(([f, c]) => f + ' x' + c).join(', ')) } const rr = Object.entries(t.reads).filter(([, c]) => c > 2).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, c]) => f + ' x' + c).join(', ')
+    console.log(`  helper ${t.nick.padEnd(18)} ${M(t.inp).padStart(6)} ${String(t.steps).padStart(3)} steps | start ${Math.round((t.first || 0) / 1000)}k peak ${Math.round(t.peak / 1000)}k${t.peak > 300000 ? ' OVER-300k' : ''}${rr ? ' | re-reads ' + rr : ''}`)
   } else console.log(`OTHER TOP-LEVEL THREAD ${t.nick} ${M(t.inp)} (${Math.round(t.inp / (T.inp || 1) * 100)}%) ${t.steps} steps, peak ${Math.round(t.peak / 1000)}k  <- not the coordinator; same weekly allowance`)
 }
-if (OVER.length) { ALARMS.push('ALARM-TOKENS helpers went over the 120k hand-off size'); DETAIL.push('  helpers over 120k: ' + OVER.join(', ')) }
+if (OVER.length) { ALARMS.push('ALARM-TOKENS helpers went over the 300k hand-off size'); DETAIL.push('  helpers over 300k: ' + OVER.join(', ')) }
 if (HRR.length) { ALARMS.push('ALARM-TOKENS helpers re-read files 5 or more times'); for (const h of HRR) DETAIL.push('  helper 5+ re-reads ' + h) }
 if (JSON_OUT) { const co = lines.find(l => l.isCoord)?.t, hs = lines.filter(l => l.isChild).map(l => l.t), others = lines.filter(l => !l.isChild && !l.isCoord).map(l => l.t)
   const wk = weekly.length ? (() => { const [t1, p1, rs] = weekly.at(-1); const f = weekly.find(x => x[0] >= t1 - 2 * 3600e3) || weekly[0]; return { pct: p1, pace: (p1 - f[1]) / Math.max(0.25, (t1 - f[0]) / 3600e3), lasting: (100 - p1) / ((rs * 1000 - t1) / 3600e3) } })() : null
   const maxRe = t => Math.max(0, ...Object.values(t.reads))
   fs.writeFileSync(JSON_OUT, JSON.stringify({ at: NOW, minutes: MIN, totalPerHour: T.inp / hrs, weekly: wk,
     coord: co ? { perHour: co.inp / hrs, share: co.inp / (T.inp || 1), roundSteps: co.rounds.filter(r => /^ACP wake/.test(r.why)).map(r => r.steps), ownerTurns: co.rounds.filter(r => !/^ACP wake/.test(r.why)).map(r => [r.steps, r.tok]), roundOut: co.roundOut, notArmed: co.notArmed, floor: co.lastFloor ? co.lastFloor[1] : null, maxReread: maxRe(co) } : null,
-    helpers: { n: hs.length, over120: hs.filter(t => t.peak > 120000).map(t => t.nick), startOver60: hs.filter(t => (t.first || 0) > 60000).map(t => t.nick), maxReread: Math.max(0, ...hs.map(maxRe)) },
+    helpers: { n: hs.length, over300: hs.filter(t => t.peak > 300000).map(t => t.nick), startOver60: hs.filter(t => (t.first || 0) > 60000).map(t => t.nick), maxReread: Math.max(0, ...hs.map(maxRe)) },
     others: others.map(t => ({ nick: t.nick, share: t.inp / (T.inp || 1), wakeMsgs: t.wakeMsgs })) })) }
 for (const d of DETAIL) console.log(d)
 for (const a of ALARMS) console.log(a.replace(/\d+(\.\d+)?( ?(pts\/h|k|min))?/g, 'N'))

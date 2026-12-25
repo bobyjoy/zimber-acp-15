@@ -9,8 +9,8 @@ const now = Date.now();
 
 // 1. The second PC, if there is one.
 const link = process.env.ACP_SECOND_PC_LINK || path.join(os.homedir(), '.claude', 'second-pc-link');
-if (fs.existsSync(link)) {
 const mt = p => { try { return fs.statSync(p).mtimeMs } catch { return 0 } };
+if (fs.existsSync(link)) {
 const newest = d => { try { return fs.readdirSync(d).map(f => ({ f, t: mt(path.join(d, f)) })).sort((a, b) => b.t - a.t)[0] } catch { return null } };
 const hb = mt(link + '/heartbeat-secondpc.txt');
 const queued = (() => { try { return fs.readdirSync(link + '/jobs').length } catch { return 0 } })();
@@ -29,7 +29,7 @@ else if (queued || waiting) state = 'BUSY: ' + (waiting ? sentBase : queued + ' 
 else {
   const last = Math.max(res ? res.t : 0, sent ? sent.t : 0);
   state = 'IDLE since ' + when(last) + ' (' + hours(now - last) + ')' +
-    (now - last > 30 * 60e3 ? ' -> give it work this round: light suites at an exact SHA, or the next checked light plan (Day rule 4)' +
+    (now - last > 30 * 60e3 ? ' -> give it work this round: light suites at an exact SHA, or the next checked light plan (Day rule 4), else the standing job, an early run of the round that lands next (scripts/codex-acp/pretest-list.mjs). Never set this line aside' +
       // A line that woke once and then stays quiet lets an idle PC sit for hours: a new band every 30 min
       // makes the fingerprint new again, so an idle second PC wakes the coordinator every half hour until it gets work.
       ' [idle band ' + Math.floor((now - last) / (30 * 60e3)) + ']' : '');
@@ -54,11 +54,16 @@ const base = l => String(l || '').replace(/-(r\d+|rerun\d*|retry\d*|red|green)$/
 // 120-02-tsc-end is cleared by 120-02-tsc-plain or -tsc-rec2; a label ending in a commit id by the same label with -r2.
 const strip = l => String(l || '').replace(/-[0-9a-f]{7,40}$/i, '');
 const stem = l => base(strip(l)).replace(/-(end|plain|rec|full|whole|final|check|s|y)$/i, '');
-const same = (a, b) => base(a) === base(b) || new RegExp("^" + strip(b).replace(/[.*+?^${}()|[\]\\]/g, "\\const same = (a, b) => base(a) === base(b) ||") + "[b-z]$", "i").test(strip(a)) || stem(a) === stem(b) || base(strip(a)).startsWith(base(strip(b)) + '-');
+const same = (a, b) => base(a) === base(b) || new RegExp("^" + strip(b).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "[b-z]$", "i").test(strip(a)) || stem(a) === stem(b) || base(strip(a)).startsWith(base(strip(b)) + '-');
 // Still running (no code yet), withdrawn (143), expected reds and triage probes are not unresolved failures.
 // Reds the coordinator already classified (label -> class) are not listed again (coordinator Reviews rule 5).
-let classified = {}; try { classified = JSON.parse(fs.readFileSync(__dirname + "/heavy-classified.json", "utf8")) } catch {}
-const bad = rows.filter(r => typeof r.code === 'number' && r.code !== 0 && r.code !== 143 && !/(^|-)(red|triage)\d*(-|$)/i.test(r.label || "") && !classified[r.label] && !Object.keys(classified).some(k => k.endsWith("*") && String(r.label || "").startsWith(k.slice(0, -1))))
+let classified = {}; try { classified = JSON.parse(fs.readFileSync(path.join(process.env.ACP_MAIN_REPO || process.cwd(), '.deploy-temp', 'tick-watch', 'heavy-classified.json'), 'utf8')) } catch { /* no list yet: every failure is new */ }
+// The list lies with the tick's state in .deploy-temp/tick-watch, not beside this script. A red row belongs to the helper that ran it. It wakes the coordinator only when the lane then went quiet: nothing of
+// that lane was queued, started or finished for 30 minutes, and none of its rows passed after the red one.
+const QUIET = 30 * 60e3;
+const touched = r => Math.max(...[r.queuedAt, r.admittedAt, r.endedAt].map(t => Date.parse(t) || 0));
+const inHand = r => rows.some(o => o.lane === r.lane && (now - touched(o) < QUIET || (o.code === 0 && end(o) > end(r))));
+const bad = rows.filter(r => typeof r.code === 'number' && r.code !== 0 && r.code !== 143 && !inHand(r) && !/(^|-)(red|triage)\d*(-|$)/i.test(r.label || "") && !classified[r.label] && !Object.keys(classified).some(k => k.endsWith("*") && String(r.label || "").startsWith(k.slice(0, -1))))
   .filter(r => !rows.some(o => o.code === 0 && same(o.label, r.label) && end(o) > end(r)));
 console.log('-- heavy runs failed or refused (6 h) with no later pass: ' + (bad.length ? '' : 'none'));
 const seenRed = new Set();

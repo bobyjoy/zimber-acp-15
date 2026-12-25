@@ -10,6 +10,49 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.8 (25 December 2026)
+
+A landing runs only the tests that can have changed, helpers finish what they start, and the rules and tick programs live in git in one
+copy. The Claude half moves to `1.11.2-acp.60`, the Codex half to `1.11.2-acp.60-codex`.
+
+**What was wrong**
+
+- Helpers handed over at 200k (Codex: near 120k) of context to save cost. Measured on 376 helpers, a call costs the same at 100k and at
+  300k, but each successor reads everything again: 30 percent of all cost was reading before the first written line.
+- A repair of a few test files made a landing run over half of all test files again, one group after the other.
+- The programs of the self tick and the builder rules had two copies. Four programs had drifted apart, and nobody saw it.
+- A stopped test could leave a waiting program behind that used a whole core for hours.
+- In this package the self tick never listed failed heavy runs (16.6 and 16.7). It does now, so old failures may show once: write the
+  understood ones into `heavy-classified.json`.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Hand over later | `standard-brief.md` rule 12, `context-guard.mjs`, `WORKER-CARD.md` | Both | A helper finishes in one context; it hands over only above 300k with much work left |
+| Greens are kept | `landing-carry.mjs` (with `carry-select.mjs`, `run-beside.mjs`, `listed-folders.mjs`) | Both | Runs only the test files whose inputs changed since they last passed, three groups at once |
+| Check before a push | `push-check.mjs` | Both | Looks for keys in every file version a push would send; never prints one |
+| One copy in git | `tools/codex-health/self-tick/`, `self-tick-in-git.test.mjs` | Claude | The tick runs from git; a test fails when a program is missing there |
+| Builder rules | `references/builder-brief.md` | Claude | The newest rules for a helper that builds, each one once |
+| Programs nobody waits for | `stray-programs.mjs` | Both | Named in the self tick, never stopped |
+| Idle hands | `idle-hands.cjs` | Both | Says when plans are ready and few helpers work |
+| Values that stayed old | `repin-join.mjs --left=REF` | Both | Names files that still hold a value renewed elsewhere; ids that record history are left alone |
+| A waiting job ends cleanly | `gate-slot.sh` | Both | It no longer hangs when one of its programs is stopped |
+| Small runs are quieter | `light-run.mjs`, `--timed` | Both | They get less of the processor; a check with a real time limit keeps its share |
+| Early refusal | `heavy-detached.cjs` | Both | A walk that would be refused says so before it waits |
+
+**What to do when updating**
+
+1. Copy `scripts/framework/`, `scripts/codex-acp/`, `.claude/get-shit-done/` and `tools/codex-health/` again.
+2. In `.planning/acp-limits.json` set `contextGuard.first` to 300000 and add `ourFolders`.
+3. Start the self tick from `tools/codex-health/self-tick/` and delete a second copy if you have one.
+4. For `landing-carry.mjs` add `landingCarry` (example: `acp-limits.example.json`). Its first run tests everything. The packages
+   `typescript` and `vitest` must be installed in the project.
+5. Before your next push run `push-check.mjs`.
+
+Not shipped, because they are bound to the source project: the track tools, the link to a second computer and the replay of past
+landings in `landing-carry.mjs`. Needs Windows for the memory and process measures, as before.
+
 ## Version 16.7 (24 December 2026)
 
 Joining two rounds costs less, and a look at the running app no longer holds the whole queue. The Claude half moves to

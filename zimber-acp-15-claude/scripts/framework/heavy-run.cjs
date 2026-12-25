@@ -3,8 +3,8 @@
 // The queue orders admission. Each admitted command gets its own live monitor.
 const { spawn, execFileSync } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
-const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync } = require('node:fs')
-const { freemem, tmpdir } = require('node:os')
+const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync, unlinkSync } = require('node:fs')
+const { freemem, homedir, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
 const { nodeRow, partOf, commandHash, withMemory, canStart, drawsPages, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
   require('./heavy-memory.cjs')
@@ -38,6 +38,29 @@ function stopGroup(pid, signal) {
     if (e.code !== 'ESRCH') console.error('gate-slot: check owned job cleanup', pid)
   }
 }
+// Free memory is below the guard's floor. Is it a run of the small line (codex-acp/light-run.mjs) that holds more than it asked for? Then that one gives
+// way: it is named in gives-way.txt, stops its own programs within about 2 s, and our job goes on when memory is back above the floor. Read from
+// files, no list of programs. Why: measured, two groups were stopped inside their numbers, while a list booked at 1.5 GB held 2.8.
+const LIGHT = () => join(process.env.LIGHT_RUN_HOME || join(homedir(), '.claude'), 'light-runs')
+function overBooked(dir = LIGHT(), now = Date.now()) {
+  const file = join(dir, 'gives-way.txt'), living = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
+  try { if (now - statSync(file).mtimeMs < 15000) return Number(readFileSync(file, 'utf8')) } catch { /* nobody is named */ }
+  let worst
+  try {
+    for (const name of readdirSync(dir)) {
+      const pid = Number(/^(?:long-)?(\d+)\.txt$/.exec(name)?.[1])
+      if (!pid) continue
+      const text = readFileSync(join(dir, name), 'utf8'), asked = Number(/^asked ([\d.]+) GB/m.exec(text)?.[1]), held = Number([...text.matchAll(/^held ([\d.]+) GB$/gm)].at(-1)?.[1])
+      if (held > asked && !(worst?.over >= held - asked) && living(pid)) worst = { pid, over: held - asked }
+    }
+    if (!worst) return 0
+    try { unlinkSync(file) } catch { /* there was none */ }
+    writeFileSync(file, String(worst.pid), { flag: 'wx' })
+  } catch { /* a run has just ended, or another guard named one */ }
+  return worst?.pid ?? 0
+}
+// So long the guard waits for that run, and never while a quarter of the floor is gone too.
+const GIVE_WAY_MS = 5000, HARD_SHARE = 0.75
 function run(shell, argv, free = freemem, interval = 250, observe = () => {}, stopGiB = 4, onChild, stats) {
   const win = process.platform === 'win32'
   const env = { ...process.env }
@@ -68,6 +91,7 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
   return new Promise((resolve, reject) => {
     let stopped = false
     let started = !win
+    let low = 0, other = 0
     let escalation
     // Include launcher readiness and the final wait for exit in the longest gap.
     let last = performance.now()
@@ -92,7 +116,12 @@ function run(shell, argv, free = freemem, interval = 250, observe = () => {}, st
           stats.minFreeAt = new Date().toISOString()
         }
       }
-      if (!(available < stopGiB * 1024 ** 3)) return
+      if (!(available < stopGiB * 1024 ** 3)) { low = 0; return }
+      if (!low) {
+        low = Date.now(); other = overBooked()
+        if (other) console.error('gate-slot: free RAM below ' + stopGiB + ' GiB, small run ' + other + ' holds more than it asked for and gives way first')
+      }
+      if (other && available >= stopGiB * HARD_SHARE * 1024 ** 3 && Date.now() - low < GIVE_WAY_MS) return
       stopped = true
       console.error('gate-slot: free RAM below ' + stopGiB + ' GiB, stopping owned job', child.pid)
       if (win) {
@@ -528,7 +557,7 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { main, look, run, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
+module.exports = { main, look, run, overBooked, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
   stageHeap, oneWorker, runStages }
 // The lane-to-tree map comes from the lane cards (heavy-priority.cjs cards, treeOf): lane -> tree number for
 // each main-repository card (no repo field) whose tree is a 3- or 4-digit lane folder (acp-lane-<NNN>, as treeOf

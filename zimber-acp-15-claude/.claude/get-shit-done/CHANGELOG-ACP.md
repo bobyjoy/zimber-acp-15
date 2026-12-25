@@ -5,6 +5,73 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.60 (2026-12-25; public Zimber ACP 16.8)
+
+What steers the work lives in git, in one copy that runs from there. This entry and those below it down to acp.54 came with one public
+release. action: `FRAMEWORK.md`, What you rewrite yourself.
+
+- The self tick runs from its folder in git (here `tools/codex-health/self-tick/`); `.deploy-temp/tick-watch/` of the main checkout holds only
+  its state: the list of understood failures and the log. `self-tick-in-git.test.mjs` fails when a program the tick calls is not in git. Why: in
+  the source the tick ran from a folder outside git beside a copy in git, and four programs had drifted apart although a rule said to copy each change.
+- `references/builder-brief.md`: the newest rules for a helper that builds a plan, each one once. A rule is changed in its own place; no
+  section at the end replaces an older one. Why: the source's text lay outside git and carried six such sections.
+- `push-check.mjs` (with a test) reads every version of every file that a push would send and looks for keys: known shapes of keys and the
+  values of your own env files (`--env FILE`). It prints the file and the kind, never the value; result ok, exit 0. Not every key has a known
+  shape: a clean result covers these shapes and your files, nothing else.
+- `tick-extras.cjs` names a failed heavy run without a later pass again. In 16.6 and 16.7 of this package that list was always empty, because a
+  helper function stood inside the part for a second computer and its error was swallowed.
+
+## 1.11.2-acp.58 (2026-12-25; public Zimber ACP 16.8)
+
+- The hand-off limit of a helper is 300k tokens of context (before: 200k, the context guard speaking from 150k). A helper finishes its task
+  in one context, commits and keeps its card after every step, and hands back FRESH-NEEDED only above 300k and with more than about 40 calls
+  left, never before its first code commit because of size. A continue after a cold cache keeps its limit of about 150k.
+- Why: helpers handed back early and their successors read everything again, some before a line of code. Measured on 376 helpers of 36 hours:
+  a call cost 0.09 to 0.10 USD whether the helper ended at 100k or above 300k, and reading until the first written line was 30 percent of all cost.
+- `efficiency.mjs` prints a HANDOFFS line: hand-backs, the middle cost and context until the first written line, the cost of a later call by
+  end size. `oversizeShare` is counted anew from 300k (`measure: 2`).
+
+## 1.11.2-acp.57 (2026-12-25; public Zimber ACP 16.8)
+
+- `landing-carry.mjs --run` starts 3 groups at once (`--lines=N`, 1 to 9), the longest first; the queue and light-run still decide by memory
+  when each one starts. A group that another command has passed at this tip meanwhile is not run again. A group the memory guard stopped gets one
+  more turn at the end, with one line less. A changed tree makes every group void that ran during it.
+- `repin-join.mjs`: an id that records history is never renewed; the report names it. Signs: its constant is called BEFORE or AFTER, a comment
+  behind or above it opens with "history", a live value stands on the same line, or its list is headed "before and after".
+
+## 1.11.2-acp.56 (2026-12-25; public Zimber ACP 16.8)
+
+- `gate-slot.sh`: a waiting job pauses by a read from a local socket that sends nothing (before: from a pipe of its own, and when one of its
+  programs was ended by force, Git Bash waited for the dead reader for ever; one such waiter held a core for 8.5 hours). A waiter ends (exit 3)
+  when its queue folder or its own programs are gone.
+- `stray-programs.mjs`, printed by `memory-holders.mjs`: names a program of ours that nobody waits for: 0.8 of a core or more for 30 minutes
+  outside every run and job, or its starter and its folder are gone. It never stops one.
+- `light-run.mjs`: a small run and all it starts get less of the processor than others; a landing round (`--first`) and a check with a real time
+  limit (new: `--timed`) keep theirs. Why: a check with a limit of 170 s was red three times beside small tests, 216 s before and 110 s after.
+- `efficiency.mjs`: two walks are one test row only when both name the same list of pages.
+
+## 1.11.2-acp.55 (2026-12-25; public Zimber ACP 16.8)
+
+- `landing-carry.mjs`: after a change of test files only, a file that reads the disk at run time keeps its green when nothing in its text or its
+  helpers can come to a changed path (`listed-folders.mjs` reads which folders it lists). Measured on one repair of seven files: 413 of 2431
+  files ran again instead of 1479. Any product, config or package file in the change: every file that cannot be judged runs.
+- `pretest-list.mjs`: comment lines are left out before the include list is read, and `vitest.config.ts` takes part as "base".
+- A test that asks for the free processor gets a fixed reading, so it is not red on a full computer.
+
+## 1.11.2-acp.54 (2026-12-24; public Zimber ACP 16.8)
+
+- `landing-carry.mjs` is part of this package now: a landing runs only the test files whose inputs changed since each last passed in the landing
+  tree, plus every file nobody can judge. Its settings are `landingCarry` in `.planning/acp-limits.json`. `run-beside.mjs` and
+  `carry-select.mjs` hold what it takes from the source's track tools.
+- `repin-join.mjs --left=REF`, `stored-copies.mjs` and the start of `landing-carry.mjs` name every file that still holds a stored value which a
+  change renewed in another file. Why: a landing found one such line an hour into its tests.
+- `heavy-detached.cjs`: a walk whose entry takes `ACP_WALK_CHECK` makes its checks before it takes a place in the queue; a refusal names the
+  function and line. `ACP_BUILD_SETTINGS` names your own build settings that may stand in a build's list.
+- `heavy-run.cjs`: when free memory falls below the floor and a small run holds more than it asked for, that one is named to give way and the
+  queue's job goes on. A new list of files of one config asks for the middle of the last five lists of its size.
+- `idle-hands.cjs`, printed by `left-runs.cjs`: LOW LOAD while under 4 helpers write, another chat rests and checked plans are ready.
+- `efficiency.mjs`: an open row counts as waiting only while its ticket lies in the queue folder.
+
 ## 1.11.2-acp.53 (2026-12-24; public Zimber ACP 16.7)
 
 Joining two rounds costs less, a walk that buys nothing no longer holds the queue alone, and the source's waste figure was corrected.

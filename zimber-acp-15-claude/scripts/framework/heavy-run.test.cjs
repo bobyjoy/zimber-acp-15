@@ -7,6 +7,8 @@ const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { run, launch, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity } = require('./heavy-run.cjs')
 const { queueOrder } = require('./heavy-priority.cjs')
+process.env.LIGHT_RUN_HOME = mkdtempSync(join(tmpdir(), 'no-light-runs-')) // the small runs of this PC are none of these tests' business
+process.on('exit', () => rmSync(process.env.LIGHT_RUN_HOME, { recursive: true, force: true }))
 const { withMemory: admit, supervise, pauseAlert, jobType, needFor } = require('./heavy-memory.cjs')
 // A synthetic setup (ACP_SOLO_LANES in real use): 701-704 and 711 take their full type check alone, 701-703 also their
 // whole slowest suite, and every lane with a tree its walk build; 9001 is another checkout whose plain tsc run is its full
@@ -713,7 +715,7 @@ test('a build takes its turn only when the job in the other slot has ended, died
 })
 
 // Measured: test:kb booked 4.78 GiB at the head and stood still in 7.4 GiB free; one worker is measured at 2.05.
-test('23 Dec: a vitest job short of memory runs with one worker when its measured one-worker peak fits', async t => {
+test('measured: a vitest job short of memory runs with one worker when its measured one-worker peak fits', async t => {
   const { runStages, oneWorker } = require('./heavy-run.cjs')
   const { jobType } = require('./heavy-memory.cjs')
   const GiB = 1024 ** 3, lines = []
@@ -728,7 +730,8 @@ test('23 Dec: a vitest job short of memory runs with one worker when its measure
   const go = async (stage, peaks, free, { code = 0, used = GiB, peer, gate, until } = {}) => {
     const { root, load } = ledger(t, { peaks: Object.fromEntries(Object.entries(peaks).map(([key, p]) => [key, { label: key, ...(typeof p === 'number' ? { bytes: p*GiB } : p) }])) })
     let ran, seen
-    const run = () => runStages({ root, label: 'one', stages: [stage], types: [jobType(false, stage)], gate, wait: { until }, free: () => free*GiB,
+    // busy: the real processor made the leg with a gate wait on a full PC (need NaN, three times in one night)
+    const run = () => runStages({ root, label: 'one', stages: [stage], types: [jobType(false, stage)], gate, wait: { until, busy: async () => 0 }, free: () => free*GiB,
       disk: { available: () => 100*GiB }, start: (args, observe) => { ran = args; seen = [load().active, ...(load().peers ?? [])].findLast(job => job?.label === 'one'); observe(used); return code } })
     const exit = peer ? await withMemory(root,'peer','test:peer',run,() => 40*GiB,() => '',undefined,{ available: () => 100*GiB }) : await run()
     return { ran, exit, need: seen?.need / GiB, load }
@@ -905,6 +908,27 @@ test('exactly 4 GiB preserves arguments, starts the command and passes its exit 
     () => { samples++; return boundary }, 20)
   assert.ok(samples > 0)
   assert.equal(code, 19)
+})
+
+test('below the floor a small run over its own number goes first, our job goes on; one inside its number, a longer wait or a quarter less stops it as ever', async () => {
+  const dir = join(process.env.LIGHT_RUN_HOME, 'light-runs'), named = join(dir, 'gives-way.txt'), place = join(dir, process.pid + '.txt')
+  mkdirSync(dir, { recursive: true })
+  const go = async (held, free, seconds = 1) => {
+    rmSync(named, { force: true }); writeFileSync(place, 'npx vitest run\nasked 1.5 GB in C:/x\nroot 1\nheld 1.20 GB\nheld ' + held + ' GB\n')
+    let samples = 0; const at = Date.now()
+    const code = await run(shell, ['bash', '-c', 'sleep ' + seconds + '; exit 9'], () => free(++samples), 50)
+    return { code, samples, ms: Date.now() - at, named: existsSync(named) && readFileSync(named, 'utf8') }
+  }
+  const back = n => n < 2 || n > 8 ? boundary : boundary - 1
+  const spared = await go('2.80', back)
+  assert.deepEqual([spared.code, spared.named], [9, String(process.pid)], 'memory came back')
+  const inside = await go('1.40', back)
+  assert.deepEqual([inside.code, inside.samples, inside.named], [125, 2, false])
+  const long = await go('2.80', () => boundary - 1, 20)
+  assert.equal(long.code, 125); assert.ok(long.ms >= 5000 && long.ms < 15000, String(long.ms))
+  const hard = await go('2.80', () => boundary * 0.75 - 1, 20)
+  assert.deepEqual([hard.code, hard.samples], [125, 1])
+  rmSync(dir, { recursive: true, force: true })
 })
 
 test('stop an owned running test below 4 GiB, without touching unrelated processes', async () => {

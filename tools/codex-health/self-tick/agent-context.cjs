@@ -1,4 +1,5 @@
-// Prints the last-call context of every subagent transcript written in the last 40 minutes, flags HANDOFF at 170k and OVER past 200k.
+// Prints the last-call context of every subagent transcript written in the last 40 minutes. Over 300k (the hand-off limit) it says so; OVER, which wakes the
+// coordinator, comes only past 450k: a helper that is about to finish must not wake anybody.
 const fs=require('fs'),path=require('path');
 const root=process.env.ACP_CLAUDE_PROJECTS||path.join(require('os').homedir(),'.claude','projects');const now=Date.now();
 for(const proj of fs.readdirSync(root)){
@@ -9,4 +10,4 @@ for(const proj of fs.readdirSync(root)){
       const L=fs.readFileSync(fp,'utf8').trim().split('\n');let u;
       for(let i=L.length-1;i>=0&&!u;i--){try{const o=JSON.parse(L[i]);u=o.message&&o.message.usage;}catch{}}
       const k=u?Math.round(((u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0))/1000):0;
-      console.log(`   ${k>200?'OVER ':k>=170?'HANDOFF ':''}${proj.replace('c--','')} ${f.replace('agent-','').replace('.jsonl','')} ${k}k (written ${Math.round((now-st.mtimeMs)/60000)} min ago)`);}}}
+      console.log(`   ${k>450?'OVER ':k>=300?'over 300k ':''}${proj.replace('c--','')} ${f.replace('agent-','').replace('.jsonl','')} ${k}k (written ${Math.round((now-st.mtimeMs)/60000)} min ago)`);}}}

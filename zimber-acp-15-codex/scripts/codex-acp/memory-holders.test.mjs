@@ -86,14 +86,14 @@ test('m10: the runs of now come from the places of the small line and from the r
 test('m11: the list comes from one system call; when Windows refuses it, from the older and slower question', async () => {
   // Two programs as Windows writes them: the distance to the next one first, the name as an address inside the same block.
   const row = 304, base = 0x20000000000n, buf = Buffer.alloc(8 + 2 * row), G = 2 ** 30
-  const put = (n, { pid, ppid, at, priv, work, handles, name }) => {
+  const put = (n, { pid, ppid, at, priv, work, handles, name, user = 0, kernel = 0 }) => {
     const o = 8 + n * row, big = (d, v) => buf.writeBigInt64LE(BigInt(v), o + d)
-    buf.writeUInt32LE(n ? 0 : row, o); big(32, at ? (at + 11644473600000) * 1e4 + 6000 : 0); big(80, pid); big(88, ppid); buf.writeUInt32LE(handles, o + 96); big(144, work); big(200, priv)
+    buf.writeUInt32LE(n ? 0 : row, o); big(32, at ? (at + 11644473600000) * 1e4 + 6000 : 0); big(40, user); big(48, kernel); big(80, pid); big(88, ppid); buf.writeUInt32LE(handles, o + 96); big(144, work); big(200, priv)
     if (name) { buf.writeUInt16LE(name.length * 2, o + 56); big(64, base + BigInt(n * row + 256)); buf.write(name, o + 256, 'utf16le') }
   }
   buf.writeBigInt64LE(base, 0)
-  put(0, { pid: 0, ppid: 0, at: 0, priv: 61440, work: 8192, handles: 0 }); put(1, { pid: 13, ppid: 12, at: 1798000000500, priv: 3 * G, work: G / 2, handles: 9, name: 'a.b.exe' })
-  assert.deepEqual(parseRaw(buf)[1], { pid: 13, ppid: 12, at: 1798000000500, gb: 0.5, ended: false, name: 'a.b' })
+  put(0, { pid: 0, ppid: 0, at: 0, priv: 61440, work: 8192, handles: 0 }); put(1, { pid: 13, ppid: 12, at: 1798000000500, priv: 3 * G, work: G / 2, handles: 9, name: 'a.b.exe', user: 25000000, kernel: 5000000 })
+  assert.deepEqual(parseRaw(buf)[1], { pid: 13, ppid: 12, at: 1798000000500, gb: 0.5, cpu: 3000, ended: false, name: 'a.b' })
   assert.deepEqual([parseRaw(buf)[0].at, parseRaw(buf)[0].name], [0, ''])
   const asked = [], ask = async (command) => { asked.push(command); if (asked.length === 1) throw new Error('refused'); return Buffer.from('12|4|1798000000000|1|2|900|x.exe\r\n') }
   assert.deepEqual((await readPrograms(ask)).map((r) => r.pid), process.platform === 'win32' ? [12] : [])

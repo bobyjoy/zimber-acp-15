@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { repin } from './repin-join.mjs'
+import { leftBehind, repin, swapped } from './repin-join.mjs'
 
 const TOOL = fileURLToPath(new URL('./repin-join.mjs', import.meta.url))
 const D = 'src/gates/__tests__/'
@@ -36,7 +36,7 @@ function world(t) {
   git('switch', '-q', 'main'); commit({ 'src/a.ts': a1, 'src/t/pins.test.ts': pins(a1).replace('N = 1', 'N = 2') })
   assert.throws(() => git('merge', '--no-edit', 'other'))
   const read = (p, root = dir) => readFileSync(join(root, p), 'utf8')
-  return { dir, git, read, a0, a1, b0, b1, gen, handoff, pins }
+  return { dir, git, put, read, a0, a1, b0, b1, gen, handoff, pins }
 }
 const files = (root) => readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
   .map((e) => join(e.parentPath, e.name)).sort().map((p) => [p.slice(root.length), readFileSync(p, 'utf8')])
@@ -64,6 +64,16 @@ test('an id that only the other side knew is taken anew, and --generated takes t
   assert.equal(w.read('src/t/gen.test.ts'), `const G = '${id('g1\n')}' /* j1, Was ${id(w.gen).slice(0, 12)} */\n`)
 })
 
+test('an id that an earlier join left behind is found without a --ref', (t) => {
+  const w = world(t)
+  repin({ cwd: w.dir, label: 'j1', writeConflicts: true }); w.git('add', '-A'); w.git('commit', '-qm', 'join 1')
+  // b.ts moved on twice after the join; the pin still holds the id the other side of that join had
+  for (const n of [2, 3]) { writeFileSync(join(w.dir, 'src/b.ts'), `export const b = ${n}\n`); w.git('commit', '-qam', 'x') }
+  writeFileSync(join(w.dir, 'src/t/late.test.ts'), `const B = '${id(w.b1)}'\n`); w.git('add', '-A'); w.git('commit', '-qm', 'x')
+  repin({ cwd: w.dir, label: 'j2' })
+  assert.equal(w.read('src/t/late.test.ts'), `const B = '${id('export const b = 3\n')}' /* j2, Was ${id(w.b1).slice(0, 12)} */\n`)
+})
+
 test('a comment line and a comment keep an id that is out of date', (t) => {
   const w = world(t), text = ` * '${id(w.b0)}'\n// '${id(w.b0)}'\nx() /* '${id(w.b0)}' */\nx() // '${id(w.b0)}'\n`
   writeFileSync(join(w.dir, 'src/t/c.test.ts'), text); w.git('add', 'src/t/c.test.ts')
@@ -77,4 +87,41 @@ test('--dry prints what a run prints and writes nothing', (t) => {
   assert.deepEqual(files(w.dir), before)
   assert.equal(dry, run(TOOL, w.dir, 'j1', '--write-conflicts'))
   assert.match(dry, /phase-gate\.1\.test\.ts <- handoff-x/)
+})
+
+test('a constant that records history keeps its old id and is named; a live pin beside it or under a word about history does not', (t) => {
+  const w = world(t), old = id(w.b0), now = id(w.b1), short = old.slice(0, 12), was = ` /* j1, Was ${short} */`
+  const text = (a, b, note = '') => [
+    `const B_BEFORE_570 = '${old}'`, `const T: Record<string, string> = { B_AFTER_558: '${short}' }`,
+    `const OFF_BEFORE_494 = { 'a.json': 'd6247d5b0f30', 'b.json': '${old}' }`,
+    `const D1 = { line: 1, hook: "if (a === 'plain')", blob: '${short}', live: '${b}'${note} } // Was: live '${short}'`,
+    '  // dev, before and after', `  '7740bec7ac91324dbde76139a1fae531d849cff1',`, `  '${old}',`,
+    '// history: the file as the first round had it', `const FIRST = '${old}'`, `const SECOND = ['${old}'] // history`,
+    // live pins: words about history, a name on another value, a note that holds "live:"
+    '// WHY: version 1.4.0 and its history line; the bytes before it', `const LIVE = '${a}'${note}`, `const A_BEFORE = 1, B = '${a}'${note}`, `const K = { K_BEFORE: 1, k: '${a}'${note} }`, `const C = ['x' /* BEFORE_3: 'y' */, '${a}'${note}]`,
+    `const HOT = '${a}'${note} // Was: live: '7740bec7ac91'`, '// the blob after 702-02', `  '${a}'${note},`, ''].join('\n')
+  w.put({ 'src/t/record.test.ts': text(old, short) }); w.git('add', 'src/t/record.test.ts')
+  const kept = [1, 2, 3, 4, 7, 9, 10].map((n) => `history, left: record.test.ts:${n} ${short} (b.ts)`)
+  const dry = run(TOOL, w.dir, 'j1', '--write-conflicts', '--dry'), said = repin({ cwd: w.dir, label: 'j1', writeConflicts: true })
+  assert.equal(w.read('src/t/record.test.ts'), text(now, now.slice(0, 12), was))
+  assert.deepEqual(said.filter((l) => l.startsWith('history')), kept)
+  assert.ok(kept.every((l) => dry.includes(l)) && said.includes('record.test.ts <- b.ts '))
+  // the search for old values does not ask for them either, but it still names a live pin and a hash of another kind
+  const sha = 'ab12'.repeat(16)
+  w.put({ 'src/x/pin.test.ts': `const P = '${old}'\nconst S = '${sha}'\n`, 'src/x/hold.test.ts': `const P_AFTER_1 = '${old}'\nconst S_AFTER_1 = '${sha}'\nconst Q = '${old}'\n` })
+  w.git('add', '-A'); w.git('commit', '-qm', 'x'); w.put({ 'src/x/pin.test.ts': `const P = '${now}'\nconst S = '${'cd34'.repeat(16)}'\n` })
+  assert.deepEqual(leftBehind({ cwd: w.dir, base: 'HEAD' }).filter((l) => l.includes('src/x/')).map((l) => l.split(' ')[1]), ['src/x/hold.test.ts:2', 'src/x/hold.test.ts:3'])
+})
+
+test('a renewed value names every other place that keeps the old one; a "Was" note and a constant of an old state do not count', (t) => {
+  const w = world(t), old = 'ab12'.repeat(16), now = 'cd34'.repeat(16), one = 'src/x/one.test.ts'
+  w.put({ [one]: `const FORM = '${old}'\n`, 'src/x/two.test.ts': `// was '${old}'\nconst A_BEFORE_624 = '${old}'\nconst FORM = '${old}' // the form\n`, 'knowledge/k.json': `{"form": "${old}"}\n` })
+  w.git('add', '-A'); w.git('commit', '-qm', 'the values')
+  assert.deepEqual(leftBehind({ cwd: w.dir, base: 'HEAD' }), [])
+  w.put({ [one]: `const FORM = '${now}' /* Was: '${old}' */\n` })
+  const said = ['LEFT knowledge/k.json:1 ab12ab12ab12 -> cd34cd34cd34', 'LEFT src/x/two.test.ts:3 ab12ab12ab12 -> cd34cd34cd34']
+  assert.deepEqual(leftBehind({ cwd: w.dir, base: 'HEAD' }), said)
+  assert.equal(run(TOOL, w.dir, '--left=HEAD'), said.join('\n') + '\n')
+  assert.ok(said.every((l) => run(TOOL, w.dir, 'j1', '--write-conflicts').includes(l)), 'every run ends with them')
+  assert.equal(swapped(`@@ -1 +0,0 @@\n-const FORM = '${old}'\n`).size, 0, 'a value that only went away has no new one')
 })

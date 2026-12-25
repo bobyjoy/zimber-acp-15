@@ -3,11 +3,12 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+process.env.ACP_BUILD_SETTINGS = 'CLOSED_COPIES'
 const { tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
 const { spawn, spawnSync, execFileSync } = require('node:child_process')
 const { record, register, acknowledge, walkInput, command, gateResult, detach, verifyCheckout, request, startFolder,
-  buildKey, reusableBuild, checkInputs, preflight, refusal, finish } = require('./heavy-detached.cjs')
+  buildKey, reusableBuild, checkInputs, preflight, refusal, finish, walkCheck } = require('./heavy-detached.cjs')
 const base = { label: '617-generate', mode: 'generate', lane: '617', sha: '0a1b2c3d4e' }
 
 function isolated(t) {
@@ -537,3 +538,141 @@ test('a waiting walk build keeps its label and lets a job that fits pass it',
     .map(n => JSON.parse(fs.readFileSync(path.join(receipts, n), 'utf8'))).find(r => r.label === label)
   assert.match(row.reason, /--wait-until \S+ passed$/)
 })
+
+test('--list names the looks of a walk in the walk\'s own line; only for walk, one plain name (measured: a setting before the command was lost)', t => {
+  const { job } = isolated(t)
+  const line = list => {
+    const file = path.join(job.evidence, 'walk.stdin')
+    fs.rmSync(file, { force: true })
+    const fd = walkInput({ ...job, mode: 'walk', extra: 'scripts/test.mjs', ...(list && { list }) })
+    fs.closeSync(fd)
+    return fs.readFileSync(file, 'utf8')
+  }
+  assert.match(line('691'), /^if ACP_WALK_LIST=691 node scripts\/test\.mjs <\/dev\/null; then /)
+  assert.match(line(), /^if node scripts\/test\.mjs /)
+  for (const bad of ['--list=', '--list=6 1', '--list=$(x)', '--list=a;b'])
+    assert.throws(() => request(['walk', '9700', 'a'.repeat(40), 'C:/x', 'C:/y', '3712', '8712', 'scripts/a.mjs', bad]))
+  assert.throws(() => request(['types', '9700', 'a'.repeat(40), 'C:/x', 'C:/y', '3712', '8712', '--list=691']), e => /--list: only for walk/.test(e.hint))
+})
+
+test('--set and --preload: names, values and modes are checked; without them the request and the start are as before', t => {
+  const { preloadOf, addSettings } = require('./heavy-detached.cjs')
+  t.mock.method(fs.realpathSync, 'native', file => path.resolve(file))
+  const cwd = path.join(process.env.ACP_LANE_PARENT || path.resolve(__dirname, '../../..'), 'acp-lane-999')
+  const args = mode => [mode, '999', '4b2a70e2c0', cwd, path.join(cwd, '.deploy-temp', 'e'), '3111', '8111',
+    ...(mode === 'walk' ? ['scripts/a.mjs'] : [])]
+  const plain = request(args('walk-build'))
+  assert.ok(!('set' in plain) && !('preload' in plain))
+  const env = { NODE_OPTIONS: '--max-old-space-size=12288', A: '1' }
+  assert.deepEqual(addSettings(plain, { ...env }), env)
+  const given = ['--set=NEXT_PUBLIC_PRIVATE_FILES=on', '--set=CLOSED_COPIES=C:/x/copies.json']
+  for (const mode of ['walk-build', 'walk']) {
+    const job = request([...args(mode), ...given])
+    assert.deepEqual(job.set, { CLOSED_COPIES: 'C:/x/copies.json', NEXT_PUBLIC_PRIVATE_FILES: 'on' })
+    assert.equal(addSettings(job, {}).NEXT_PUBLIC_PRIVATE_FILES, 'on')
+    assert.deepEqual(command({ ...job, label: 'l' }), command({ ...request(args(mode)), label: 'l' }))
+  }
+  const refused = (bad, said, mode = 'walk-build') => assert.throws(() => request([...args(mode), ...bad]),
+    e => said.test(e.hint), bad.join(' '))
+  refused(['--set=NODE_OPTIONS=x'], /only NEXT_PUBLIC_/)
+  refused(['--set=SUPABASE_SERVICE_ROLE_KEY=x'], /only NEXT_PUBLIC_/)
+  refused(['--set=NEXT_PUBLIC_x=1'], /--set=NAME=VALUE/)
+  refused(['--set=NEXT_PUBLIC_A='], /--set=NAME=VALUE/)
+  refused(['--set=NEXT_PUBLIC_APP_URL=http://localhost:1'], /sets it itself/)
+  refused([given[0], given[0]], /named twice/)
+  for (const value of ['a"b', 'a\nb', 'C:\\x\\']) refused(['--set=NEXT_PUBLIC_A=' + value], /without quotes/)
+  for (const value of ['sk-abcdefghijklmnop123456', 'eyJabcdefghijklmnopqrstuvwxyz', 'https://x.example/?token=abc'])
+    assert.throws(() => request([...args('walk-build'), '--set=NEXT_PUBLIC_A=' + value]),
+      e => /looks like a key/.test(e.hint) && !e.hint.includes(value))
+  for (const mode of ['build', 'types']) refused([given[0]], /only for walk-build and walk/, mode)
+  refused(['--preload=a.cjs', '--preload=b.cjs'], /one file/)
+  assert.equal(typeof preloadOf, 'function')
+})
+
+test('--preload is a committed .cjs of the tree and is added to what NODE_OPTIONS holds, for a walk only to the app', t => {
+  const { preloadOf, addSettings } = require('./heavy-detached.cjs')
+  const { job: { cwd }, git, write } = laneCheckout(t)
+  write('scripts/closed.cjs', '')
+  write('scripts/esm.mjs', '')
+  git('add', '--', 'scripts')
+  const no = name => assert.throws(() => preloadOf(cwd, name), e => /not a \.cjs file committed in the tree/.test(e.hint), name)
+  no('scripts/closed.cjs')
+  git('commit', '-qm', 'preload', '--', 'scripts')
+  write('scripts/untracked.cjs', '')
+  const real = fs.realpathSync.native(cwd)
+  assert.equal(preloadOf(real, 'scripts/closed.cjs'), 'scripts/closed.cjs')
+  assert.equal(preloadOf(real, path.join(real, 'scripts', 'closed.cjs')), 'scripts/closed.cjs')
+  for (const bad of ['scripts/untracked.cjs', 'scripts/esm.mjs', 'scripts/none.cjs', '../closed.cjs', __filename]) no(bad)
+  const at = { cwd: 'C:\\acp-lane-999', preload: 'scripts/closed.cjs' }
+  const option = '--require C:/acp-lane-999/scripts/closed.cjs'
+  assert.equal(addSettings({ ...at, mode: 'walk-build' }, { NODE_OPTIONS: '--max-old-space-size=12288' }).NODE_OPTIONS,
+    '--max-old-space-size=12288 ' + option)
+  const walk = addSettings({ ...at, mode: 'walk' }, { NODE_OPTIONS: '--own', ACP_APP_NODE_OPTIONS: '--before' })
+  assert.deepEqual(walk, { NODE_OPTIONS: '--own', ACP_APP_NODE_OPTIONS: '--before ' + option })
+})
+
+test('a walk names the settings its app build was made with, both ways', async t => {
+  const { sameSettings } = require('./heavy-detached.cjs')
+  const { job: { cwd }, write } = laneCheckout(t)
+  const real = fs.realpathSync.native(cwd)
+  const set = { NEXT_PUBLIC_PRIVATE_FILES: 'on' }, preload = 'scripts/closed.cjs'
+  const plain = { cwd: real, mode: 'walk' }, on = { ...plain, set, preload }
+  const differs = (job, said) => assert.throws(() => sameSettings(job), e => said.test(e.hint))
+  sameSettings(plain) // a build without a record, as before
+  differs(on, /made with none, the walk names --set=NEXT_PUBLIC_PRIVATE_FILES=on --preload=scripts\/closed\.cjs/)
+  const built = settings => {
+    write('.next/BUILD_ID', 'b1')
+    write('.next/acp-walk-build.json', JSON.stringify({ id: 'x', evidence: path.join(real, '.deploy-temp', 'e') }))
+    write('.deploy-temp/e/result.json', JSON.stringify({ id: 'x', buildId: 'b1', ...(settings && { settings }) }))
+  }
+  built()
+  sameSettings(plain)
+  differs(on, /made with none/)
+  built({ set, preload })
+  sameSettings(on)
+  differs(plain, /made with --set=NEXT_PUBLIC_PRIVATE_FILES=on .* the walk names none/)
+  differs({ ...on, set: { NEXT_PUBLIC_PRIVATE_FILES: 'off' } }, /build again/)
+  differs({ ...on, preload: undefined }, /build again/)
+  write('.next/BUILD_ID', 'b2') // another build than the recorded one does not carry its settings
+  differs(on, /made with none/)
+})
+
+test('a passed app build records its settings in its result, and the walk is held to that record', async t => {
+  const { sameSettings } = require('./heavy-detached.cjs')
+  const { job, write } = laneCheckout(t)
+  const destination = path.join(job.cwd, '.deploy-temp', 'markers')
+  fs.mkdirSync(destination, { recursive: true })
+  const set = { NEXT_PUBLIC_PRIVATE_FILES: 'on' }
+  const env = { ...process.env, ...set }
+  Object.assign(job, { mode: 'walk-build', app: '3123', inngest: '8123', set,
+    cwd: fs.realpathSync.native(job.cwd) })
+  job.evidence = path.join(job.cwd, '.deploy-temp', 'result')
+  fs.mkdirSync(job.evidence)
+  job.buildKey = buildKey(job, job.sha, env)
+  for (const file of ['BUILD_ID', 'routes-manifest.json', 'build-manifest.json', 'server/app-paths-manifest.json',
+    'types/validator.ts', 'types/routes.d.ts']) write('.next/' + file, 'content')
+  const marker = await record(job, process.execPath, ['-e', 'process.exitCode=0'], 'ignore', env, destination,
+    path.join(job.cwd, 'no-ledger'))
+  assert.equal(marker.code, 0)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json'))).settings, { set })
+  sameSettings({ ...job, mode: 'walk' })
+  assert.throws(() => sameSettings({ cwd: job.cwd, mode: 'walk' }), e => /the walk names none/.test(e.hint))
+})
+
+test('a walk is asked before it queues: a refusal names the place and no value; an entry without its own check is never started for it (measured)', t => {
+  const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), 'walk-check-')))
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(cwd, 'scripts'))
+  const put = (name, text) => fs.writeFileSync(path.join(cwd, 'scripts', name), text)
+  const job = extra => ({ cwd, evidence: cwd, lane: '9702', extra: 'scripts/' + extra })
+  const ran = "import { writeFileSync } from 'node:fs'\nwriteFileSync('ran', '1')\n"
+  put('plain.mjs', ran); put('walk-shared.mjs', 'export {}\n'); put('half.mjs', "// ACP_WALK_CHECK\nawait import('./walk-shared.mjs')\n" + ran)
+  for (const entry of ['plain.mjs', 'half.mjs']) walkCheck(job(entry))
+  assert.equal(fs.existsSync(path.join(cwd, 'ran')), false, 'it would have been a walk outside the queue')
+  put('good.mjs', "if (process.env.ACP_WALK_CHECK !== '1') process.exit(3)\n")
+  walkCheck(job('good.mjs'))
+  put('bad.mjs', "function lanes() { throw new Error('secret-value') }\nif (process.env.ACP_WALK_CHECK) lanes()\n")
+  assert.throws(() => walkCheck(job('bad.mjs')), e => /refuses lane 9702 in .*, lanes in bad\.mjs:1\. It never took/.test(e.hint) && !e.hint.includes('secret'))
+  assert.match(fs.readFileSync(path.join(cwd, 'start-check.log'), 'utf8'), /secret-value[^]*exit 1/)
+})
+

@@ -30,7 +30,7 @@ export const DEFAULTS = {
   looks: '^(?:cd|echo|sleep|cat|tail|head|grep|sed|wc|ls|date|cut|tr|sort|uniq|awk|export|\\w+=\\S*|true|for|do|done|until|while|if|then|else|fi|test|break|\\[|node\\s.*(?:wait-run|light-run\\S*\\s+--status))(?=\\W|$)',
   lookWords: 'wait-run|\\bsleep\\s+\\d|\\.exit\\b|--status',
   lookWork: '(?<!wait-run|light-run)\\.(?:[cm]?[jt]sx?|md|sql|css|ps1)\\b', // a file somebody reads or writes: that step did work
-  helperPeak: 200000, // tokens: a helper past this pays more to go on than a fresh one pays to start
+  helperPeak: 300000, // tokens: the hand-off limit of a helper (acp.58)
   unusual: 1.5, // no fixed limit for a metric: this many times its own usual value is worth a look
   limits: {}, // metric -> number; a project sets only what it has measured
   lessonProof: 2, // audits in a row that prove a lesson
@@ -55,7 +55,7 @@ export const METRICS = {
 /** Metrics that are shown and never raise a finding. */
 export const NOTES = new Set(['oversizeShare']);
 /** A metric whose way of counting changed: its recorded values and its lessons count only with the same number, never against the old ones. */
-export const MEASURE = { wasteShare: 2 }; // 2: without the size limit (it counted every call above it whole: 39% shown, about 9% lost)
+export const MEASURE = { wasteShare: 2, oversizeShare: 2 }; // oversizeShare 2: the size limit went from 200k to 300k; wasteShare 2: without the size limit (it counted every call above it whole: 39% shown, about 9% lost)
 const sameMeasure = (k, given) => (given ?? 1) === (MEASURE[k] ?? 1);
 export const comparable = (row) => ({ ...row, metrics: Object.fromEntries(Object.entries(row.metrics ?? {}).filter(([k]) => sameMeasure(k, row.measure?.[k]))) });
 
@@ -88,11 +88,15 @@ function transcriptFiles(cfg, from, home) {
   return out;
 }
 
+// A written line: an edit, or a command that writes a file or commits. A hand-back counts when its report opens with the word.
+const writes = (u) => /^(Edit|Write)$/.test(u.name) || /git commit|writeFileSync|sed -i|cat > /.test(JSON.stringify(u.input ?? {}));
+const handsBack = (b) => /^\W*FRESH-NEEDED/.test((b.type === 'text' ? b.text : /Handback|SendMessage/.test(b.name) ? b.input?.message : '') ?? '');
+
 /** One transcript: its calls in the window, priced, with the cause of every whole-context re-read. */
 export async function readTranscript(file, from, cfg, tail = 200e6) {
   const size = fs.statSync(file).size;
   const meta = read(file.replace(/\.jsonl$/, '.meta.json'), null);
-  const r = { file, helper: !!meta || /[\\/]subagents[\\/]/.test(file), name: meta?.description || path.basename(file).slice(0, 8), type: meta?.agentType || '', usd: 0, steps: 0, peak: 0, over: 0, waste: 0, cold: [], turns: [], carried: null };
+  const r = { file, helper: !!meta || /[\\/]subagents[\\/]/.test(file), name: meta?.description || path.basename(file).slice(0, 8), type: meta?.agentType || '', usd: 0, steps: 0, peak: 0, over: 0, waste: 0, cold: [], turns: [], carried: null, fresh: false, calls: 0, end: 0, all: 0, first: null };
   const calls = new Map(); const waits = new Map(); let trigger = 'start'; let skills = null; let turn = null;
   const lines = readline.createInterface({ input: fs.createReadStream(file, { start: Math.max(0, size - tail), encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const line of lines) {
@@ -106,6 +110,7 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
       if (trigger !== 'compaction') trigger = tool ? 'tool' : 'message';
     }
     if (o.type !== 'assistant' || !m?.usage) continue;
+    if ((m.content || []).some(handsBack)) r.fresh = true;
     for (const b of m.content || []) if (b.type === 'tool_use' && /wait-run|\bsleep\s+\d{2,}/.test(b.input?.command || '')) waits.set(m.id, new Set([...(waits.get(m.id) || []), b.id]));
     if (!calls.has(m.id)) calls.set(m.id, { t, trigger, turn, skills });
     const c = calls.get(m.id); (c.uses ??= []).push(...(m.content || []).filter((b) => b.type === 'tool_use')); c.u = m.usage; c.end = t; c.model = m.model || ''; trigger = 'tool'; skills = null;
@@ -117,6 +122,8 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
     const writeUsd = ((w - hour) * p[0] * 1.25 + hour * p[0] * 2) / 1e6;
     const usd = writeUsd + ((u.input_tokens || 0) * p[0] + cr * p[1] + (u.output_tokens || 0) * p[2]) / 1e6;
     const ctx = w + cr + (u.input_tokens || 0); let reread = 0;
+    // Over the whole transcript, not only the window: what a helper read before its first written line.
+    r.calls++; r.all += usd; r.end = ctx; if (!r.first && c.uses?.some(writes)) r.first = { call: r.calls, ctx, usd: r.all };
     if (c.t >= from) {
       r.usd += usd; r.steps++; r.peak = Math.max(r.peak, ctx); if (r.helper && ctx > cfg.helperPeak) r.over += usd;
       if (c.turn) { c.turn.usd += usd; c.turn.steps++; }
@@ -136,22 +143,26 @@ export async function readTranscript(file, from, cfg, tail = 200e6) {
   return r;
 }
 
-export function testRows(dir, from, checkLabel = DEFAULTS.checkLabel) {
+export function testRows(dir, from, checkLabel = DEFAULTS.checkLabel, queue = path.join(process.env.GATE_SLOTS_DIR || path.join(os.homedir(), '.claude', 'gate-slots'), 'queue')) {
   if (!dir || !fs.existsSync(dir)) return [];
   const out = [];
   const names = fs.readdirSync(dir); const done = new Set(names); const now = Date.now();
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   for (const f of names) {
-    // A row still open: it waits or runs until now. run stays null, so only the idle-queue meter reads it.
+    // A row still open: it waits or runs until now. run stays null, so only the idle-queue meter reads it. Its ticket lies in the queue folder until it ends:
+    // a living program number alone proves nothing, Windows gives it again (measured: a test dropped the day before "waited" for 30 hours, and the idle share read 39.8% or 8.7% within one minute).
     if (f.endsWith('.gate.running.json') && !done.has(f.replace('.running', ''))) {
       const j = read(path.join(dir, f), {}); const asked = Date.parse(j.queuedAt || ''); const began = Date.parse(j.childAt || '') || null;
+      if (j.ticket && fs.existsSync(queue) && !fs.existsSync(path.join(queue, j.ticket))) continue;
       if (asked && alive(began ? j.monitorPid : j.supervisorPid)) out.push({ label: j.label || f, check: null, key: f, run: null, wait: ((began ?? now) - asked) / 60000, end: now, began, why: j.holds?.at(-1)?.why });
     }
     if (!f.endsWith('.gate.json')) continue;
     let j; try { j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { continue; }
     const end = Date.parse(j.endedAt || ''); if (!(end >= from)) continue;
     const start = Date.parse(j.childAt || '') || 0;
-    out.push({ label: j.label || f, check: new RegExp(checkLabel).exec(j.label || '')?.[1] ?? null, key: (j.label || f).replace(/[0-9a-f]{7,40}/g, '').replace(/-(retry|rerun|r\d+)$/, ''), run: start ? (end - start) / 60000 : null, wait: ((start || end) - Date.parse(j.queuedAt || '')) / 60000, end, why: j.holds?.at(-1)?.why });
+    // Two walks are one row only with the same list of pages (heavy-detached --list, in the walk's own receipt); a walk that names none repeats nothing (acp.56).
+    const walk = /-walk-[0-9a-f]{7,40}-/.test(j.label || ''), list = walk && read(path.join(dir, `${j.parent}.json`), {}).list;
+    out.push({ label: j.label || f, check: new RegExp(checkLabel).exec(j.label || '')?.[1] ?? null, key: walk && !list ? f : (list ? `${list} ` : '') + (j.label || f).replace(/[0-9a-f]{7,40}/g, '').replace(/-(retry|rerun|r\d+)$/, ''), run: start ? (end - start) / 60000 : null, wait: ((start || end) - Date.parse(j.queuedAt || '')) / 60000, end, why: j.holds?.at(-1)?.why });
   }
   return out.sort((a, b) => a.end - b.end);
 }
@@ -257,6 +268,25 @@ export function findings(m, list, history, cfg, rows = [], from = 0) {
   return out;
 }
 
+const BANDS = [0, 100, 150, 200, 250, 300]; // thousands of tokens at the end of a helper
+/** Hand-offs of the helpers with a call in the window, each counted over its whole transcript. A helper of 10 calls or fewer, or
+ *  one that wrote nothing, counts as a hand-back but not in the medians and the sizes. */
+export function handoffs(list) {
+  const all = list.filter((r) => r.helper); const h = all.filter((r) => r.calls > 10 && r.first);
+  const bands = BANDS.map((lo, i) => {
+    const g = h.filter((r) => r.end >= lo * 1000 && r.end < (BANDS[i + 1] ?? Infinity) * 1000);
+    const later = g.reduce((a, r) => a + r.calls - r.first.call, 0);
+    return { from: lo, to: BANDS[i + 1] ?? null, n: g.length, usdPerCall: share(g.reduce((a, r) => a + r.all - r.first.usd, 0), later), fresh: g.filter((r) => r.fresh).length };
+  }).filter((b) => b.n);
+  return { fresh: all.filter((r) => r.fresh).length, helpers: all.length, measured: h.length, firstUsd: median(h.map((r) => r.first.usd)), firstCtx: median(h.map((r) => r.first.ctx)), bands };
+}
+
+export function handoffLine(x) {
+  const until = x.measured ? `until the first written line ${x.firstUsd.toFixed(2)} USD and ${Math.round(x.firstCtx / 1000)}k (middle of ${x.measured})` : 'no helper with a written line to measure';
+  const bands = x.bands.map((b) => `${b.to ? `${b.from}-${b.to}k` : `over ${b.from}k`} ${b.usdPerCall === null ? 'no data' : b.usdPerCall.toFixed(3)} (${b.n}, ${b.fresh} handed back)`).join('; ');
+  return `HANDOFFS ${x.fresh} of ${x.helpers} helpers handed back FRESH-NEEDED; ${until}${bands ? `; USD a later call by end size: ${bands}` : ''}`;
+}
+
 /** The waste share of the last five recorded audits that have it, then this one; empty when none has it. */
 export function wasteTrend(history, now) {
   const past = history.map((h) => h.metrics?.wasteShare).filter((x) => typeof x === 'number').slice(-5);
@@ -307,7 +337,7 @@ export async function audit({ root = process.cwd(), home = os.homedir(), since, 
   const stale = [...new Set(reds.filter((x) => x.stored).map((x) => path.basename(x.file)))];
   if (stale.length) look.push(`outdated stored copies reached a merge check, ${reds.filter((x) => x.stored).length} of ${reds.length} failed tests: ${stale.slice(0, 6).join(', ')}${stale.length > 6 ? ` and ${stale.length - 6} more files` : ''}`);
   const trend = wasteTrend(history, metrics.wasteShare); // before this audit is recorded
-  const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, measure: MEASURE, metrics };
+  const row = { from: new Date(since).toISOString(), at: new Date().toISOString(), usd: +list.reduce((a, r) => a + r.usd, 0).toFixed(2), helpers: list.filter((r) => r.helper).length, measure: MEASURE, metrics, handoffs: handoffs(list) };
   if (record && list.length) { fs.mkdirSync(path.dirname(hist), { recursive: true }); fs.appendFileSync(hist, `${JSON.stringify(row)}\n`); history.push(row); }
   return { ...row, trend, look, lessons: lessons.map((l) => ({ id: l.id, status: judge(l, history, cfg), metric: l.metric, before: l.before, target: l.target, now: metrics[l.metric] ?? null })), lint: lintLessons(lessons) };
 }
@@ -331,6 +361,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`EFFICIENCY ${r.from.slice(0, 16)}Z to ${r.at.slice(11, 16)}Z: ${r.usd} USD at list prices, ${r.helpers} helpers`);
     console.log(Object.entries(r.metrics).map(([k, v]) => `  ${k} ${fmt(v, k)}`).join('\n'));
     if (r.trend) console.log(r.trend);
+    console.log(handoffLine(r.handoffs));
     for (const l of r.look.slice(0, 8)) console.log(`LOOK ${l}`);
     for (const l of r.lessons) console.log(`LESSON ${l.id}: ${l.status} (${l.metric} before ${fmt(l.before, l.metric)}, target ${fmt(l.target, l.metric)}, now ${fmt(l.now, l.metric)})`);
     for (const l of r.lint) console.log(`LINT ${l}`);

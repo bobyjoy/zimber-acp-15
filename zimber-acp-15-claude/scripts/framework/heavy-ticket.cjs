@@ -207,10 +207,10 @@ function takeLook(slots,ticket,poll,measured=true,alive=lives) {
   publish(file,(seconds()-(gone ? poll*2 : 0))+' '+(head || 'none')+' '+(tries && tries+' ')+'.\n')
   for (const name of fs.readdirSync(slots)) if (name.startsWith('look-')) rm(path.join(slots,name))
 }
-// Is the job no longer wanted: a stop (gate-slot.sh leave), its bash gone, or the run that queued it (its list goes too, so that Bash asks Windows
+// Is the job no longer wanted: a stop (gate-slot.sh leave), its bash or this copy's folder gone, or the run that queued it (its list goes too, so that Bash asks Windows
 // itself and withdraws; without a tasklist Bash never does, so that one counts on Windows only)?
 function over(row,slots) {
-  if (fs.existsSync(path.join(__dirname,'stop')) || !exists(row.supervisorPid)) return true
+  if (fs.existsSync(path.join(__dirname,'stop')) || !fs.existsSync(__filename) || !exists(row.supervisorPid)) return true
   const run = process.env.GATE_FOR_PID
   if (process.platform!=='win32' || !/^[1-9]\d*$/.test(run) || exists(Number(run))) return false
   rm(path.join(slots,'look.pids'))

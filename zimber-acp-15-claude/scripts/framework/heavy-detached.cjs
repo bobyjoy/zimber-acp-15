@@ -8,6 +8,11 @@
 // walk takes a tracked scripts/... .sh/.mjs walk entry point (paths relative to the lane).
 // That entry point owns setup and cleanup per the project's local setup guide, within the normal gated shell.
 // walk ... --free-look: a look that buys nothing. It shares the PC with measured tests and an app build; without it a walk runs alone.
+// walk ... --list=NAME: the list of looks (ACP_WALK_LIST, read by your walk script). The walk is a new process of Windows: a setting written
+// before the command never reaches it (measured: the default list ran, with 0 steps, and read as passed).
+// walk-build and walk ... --set=NAME=VALUE (repeatable; NEXT_PUBLIC_* or a name in SET_NAMES, never a key): a setting for the build, the app,
+// the Inngest program and the walk driver. --preload=PATH: a .cjs file committed in the tree, loaded into the build (NODE_OPTIONS) and into
+// the app of a walk (ACP_APP_NODE_OPTIONS). Both stand in the build's record; a walk must name the same ones as its build.
 // Optional last argument except for generate on a full SHA: --protected-input=ACP-<lane>-BUILD-<n>-run@<sha256>
 // Pin the previously verified build.json in that lane's .deploy-temp directory.
 // types takes optional --heap-mib=<2048-12288> (default 12288, the uncapped ceiling) and --part=<k>/<n>
@@ -45,13 +50,70 @@ function atomic(file, data) {
 // hint: what refused the start and what to do, in our own words (the only text of an error that is ever printed or stored).
 function check(ok, hint) { if (!ok) throw Object.assign(Error('Invalid detached run'), hint && { hint }) }
 
+// The only settings besides NEXT_PUBLIC_* a run may be given: none of them holds a key.
+// ACP_BUILD_SETTINGS adds a project's own names, with commas between them.
+const SET_NAMES = (process.env.ACP_BUILD_SETTINGS || '').split(',').filter(Boolean)
+function setting(arg, set) {
+  const [, name, value] = /^--set=([A-Z0-9_]+)=(.+)$/s.exec(arg) ?? []
+  check(name, '--set: --set=NAME=VALUE with a name of capitals, digits and _ and a value that is not empty')
+  check(SET_NAMES.includes(name) || /^NEXT_PUBLIC_[A-Z0-9_]+$/.test(name), '--set=' + name + ': only NEXT_PUBLIC_ names' + (SET_NAMES.length ? ' and ' + SET_NAMES.join(', ') : '; more in ACP_BUILD_SETTINGS'))
+  check(name !== 'NEXT_PUBLIC_APP_URL', '--set=' + name + ': the run sets it itself, from the app port')
+  check(!(name in set), '--set=' + name + ': named twice')
+  check(!/["\r\n]/.test(value) && !value.endsWith('\\'), '--set=' + name + ': a value without quotes, line ends or a last backslash')
+  // the repository's rule for what looks like a key (the handover file's scrub); the value is never printed
+  check(require('./handover.mjs').scrub(value) === value, '--set=' + name + ': the value looks like a key. Keys stay in .env.local')
+  set[name] = value
+}
+// The preload's path inside the tree, with forward slashes: NODE_OPTIONS reads a backslash as an escape.
+function preloadOf(cwd, given) {
+  const full = path.resolve(cwd, given)
+  const name = path.relative(cwd, full).replaceAll('\\', '/')
+  const no = '--preload: ' + given + ' is not a .cjs file committed in the tree ' + cwd
+  check(/^[\w.-]+(\/[\w.-]+)*\.cjs$/.test(name) && !name.startsWith('../') && fs.existsSync(full) && fs.realpathSync.native(full) === full, no)
+  try { execFileSync('git', ['cat-file', '-e', 'HEAD:' + name], { cwd, windowsHide: true, stdio: 'ignore' }) }
+  catch { check(false, no) }
+  return name
+}
+// What a build was given. Undefined without settings, so that a run without them records and starts as before.
+function settingsOf({ set, preload }) {
+  if (set || preload) return { ...(set && { set }), ...(preload && { preload }) }
+}
+function addSettings(job, env) {
+  Object.assign(env, job.set)
+  if (job.preload) {
+    const name = job.mode === 'walk' ? 'ACP_APP_NODE_OPTIONS' : 'NODE_OPTIONS'
+    env[name] = [env[name], '--require ' + job.cwd.replaceAll('\\', '/') + '/' + job.preload].filter(Boolean).join(' ')
+  }
+  return env
+}
+// A page built with a switch on must not be walked as off, nor the other way round: the walk names what its build was given.
+function sameSettings(job) {
+  const { cwd } = job
+  let built
+  try {
+    const { evidence } = JSON.parse(regularFile(cwd, pointer))
+    check(evidence.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
+    const prior = JSON.parse(regularFile(evidence, 'result.json'))
+    if (!job.set && !job.preload || prior.buildId === regularFile(cwd, '.next/BUILD_ID').toString().trim()) built = prior.settings
+  } catch { /* no record: a build without settings */ }
+  const told = s => s ? [...Object.entries(s.set ?? {}).map(([n, v]) => '--set=' + n + '=' + v), ...(s.preload ? ['--preload=' + s.preload] : [])].join(' ') : 'none'
+  const asked = told(settingsOf(job))
+  check(told(built) === asked, 'Settings: the app build in ' + cwd + ' was made with ' + told(built) + ', the walk names ' + asked +
+    '. Give the walk the settings of its walk-build, or build again')
+}
+
 // --wait-until=ISO or --wait-hours=N: handed to each gate call, which keeps the ticket queued for memory instead of
 // refusing with 75; heavy-detached's label is unchanged, and a smaller job may pass the waiter. At most 12 hours.
 function request(given) {
   let waitUntil
   const freeLook = given.includes('--free-look')
+  let list, preload
+  const set = {}
   const args = given.filter(arg => {
     if (arg === '--free-look') return false
+    if (arg.startsWith('--set=')) { setting(arg, set); return false }
+    if (arg.startsWith('--preload=')) { check(!preload && arg.length > 10, '--preload: one file'); preload = arg.slice(10); return false }
+    if (arg.startsWith('--list=')) { check(!list && /^--list=[a-z0-9-]{1,20}$/.test(arg), '--list: one name of small letters and digits'); list = arg.slice(7); return false }
     const [, kind, value] = /^--wait-(until|hours)=(.+)$/.exec(arg) ?? []
     if (!kind) return true
     const at = kind === 'until' ? Date.parse(value) : Date.now() + Number(value) * 3600000
@@ -65,6 +127,9 @@ function request(given) {
   check(['build', 'walk-build', 'types', 'generate', 'walk'].includes(mode) && /^\d{3,4}$/.test(lane) && /^[a-f0-9]{10,40}$/.test(sha),
     'Arguments: build|walk-build|types|generate|walk, the lane number, a commit of 10 to 40 characters, tree, new evidence folder, app port, Inngest port')
   check(!freeLook || mode === 'walk', '--free-look: only for walk')
+  check(!list || mode === 'walk', '--list: only for walk')
+  const names = Object.keys(set).sort()
+  check(!names.length && !preload || ['walk-build', 'walk'].includes(mode), '--set and --preload: only for walk-build and walk')
   const options = {}
   if (mode === 'types') {
     for (const arg of [extra, ...rest].filter(a => a !== undefined)) {
@@ -95,8 +160,10 @@ function request(given) {
     check(extra.startsWith(path.join(cwd, '.deploy-temp') + path.sep))
   }
   if (mode === 'walk') check(/^scripts\/[\w/-]+\.(sh|mjs)$/.test(extra))
+  if (preload) preload = preloadOf(cwd, preload)
   return { id, label, mode, lane, sha, cwd, evidence, app, inngest, extra, protectedInput, ...(heapMiB && { heapMiB }),
-    ...(part && { part }), ...(freeLook && { freeLook }), ...(waitUntil && { waitUntil }) }
+    ...(part && { part }), ...(freeLook && { freeLook }), ...(list && { list }), ...(names.length && { set: Object.fromEntries(names.map(n => [n, set[n]])) }),
+    ...(preload && { preload }), ...(waitUntil && { waitUntil }) }
 }
 
 function command(job) {
@@ -257,9 +324,29 @@ function preflight(job, home = root) {
   if (mode === 'walk') {
     execFileSync('git', ['ls-files', '--error-unmatch', '--', extra], opts)
     check(fs.existsSync(path.join(cwd, '.next/BUILD_ID')), 'No app build in ' + cwd + '. Run walk-build first')
+    check(!job.preload || regularFile(cwd, extra).includes('ACP_APP_NODE_OPTIONS'),
+      '--preload: ' + extra + ' does not hand ACP_APP_NODE_OPTIONS to its app, so the preload would not be loaded')
+    sameSettings(job)
   }
   if (job.protectedInput) verifyCheckout(job)
   return head
+}
+
+// A walk's own look at lane, tree, ports and request, before it takes its place in the queue. Only an entry that names ACP_WALK_CHECK has one:
+// started with it, it makes the checks at its start and ends with 0 before it starts, books or buys anything. Any other entry waits as before.
+// Why: a paid walk waited 7 minutes and ended in one second, because its script did not list the pair of lane and tree.
+function walkCheck(job, env = process.env, timeout = 60000) {
+  const entry = regularFile(job.cwd, job.extra).toString()
+  // a walk script beside it that the entry imports must know the setting too, else that one would start
+  const shared = [...entry.matchAll(/'\.\/(walk-[\w-]+\.mjs)'/g)].map(m => m[1])
+  if (![entry, ...shared.map(name => regularFile(job.cwd, path.posix.dirname(job.extra) + '/' + name).toString())].every(text => text.includes('ACP_WALK_CHECK'))) return
+  const { status, stdout, stderr } = spawnSync(process.execPath, [job.extra], { cwd: job.cwd, env: { ...env, ACP_WALK_CHECK: '1' }, encoding: 'utf8', windowsHide: true, timeout })
+  const said = (stdout ?? '') + (stderr ?? '')
+  fs.writeFileSync(path.join(job.evidence, 'start-check.log'), said + 'exit ' + status + '\n')
+  // The place only: a message may hold a value.
+  const at = /^\s+at (?:async )?(?:([\w.]+) \()?file:.*\/([\w.-]+:\d+):\d+\)?$/m.exec(said)
+  check(status === 0, 'Walk check: ' + job.extra + ' refuses lane ' + job.lane + ' in ' + job.cwd + (at ? ', ' + (at[1] ? at[1] + ' in ' : '') + at[2] : '') +
+    '. It never took a place in the queue; start-check.log in the evidence folder says why')
 }
 
 // Git Bash can narrow a Windows startup failure to an 8-bit shell status.
@@ -285,7 +372,7 @@ const PARTS_NOTE = 'Part 1 holds all app code. Use three parts: two can run out 
 function finish(job, result, destination = completions) {
   const { id, label, lane, evidence } = job
   const { code, outcome } = result
-  const marker = { id, label, lane, startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
+  const marker = { id, label, lane, ...(job.list && { list: job.list }), startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
     endedAt: stamp(), code, outcome, ...(job.part && { part: job.part }) }
   if (result.startedAt) try {
     const owner = read(path.join(destination, id + '.running.json'))
@@ -374,7 +461,7 @@ function walkInput(job) {
   const runtime = job.extra.endsWith('.sh') ? 'bash' : 'node'
   // Interactive Bash may exit zero on EOF. Confirm the tracked command itself
   // returned zero before accepting the guard's zero as a completed walk.
-  const line = 'if ' + runtime + ' ' + job.extra + ' </dev/null; then printf "%s" "' + job.id +
+  const line = 'if ' + (job.list ? 'ACP_WALK_LIST=' + job.list + ' ' : '') + runtime + ' ' + job.extra + ' </dev/null; then printf "%s" "' + job.id +
     '" > "$ACP_WALK_EVIDENCE/walk.ok" || exit 126; exit 0; else exit $?; fi\n'
   fs.writeFileSync(input, line, { flag: 'wx', flush: true })
   return fs.openSync(input, 'r')
@@ -437,7 +524,7 @@ async function record(job, executable, args, stdin, env, destination = completio
         Object.assign(result, output(cwd))
         atomic(path.join(cwd, pointer), { id: job.id, evidence })
       }
-      Object.assign(result, { mode: job.mode, buildKey: job.buildKey })
+      Object.assign(result, { mode: job.mode, buildKey: job.buildKey }, settingsOf(job) && { settings: settingsOf(job) })
     } catch { Object.assign(result, { code: 126, error: 'BUILD_OUTPUT_UNCONFIRMED' }) }
   }
   result.outcome ??= result.code === 0 ? 'passed' : result.code === 125 ? 'guard-stop' : 'failed'
@@ -458,6 +545,7 @@ async function supervise(job) {
     NEXT_TELEMETRY_DISABLED: '1', CIRCLE_NODE_TOTAL: '3', ACP_WALK_EVIDENCE: evidence,
   })
   if (mode !== 'walk') env.NODE_OPTIONS = '--max-old-space-size=12288'
+  addSettings(job, env)
   check(!env.GATE_SLOTS_DIR && !env.GATE_SLOTS_OFF && !env.BASH_ENV)
   const head = preflight(job)
   const args = command(job)
@@ -487,8 +575,9 @@ async function supervise(job) {
     return finish(job, { mode, checkKey:job.checkKey, reusedCheck:job.reusedCheck, code:0, outcome:'passed' })
   }
   if (mode === 'walk-build' && reuse) {
-    return finish(job, { ...reuse, mode, buildKey: job.buildKey, code: 0, outcome: 'passed' })
+    return finish(job, { ...reuse, mode, buildKey: job.buildKey, ...(settingsOf(job) && { settings: settingsOf(job) }), code: 0, outcome: 'passed' })
   }
+  if (mode === 'walk') walkCheck(job, env)
   const stdin = mode === 'walk' ? walkInput(job) : 'ignore'
   try { return await record(job, bash, args, stdin, env) }
   finally { if (typeof stdin === 'number') fs.closeSync(stdin) }
@@ -551,6 +640,7 @@ async function main(args) {
       return finish(job, { code: 126, outcome: 'startup-failed' })
     } finally { release() }
   } else {
+    check(!process.env.ACP_WALK_LIST || job.list, 'ACP_WALK_LIST before the command does not reach a detached walk. Give --list=' + process.env.ACP_WALK_LIST)
     fs.mkdirSync(completions, { recursive: true })
     check(!fs.existsSync(job.evidence), 'Evidence folder: ' + job.evidence + ' exists already. Give a new name')
     fs.mkdirSync(job.evidence)
@@ -568,4 +658,5 @@ if (require.main === module) main(process.argv.slice(2)).then(result => {
   process.exitCode = result.code ?? 0
 }, error => { console.error(error?.hint ?? 'Cannot start detached job. Verify arguments, checkout and fresh evidence path.'); process.exitCode = 2 })
 module.exports = { record, register, acknowledge, walkInput, command, gateResult, detach, request, verifyCheckout,
-  buildKey, reusableBuild, checkInputs, startFolder, preflight, refusal, finish }
+  buildKey, reusableBuild, checkInputs, startFolder, preflight, refusal, finish, walkCheck,
+  preloadOf, addSettings, sameSettings }

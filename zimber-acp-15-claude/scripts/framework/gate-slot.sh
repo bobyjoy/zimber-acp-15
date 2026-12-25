@@ -327,15 +327,20 @@ main() {
   fi
   write_ticket
 
-  # tick: the clock, without a program. nap: one second of sleep without one: a read from a pipe that nobody writes to (its file is
-  # removed at once; a signal ends it at once). Without mkfifo it is a plain sleep.
+  # tick: the clock, without a program. nap: one second of sleep without one: a read from a socket of this PC that nobody writes to and that
+  # sends nothing (a signal ends it at once). Without it, a plain sleep. Until acp.56 it was a named pipe: this Bash shares it with each program
+  # it starts, and when one of them is ended by force (taskkill, kill -9) Git Bash waits for that dead reader at its own end, for ever: measured,
+  # one such child was enough, twice of twice; a waiter left like that held a core for 8.5 hours.
   tick() { printf -v now '%(%s)T' -1; }
   nap=""
-  if mkfifo "$look.nap-$mywin" 2>/dev/null; then
-    exec {nap}<>"$look.nap-$mywin" || nap=""
-    rm -f "$look.nap-$mywin"
-  fi
-  doze() { if [ -n "$nap" ]; then read -rt 1 -u "$nap" _; [ $? -gt 128 ] && return; fi; sleep 1; }
+  { exec {nap}<>/dev/udp/127.0.0.1/9; } 2>/dev/null || nap=""
+  # A second passes in every turn. When even sleep does not start, 20 times in a row, the job ends instead of using up a core.
+  awake=0
+  doze() {
+    if [ -n "$nap" ]; then read -rt 1 -u "$nap" _; [ $? -gt 128 ] && return; fi
+    if sleep 1; then awake=0; else awake=$((awake + 1)); fi
+    [ "$awake" -lt 20 ] || { echo "gate-slot: $label ends, no pause is possible here (sleep does not start); it never started" >&2; exit 3; }
+  }
   # Our own ticket: write its bytes again in place (its time moves on, a reader never sees it empty); recreate it when it vanished.
   beat() {
     if [ -f "$ticket" ]; then printf '%s\n' "$ticket_body" 2>/dev/null 1<>"$ticket"; else write_ticket; fi
@@ -394,6 +399,11 @@ main() {
   }
   me=${ticket##*/}; tick; began=$now; beaten=$now; said=""; looked=""; tried=0; tried_look=""
   while :; do
+    # A ticket that vanished is written again (beat). Without the queue folder, or without this copy's own programs, nobody will ever call this job.
+    if [ ! -d "$DIR/queue" ] || { [ -n "$frozen" ] && [ ! -f "$frozen/heavy-ticket.cjs" ]; }; then
+      echo "gate-slot: $label ends, its folder is gone ($([ -d "$DIR/queue" ] && echo "$frozen" || echo "$DIR/queue")); it never started" >&2
+      exit 3
+    fi
     tick
     [ $(( now - beaten )) -ge "$POLL" ] && beat
     # The first look is always our own: nobody else knows this ticket yet.

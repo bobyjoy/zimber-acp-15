@@ -19,7 +19,7 @@ for tree in "${TREES[@]}"; do for q in "$tree"/.deploy-temp/*/armed; do [ -f "$q
 done; done
 echo "-- gate"; for g in "$HOME"/.claude/gate-slots/slot-1/owner "$HOME"/.claude/gate-slots/queue/*; do [ -f "$g" ] && echo "   $(head -c 90 "$g")"; done
 echo "-- latest heavy completions"; ls -t "$REPO/.deploy-temp/heavy-completions" 2>/dev/null | head -3
-echo "-- agent contexts (HANDOFF at 170k, OVER past 200k: tell it to save its card and end FRESH-NEEDED)"; node "$HERE/agent-context.cjs" 2>&1 | quiet
+echo "-- agent contexts (limit 300k: a helper hands over only above it and with more than about 40 calls left)"; node "$HERE/agent-context.cjs" 2>&1 | quiet
 echo "-- worktrees (merged into $BASE and clean = cleanup candidates)"; git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^HEAD /{print w"|"$2}' | { n=0; m=0; while IFS="|" read -r w h; do n=$((n+1)); git -C "$REPO" merge-base --is-ancestor "$h" "$BASE" 2>/dev/null && [ -z "$(git -C "$w" status --porcelain 2>/dev/null | grep -v '^??')" ] && m=$((m+1)); done; echo "   $n worktrees, $m merged and clean"; }
 echo "-- $BASE"; git -C "$REPO" log -3 --format='   %h %cr %s' "$BASE" 2>/dev/null | cut -c1-140
 node "$HERE/stall-guard.mjs" 2>&1 | quiet
@@ -27,7 +27,7 @@ node "$HERE/tick-extras.cjs" 2>&1 | quiet
 node "$HERE/load-check.mjs" 2>&1 | quiet
 # Who holds the memory, how the small-run line stands, and when a progress table is due (scripts/codex-acp, when installed).
 [ -f "$REPO/scripts/codex-acp/memory-holders.mjs" ] && node "$REPO/scripts/codex-acp/memory-holders.mjs" 2>&1 | quiet
-[ -f "$REPO/scripts/codex-acp/light-run.mjs" ] && node "$REPO/scripts/codex-acp/light-run.mjs" --status 2>&1 | quiet
+[ -f "$REPO/scripts/codex-acp/light-run.mjs" ] && node "$REPO/scripts/codex-acp/light-run.mjs" --status 2>&1 | quiet | sed -E 's/^(HIGH LOAD: small runs wait over [0-9]+ min) \((.*)\); group.*/\1; group test files into one run, start no new builder\nsmall runs: \2/'
 [ -f "$REPO/scripts/codex-acp/left-runs.cjs" ] && node "$REPO/scripts/codex-acp/left-runs.cjs" 2>&1 | quiet
 # One line when one kind of big job made the others wait, at most once in 6 hours.
 [ -f "$REPO/scripts/codex-acp/big-jobs.mjs" ] && node "$REPO/scripts/codex-acp/big-jobs.mjs" --tick 2>&1 | quiet

@@ -16,6 +16,7 @@ import {closeSync,existsSync,mkdirSync,openSync,readFileSync,rmSync,writeFileSyn
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {fileReaches,reachContext,reachIndex,reachMeets,readAt} from './sweep-readers.mjs'
+import {leftBehind} from './repin-join.mjs'
 import {survey} from './sweep-survey.mjs'
 import {frameworkFile,frameworkUrl} from './layout.mjs'
 const {checkReds,checkReports,storedCopyRed}=await import(frameworkUrl('efficiency.mjs'))
@@ -210,6 +211,7 @@ async function cli(argv) {
   for (const u of s.unread) console.log('config not read: '+u)
   if (s.unjudged.length) console.log(s.unjudged.length+' more read files nobody can name and nothing ties them to the change: the merge check runs them')
   if (s.uncommitted.some(f=>/\.[cm]?[jt]sx?$/.test(f))) console.log('not committed yet, imports are read from the last commit: '+s.uncommitted.filter(f=>/\.[cm]?[jt]sx?$/.test(f)).join(', '))
+  if (!opt.head) list('an old value that the change renewed in another file still stands here, renew it',leftBehind({cwd:tree,base:s.from}))
   if (opt.run) {
     const no=wideRefusal({files:s.files,limit:planLimit(tree),round:opt.round})
     if (no) { console.error(no); return 3 }

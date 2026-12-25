@@ -1,5 +1,18 @@
 # ACP for Codex
 
+## 2026-12-25 — Zimber ACP 16.8 (source 1.11.2-acp.60-codex)
+
+The source moves from 1.11.2-acp.53-codex to 1.11.2-acp.60-codex.
+
+- **Size.** A worker finishes in one context and hands off only above 300k tokens with more than about 40 calls left (before: near 120k).
+  WORKER-CARD.md, COORDINATOR-START.md; the monitor's alarm moved to the same number.
+- **Landing.** `landing-carry.mjs` keeps the greens of test files whose inputs did not change and runs three groups at once (TEST-RULES.md).
+- **One copy in git** of rules and tick programs, and `push-check.mjs` before a push (COORDINATOR-START.md, One copy).
+- **Programs nobody waits for** are named: `stray-programs.mjs`, printed by `memory-holders.mjs`.
+- **Joins.** `repin-join.mjs` leaves ids that record history and names stored values that stayed old (`--left=REF`).
+- **Small runs** get less of the processor than others; a check with a real time limit takes `--timed`.
+- One reading and one repair for each plan; no fact about an outside model in code (TEST-RULES.md).
+
 ## 2026-12-24 — Zimber ACP 16.7 (source 1.11.2-acp.53-codex)
 
 The source moves from 1.11.2-acp.50-codex to 1.11.2-acp.53-codex.

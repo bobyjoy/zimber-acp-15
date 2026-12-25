@@ -22,7 +22,7 @@ const FIX = [
   ['3', 'quiet round ends in 3 steps (median steps)', rounds ? med(c.roundSteps) : null, 4, 'steps', 'Codex'],
   ['4', 'main chat delegates status work', c ? +(c.perHour / 1e6).toFixed(1) : null, 10, 'M/h', 'Codex'],
   ['5', 'Claude notes per check', myNotes, 1, 'notes', 'Claude'],
-  ['6', 'helpers over the 120k hand-off', h?.n ? h.over120.length : null, 0, 'helpers', 'Codex'],
+  ['6', 'helpers over the 300k hand-off', h?.n ? h.over300.length : null, 0, 'helpers', 'Codex'],
   ['7', 'continued helpers starting over 60k', h?.n ? h.startOver60.length : null, 0, 'helpers', 'Codex'],
   ['8', 'most re-reads of one file by one thread', c || h?.n ? Math.max(c?.maxReread || 0, h?.maxReread || 0) : null, 4, 'reads', 'Codex'],
   ['9', 'personal chat share of tokens', +(other * 100).toFixed(0), null, '%', "the owner's choice"],

@@ -46,6 +46,7 @@ till() {
   printf -v end '%(%s)T' -1; end=$(( end + $(long "$1") )); shift
   until "$@"; do printf -v now '%(%s)T' -1; [ "$now" -lt "$end" ] || return 1; sleep 0.5; done
 }
+is_gone() { ! kill -0 "$1" 2>/dev/null; }
 # turns LABEL N (in the fixture repository): waits until the waiting ticket LABEL took N more turns. A turn writes the ticket's bytes again,
 # so its time moves; no turn begins while a try runs. 1 when the ticket is gone, or stands still for long 60.
 turns() {
@@ -60,7 +61,28 @@ turns() {
   done
 }
 bgpids=""
-cleanup() { for p in $bgpids; do kill "$p" 2>/dev/null; done; sleep 1; rm -rf "$T"; }
+# Every program of this run carries this mark in its environment, and hands it to all it starts, whoever its parent is by now. Not the whole path:
+# Git Bash rewrites a path for a Windows program such as node.
+export GATE_TEST_MARK=${T##*/}
+# ours: the ids of the living ones, without this shell and the ones that ask.
+ours() {
+  local p
+  for p in $(grep -lsz "^GATE_TEST_MARK=$GATE_TEST_MARK\$" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+    [ "$p" = $$ ] || [ "$p" = "$BASHPID" ] || is_gone "$p" || echo "$p"
+  done
+}
+# end_ours: asks each of them to end, by its id, and forces what is left after that. A kill of timeout does not end its child on Windows (measured: a
+# waiting gate of this file lived on for 8.5 hours). Only a program with this run's mark is touched, never a tree or a name. What node itself
+# started has no mark that can be read: such a program of a case ends by itself when the folder of the case is gone.
+end_ours() {
+  local n p some
+  for n in TERM TERM KILL KILL; do
+    some=$(ours); [ -n "$some" ] || return 0
+    for p in $some; do kill -s "$n" "$p" 2>/dev/null; done
+    sleep 0.5
+  done
+}
+cleanup() { end_ours; rm -rf "$T" 2>/dev/null || { sleep 1; rm -rf "$T"; }; }
 trap cleanup EXIT
 # new_dead: sets DEAD to a Windows pid that is gone AT THIS MOMENT (second review S7: a pid taken once at the top can be reused by a
 # live bash.exe minutes later, and g3/g7 then wait forever). Taken fresh before each use; tasklist must not list it at all.
@@ -482,7 +504,7 @@ if [ $? -eq 0 ]; then ok "g27 another tree's copy hands over to the main checkou
   printf '%s\n' '{"private":true,"scripts":{"test:f":"node slow.cjs","test:g":"node mark.cjs g"}}' > package.json
   # f lives until the case says so (f.end), not for a fixed time: once its 45 s were over before the small job had come through. The 20 minutes
   # only end a hang. Its recorded time is an hour, so the small job's always ends before it.
-  printf '%s\n' "const fs=require('node:fs'),t=Date.now();fs.writeFileSync('f.started','');setInterval(()=>{if(fs.existsSync('f.end')||Date.now()-t>1200000){fs.writeFileSync('f.done','');process.exit()}},200)" > slow.cjs
+  printf '%s\n' "const fs=require('node:fs'),t=Date.now();fs.writeFileSync('f.started','');setInterval(()=>{if(fs.existsSync('f.end')||!fs.existsSync('package.json')||Date.now()-t>1200000){fs.writeFileSync('f.done','');process.exit()}},200)" > slow.cjs
   node peak.cjs f 1000 && node peak.cjs g 1000 && node -e 'const fs=require("node:fs"),f=".planning/workstreams/dev/HEAVY-PAUSES.json",d=JSON.parse(fs.readFileSync(f,"utf8"))
     const r=ms=>[1,2,3].map(()=>({ms,label:"seed",time:"2026-12-19T00:00:00.000Z"}))
     d.runs={...d.runs,"test:f":r(3600000),"test:g":r(1000)};fs.writeFileSync(f,JSON.stringify(d))' || exit 1
@@ -548,6 +570,49 @@ ACP_ALLOW_QUEUED_TYPES=1 timeout "$(long 30)" bash "$SCRIPT" g31b node "$T/heavy
 timeout "$(long 30)" bash "$SCRIPT" g31b node "$T/next-16-typecheck.cjs" >/dev/null 2>&1; rc2=$?
 timeout "$(long 30)" bash "$SCRIPT" g31b bash -c 'exit 5' npx tsc --noEmit >/dev/null 2>&1; rc3=$?
 check "g31b the whole type check still runs, and ACP_ALLOW_QUEUED_TYPES=1 lets the changed-files one through" "$([ $rc -eq 5 ] && [ $rc2 -eq 5 ] && [ $rc3 -eq 5 ] && echo yes)" "rc=$rc rc2=$rc2 rc3=$rc3"
+
+# g32: a waiter whose queue folder is gone, or whose own programs are, ends with one clear line within seconds
+fresh; export GATE_SLOTS_MAX=1
+live_bash "$T/g32.win"; mkdir "$T/d/slot-1"; echo "livehold pid=1 winpid=$(cat "$T/g32.win") start=now cwd=/ cmd=x" > "$T/d/slot-1/owner"
+bash "$SCRIPT" g32 touch "$T/g32.ran" 2> "$T/g32.log" & w=$!
+till 30 grep -q 'waiting for a free slot' "$T/g32.log"; rm -rf "$T/d"
+if till 15 is_gone $w; then wait $w; rc=$?; else rc=lives; kill -9 $w; fi
+check "g32 a waiter whose queue folder is gone ends with a line that says so" "$([ "$rc" = 3 ] && grep -q "g32 ends, its folder is gone ($T/d/queue)" "$T/g32.log" && [ ! -e "$T/g32.ran" ] && echo yes)" "rc=$rc $(tail -n 3 "$T/g32.log")"
+(
+  cp -r "$repo" "$T/leaves" && cd "$T/leaves" && pace || exit 1
+  relocate scripts/framework/gate-slot.sh "$T/leaves"
+  export GATE_SLOTS_DIR=./test-slots GATE_SLOTS_MAX=1
+  printf '%s\n' '{"private":true,"scripts":{"test:c":"node mark.cjs c"}}' > package.json
+  rm -rf .deploy-temp test-slots; node peak.cjs c 1099511627776 || exit 1
+  bash scripts/framework/gate-slot.sh g32-programs npm run test:c & w=$!
+  till 60 waits && sleep 2 || { kill $w; exit 1; }
+  rm -rf .deploy-temp/gate-*
+  till 15 is_gone $w || { echo 'the waiter lives on'; exit 1; }
+  wait $w; [ $? -ne 0 ] && [ ! -f c.ran ]
+) > "$T/g32b.log" 2>&1
+if [ $? -eq 0 ] && grep -q 'g32-programs ends, its folder is gone' "$T/g32b.log"; then ok "g32b a waiter whose own programs are gone ends too"; else bad "g32b $(tail -n 12 "$T/g32b.log")"; fi
+
+# g33: a waiter one of whose programs was ended by force can still end. The stand-in for node is a Git Bash program and so shares all the waiter has open.
+fresh; export GATE_SLOTS_MAX=1
+live_bash "$T/g33.win"; mkdir "$T/d/slot-1"; echo "livehold pid=1 winpid=$(cat "$T/g33.win") start=now cwd=/ cmd=x" > "$T/d/slot-1/owner"
+mkdir "$T/bin"; printf '%s\n' '#!/usr/bin/env bash' "[ -e '$T/g33.child' ] && exit 1" "echo \$\$ > '$T/g33.child'; exec sleep 40" > "$T/bin/node"; chmod +x "$T/bin/node"
+PATH="$T/bin:$PATH" bash "$SCRIPT" g33 true 2> "$T/g33.log" & w=$!
+till 30 test -s "$T/g33.child"; sleep 1; taskkill //F //PID "$(cat "/proc/$(cat "$T/g33.child")/winpid")" > "$T/g33.kill" 2>&1
+till 30 grep -q 'waiting for a free slot' "$T/g33.log"; waited=$?
+kill $w; if till 15 is_gone $w; then gone=yes; else gone=no; kill -9 $w; fi
+check "g33 a waiter ends when it is asked to, also after one of its programs was ended by force" "$([ $waited -eq 0 ] && [ $gone = yes ] && echo yes)" "waited=$waited gone=$gone $(cat "$T/g33.kill")"
+
+# g34: the cleanup of this file ends what a failed case left: the child of a killed timeout, and the node that child started
+cat > "$T/g34.sh" <<'SH'
+eval "$(sed -n '/^bgpids=""/,/^trap cleanup EXIT/p' "$1")"
+timeout 300 bash -c 'cat /proc/$$/winpid > "$1.a"; node -e "require(\"node:fs\").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 300000)" "$1.b"; true' _ "$2" & k=$!
+until [ -s "$2.b" ]; do sleep 0.3; done
+kill -9 $k; exit 1
+SH
+inner=$(mktemp -d "${TMPDIR:-/tmp}/gate-slot-test.XXXXXX")
+SCRIPT="$SCRIPT" T="$inner" timeout "$(long 60)" bash "$T/g34.sh" "$0" "$T/g34" > "$T/g34.log" 2>&1
+left=$(node -e 'console.log(process.argv.slice(1).filter(id => { try { process.kill(Number(id), 0); return true } catch { return false } }).join(" "))' $(cat "$T/g34.a" "$T/g34.b"))
+check "g34 the cleanup leaves no program and no folder behind" "$([ -s "$T/g34.b" ] && [ -z "$left" ] && [ ! -e "$inner" ] && echo yes)" "left: $left $(ls -d "$inner" 2>/dev/null) $(tail -n 3 "$T/g34.log")"
 
 echo "gate-slot test: $pass passed, $fail failed$([ $unproven -eq 0 ] || echo ", $unproven not proven (too little free memory), run it again later")"
 [ $fail -eq 0 ] && [ $((pass + unproven)) -gt 0 ] || exit 1

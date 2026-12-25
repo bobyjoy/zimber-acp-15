@@ -164,3 +164,13 @@ it by hand or with its own tool.
 - A test may hold a whole file by its id; it never replays an old text of it line by line and never stores the length of a source file.
 - An early run of the joined code on a second computer comes before the landing, when there is one.
 - A red counts as repaired only when it was first seen red with its group's own flags (config, workers, portion) and is green with them.
+
+## A landing that keeps its greens (acp.54 to acp.57)
+- `node scripts/codex-acp/landing-carry.mjs --dry|--run TIP --part sweep` and `--part beside` run only the test files whose inputs changed since each
+  last passed in the landing tree, plus every file nobody can judge. After a repair the same command runs only what the repair can reach.
+- It proves nothing about a read it cannot see (inside an installed package, or outside a package's folder and not declared): run `--full` before
+  each release and once a week.
+- A stored value that a change renewed: `node scripts/codex-acp/repin-join.mjs --left=REF` names every other file that still holds the old one.
+- A red line count of a source file: remove that one assertion, never take the number again.
+- No fact about an outside model or service in code (its name, address or a measured number): read it from its settings row, and prove it with
+  one made-up row in a test.

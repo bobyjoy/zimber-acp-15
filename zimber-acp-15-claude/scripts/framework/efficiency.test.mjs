@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULTS, METRICS, MEASURE, audit, comparable, looksAtRun, findings, judge, lintLessons, measure, queueIdle, readTranscript, roleOf, testRows, wasteTrend, checkReports, checkReds } from './efficiency.mjs';
+import { DEFAULTS, METRICS, MEASURE, audit, comparable, looksAtRun, findings, judge, lintLessons, measure, queueIdle, readTranscript, roleOf, handoffs, handoffLine, testRows, wasteTrend, checkReports, checkReds } from './efficiency.mjs';
 
 const T0 = Date.parse('2030-01-01T00:00:00Z');
 const at = (min) => new Date(T0 + min * 60000).toISOString();
@@ -48,6 +48,24 @@ test('waste counts a call once: a cold re-read, a look at a run or a wake of one
     assert.ok(m.wasteShare <= 1);
     if (list.includes(main)) assert.ok(m.wasteShare * total < idle + cold + (list.includes(helper) ? helper.waste : 0), 'a call with two causes counts once');
   }
+  fs.rmSync(d, { recursive: true });
+});
+
+test('hand-offs: who handed back, what the first written line cost, and the cost of a later call by end size', async () => {
+  const d = tmp(); const edit = { type: 'tool_use', id: 'e', name: 'Edit', input: {} };
+  const report = { type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: 'FRESH-NEEDED: two tasks left' } };
+  const rows = (end, last) => Array.from({ length: 12 }, (_, i) => call(`m${i}`, i, i === 11 ? end : 100000, 0, i === 2 ? [edit] : i === 11 ? last : []));
+  const one = async (name, list) => readTranscript(write(d, name, list, { description: 'Build x' }), T0, DEFAULTS);
+  const a = await one('a', rows(320000, [report])); const b = await one('b', rows(120000, [{ type: 'text', text: 'done; no FRESH-NEEDED here' }]));
+  const early = await one('c', [call('m1', 0, 100000, 0, [{ type: 'text', text: '**FRESH-NEEDED** before a line' }])]);
+  assert.deepEqual([a.fresh, b.fresh, early.fresh], [true, false, true]);
+  const x = handoffs([a, b, early]);
+  assert.deepEqual([x.fresh, x.helpers, x.measured, x.firstCtx], [2, 3, 2, 100000]);
+  assert.equal(x.firstUsd.toFixed(6), (3 * 100000 * 0.2 / 1e6).toFixed(6));
+  assert.deepEqual(x.bands.map((v) => [v.from, v.to, v.n, v.fresh]), [[100, 150, 1, 0], [300, null, 1, 1]]);
+  assert.equal(x.bands[0].usdPerCall.toFixed(6), ((8 * 100000 + 120000) * 0.2 / 1e6 / 9).toFixed(6));
+  assert.match(handoffLine(x), /^HANDOFFS 2 of 3 helpers handed back FRESH-NEEDED; until the first written line 0\.06 USD and 100k \(middle of 2\)/);
+  assert.match(handoffLine(handoffs([])), /^HANDOFFS 0 of 0 .*no helper with a written line to measure$/);
   fs.rmSync(d, { recursive: true });
 });
 
@@ -96,12 +114,22 @@ test('test rows: the same row at another commit is a repeat; short rows give the
   const d = tmp(); const row = (label, q, c, e) => fs.writeFileSync(path.join(d, `${label}.gate.json`), JSON.stringify({ label, queuedAt: at(q), childAt: c === null ? null : at(c), endedAt: at(e) }));
   row('suite-abcdef1234', 0, 0, 10); row('suite-1234abcdef', 10, 10, 20); row('quick', 0, 30, 31); row('refused', 0, null, 5);
   const m = measure([], testRows(d, T0)); assert.equal(m.repeatedTestShare.toFixed(2), '0.48'); assert.equal(m.shortTestWait, 30);
+  const w = tmp(); // three walks of 10 minutes: only the second look at the same list is a repeat, never one that names no list
+  for (const [id, list] of [['a', 'video'], ['b', 'video'], ['c', 'site'], ['d', undefined], ['e', undefined]]) {
+    fs.writeFileSync(path.join(w, `${id}-gate.gate.json`), JSON.stringify({ label: `9702-walk-abcdef123${id}-1234567${id}`, parent: id, queuedAt: at(0), childAt: at(0), endedAt: at(10) }));
+    fs.writeFileSync(path.join(w, `${id}.json`), JSON.stringify({ id, list }));
+  }
+  assert.equal(measure([], testRows(w, T0)).repeatedTestShare.toFixed(2), '0.20'); fs.rmSync(w, { recursive: true });
   // A row still running counts for the idle queue only, while its monitor lives.
   const open = (label, pid) => fs.writeFileSync(path.join(d, `${label}.gate.running.json`), JSON.stringify({ label, queuedAt: at(31), childAt: at(36), monitorPid: pid }));
   open('now', process.pid); open('dead', 2 ** 30);
   const live = testRows(d, T0); assert.deepEqual(live.filter((x) => x.began).map((x) => [x.label, x.run, x.wait]), [['now', null, 5]]);
   assert.equal(measure([], live).repeatedTestShare, m.repeatedTestShare);
   live.find((x) => x.began).end = T0 + 90 * 60000; assert.equal(queueIdle(live, T0).idle, 15); // 20 to 30 and 31 to 36, not the run after
+  // Dropped yesterday, its program number belongs to another program now: only a ticket in the queue folder says that it still waits.
+  const queue = path.join(d, 'queue'); fs.mkdirSync(queue); fs.writeFileSync(path.join(queue, 't-1'), 'x');
+  for (const [label, ticket] of [['waits', 't-1'], ['dropped', 't-2']]) fs.writeFileSync(path.join(d, `${label}.gate.running.json`), JSON.stringify({ label, ticket, queuedAt: at(31), supervisorPid: process.pid }));
+  assert.deepEqual(testRows(d, T0, undefined, queue).filter((x) => ['waits', 'dropped'].includes(x.label)).map((x) => x.label), ['waits']);
   assert.deepEqual(testRows(null, T0), []); fs.rmSync(d, { recursive: true });
 });
 

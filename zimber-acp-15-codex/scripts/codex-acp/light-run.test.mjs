@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { buildInLine, ahead, cli, askFor, busyBetween, commandKey, furthest, GAVE_WAY, isBuild, isLive, learn, learnt, livePlaces, longPlaces, lower, main, mayStart, named, queueLength, RULE, sameRun, slotHolder, status, watch } from './light-run.mjs'
+import { calmly, learnList, listHeld, listOf, buildInLine, ahead, cli, askFor, busyBetween, commandKey, furthest, GAVE_WAY, isBuild, isLive, learn, learnt, livePlaces, longPlaces, lower, main, mayStart, named, queueLength, RULE, sameRun, slotHolder, status, watch } from './light-run.mjs'
 
 const home = () => mkdtempSync(join(os.tmpdir(), 'light-run-'))
 const nosleep = async () => {}
@@ -253,7 +253,29 @@ test('l31: a landing round keeps its processor share when it becomes a long run;
     return slowed.length
   }
   assert.equal(await lowered(['--first']), 0)
+  assert.equal(await lowered(['--timed']), 0)
   assert.ok(await lowered([]) >= 1)
+})
+test('l38: a small run and all it starts get less of the processor from the first moment; a landing round and a check with a time limit keep theirs', async () => {
+  const normal = os.constants.priority.PRIORITY_NORMAL, below = os.constants.priority.PRIORITY_BELOW_NORMAL, was = os.getPriority()
+  const code = "const n=require('os').getPriority(),{execFileSync}=require('child_process');require('fs').writeFileSync(process.argv[1],n+' '+execFileSync(process.execPath,['-p','os.getPriority()'],{env:{}}))"
+  const got = async (flags) => {
+    const h = mkdtempSync(join(os.tmpdir(), 'light38-')), out = join(h, 'said')
+    assert.equal(await main([...flags, '--', process.execPath, '-e', code, out], { home: h, sleep: nosleep, freeGb: () => 30 }), 0)
+    return readFileSync(out, 'utf8').trim().split(' ').map(Number)
+  }
+  os.setPriority(normal) // this file itself may run in the small line
+  try {
+    assert.deepEqual(await got([]), [below, below])
+    assert.equal(os.getPriority(), normal, 'the run that watches goes back at once')
+    assert.deepEqual(await got(['--first']), [normal, normal])
+    assert.deepEqual(await got(['--timed']), [normal, normal])
+    assert.throws(() => calmly(() => { throw new Error('no start') }), /no start/)
+    assert.equal(os.getPriority(), normal)
+  } finally { os.setPriority(was) }
+  const set = []
+  calmly(() => {}, { get: () => os.constants.priority.PRIORITY_LOW, set: (...a) => set.push(a) })
+  assert.deepEqual(set, [], 'never higher than it was')
 })
 test('l19: a run that became a long one leaves the processor to others: its own living programs only, once', async () => {
   let t = 0
@@ -268,17 +290,28 @@ test('l20: a real run over its number is remembered while it still runs, and its
   // The child waits for the record itself (two minutes at most): on a full processor the list of programs takes long.
   const cmd = [process.execPath, '-e', 'const b=Buffer.alloc(2e8,1),e=Date.now()+12e4;const i=setInterval(()=>{if(require("fs").existsSync(process.argv[1])||Date.now()>e){clearInterval(i);process.exit(b[0]+2)}},200)', file]
   let looks = 0
-  const run = () => main(['--need-gb=0.1', '--', ...cmd], { home: h, sleep: nosleep, freeGb: () => (looks++ ? 2 : 30), watchMs: 200 })
+  const run = () => main(['--need-gb=0.1', '--', ...cmd], { home: h, sleep: nosleep, freeGb: () => (looks++ ? 2 : 30), watchMs: 200 }), places = []
+  const spy = setInterval(() => { try { places.push(readFileSync(join(h, 'light-runs', `${process.pid}.txt`), 'utf8')) } catch { /* not there now */ } }, 20)
   console.error = (l) => said.push(l)
   try {
     assert.equal(await run(), 3)
     assert.equal(existsSync(file), true)
     looks = 0; assert.equal(await run(), 3)
-  } finally { console.error = log }
+  } finally { console.error = log; clearInterval(spy) }
   const [entry] = Object.values(JSON.parse(readFileSync(file, 'utf8')))
   assert.ok(entry.gb >= 0.19 && entry.gb < 2 && entry.asked === 0.1, JSON.stringify(entry))
+  assert.ok(places.some((p) => /^held 0\.\d\d GB$/m.test(p)), 'the queue\'s guard reads it in the place file')
   assert.match(said[0], /^light-run: held 0\.\d GB, its own number is 0\.1: the next start of this command asks for 0\.\d GB$/)
   assert.match(said[1], /^light-run: asks for 0\.\d GB, not 0\.1: this command held 0\.\d GB on 20\d\d-/)
+})
+test('l37: a new list of test files asks for what lists of its size held, the middle of the last five; a smaller size counts when there is none, a larger never', () => {
+  const file = join(home(), 'peaks.json'), now = Date.parse('2026-12-24T20:00:00Z')
+  const cmd = (n, more = []) => ['npx', 'vitest', 'run', '--config', 'vitest.billing.config.ts', ...Array.from({ length: n }, (_, i) => `src/lib/b${i}.test.ts`), ...more]
+  for (const gb of [2.9, 1.7, 5, 2.4, 2.8, 2.6]) learnList(file, listOf(cmd(4)), gb, now)
+  const held = (c) => listHeld(file, listOf(c), now)?.gb
+  assert.deepEqual([held(cmd(7)), held(cmd(20)), held(cmd(3)), held(cmd(5, ['--maxWorkers=1']))], [2.6, 2.6, undefined, undefined])
+  assert.equal(listOf(['node', '--test', 'a.test.mjs']), undefined)
+  assert.equal(listHeld(file, listOf(cmd(4)), now + 15 * 86400000), undefined, 'kept 14 days')
 })
 test('l22: of the runs over their booking the furthest one gives way; a run inside its booking never does', () => {
   assert.equal(furthest([{ pid: 1, askedGb: 3, gb: 3 }, { pid: 2, askedGb: 1.5, gb: 0.4 }, { pid: 3, askedGb: undefined, gb: 9 }]), undefined)
