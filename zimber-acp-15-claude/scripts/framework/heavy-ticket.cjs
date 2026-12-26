@@ -3,6 +3,7 @@
 // The ticket and slot are transient. Publish the attempt before Bash can
 // enqueue it and leave an independent receipt even if the caller disappears.
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
@@ -200,7 +201,7 @@ function takeLook(slots,ticket,poll,measured=true,alive=lives) {
   // A killed waiter leaves its marker, its bid and its logged pass error behind, and a writer killed before its rename a file with a UUID at its end.
   const waiting = path.join(root,'.deploy-temp/managed-work/waiting')
   for (const name of measured && fs.existsSync(waiting) ? fs.readdirSync(waiting) : []) {
-    const owner = /^(\d+-\d+)\.(?:json|error|head\.json|bid\.json|(?:head|bid)\.json\.[0-9a-f-]+)$/.exec(name)?.[1]
+    const owner = /^(\d+-\d+)\.(?:json|error|head\.json|bid\.json|list\.json|(?:head|bid)\.json\.[0-9a-f-]+)$/.exec(name)?.[1]
     if (owner && !fs.existsSync(path.join(queue,owner))) rm(path.join(waiting,name))
   }
   // A dead ticket stood in the order that was asked who may pass: the next look comes at once.
@@ -267,6 +268,7 @@ async function run(id,args) {
   // The reasons an attempt had to wait, newest last, at most HOLDS_KEPT: one row while the reason stays the same but for its numbers.
   decision.held = info => {
     if (row.admittedAt || row.childPid) return
+    freeHour(root,info.free)
     const holds = row.holds ??= [], last = holds.at(-1), at = stamp(), plain = why => why.replace(/\d+(\.\d+)?/g,'N')
     if (last && plain(last.why)===plain(info.why)) Object.assign(last,info,{to:at,times:last.times+1})
     else holds.push({...info,from:at,to:at,times:1})
@@ -298,6 +300,96 @@ async function run(id,args) {
   return code
 }
 
+// acp.62: a waiting job that needs more than the most free memory of the last hour never starts by waiting; one sentence says so.
+// The gate at each try, the start of a wait and the half-hour tick note the free memory in one small file: the most of each ten minutes.
+const HOUR = 3600000, SLICE = 600000
+function freeHour(base,bytes,now=Date.now()) {
+  const file = path.join(base,'.deploy-temp/free-hour.json')
+  let kept = {}, changed = false
+  try { kept = read(file) || {} } catch { /* none yet, or torn: it starts again */ }
+  for (const at of Object.keys(kept)) if (!(now-at<=HOUR)) { delete kept[at]; changed = true }
+  const slot = now - now%SLICE
+  if (bytes>0 && !(kept[slot]>=bytes)) { kept[slot] = bytes; changed = true }
+  if (changed) try { atomic(file,kept) } catch { /* the next figure writes it */ }
+  return kept
+}
+// The sentence, or '' when the job can start, when the figures do not reach half an hour back, or when the record cannot be read.
+function neverStarts(row,kept,now=Date.now()) {
+  try {
+    const need = row.holds?.at(-1)?.need || row.planned?.need
+    const figures = [...Object.entries(kept).map(([at,free]) => [Number(at),Number(at),free]),
+      ...(row.holds ?? []).map(hold => [Date.parse(hold.from),Date.parse(hold.to),hold.free])].filter(([,to,free]) => now-to<=HOUR && free>0)
+    if (!figures.some(([from]) => now-from>=HOUR/2)) return ''
+    const most = Math.max(...figures.map(figure => figure[2]))
+    if (!(need>most)) return ''
+    const type = row.planned?.type, gib = bytes => (bytes/2**30).toFixed(2)+' GiB'
+    const way = type==='signed-in-walk' ? 'a production build with next start (--next-start), or without --signed-in-walk when nothing is signed in' :
+      type?.startsWith('signed-in-walk') ? 'without --signed-in-walk when nothing is signed in' : 'smaller runs, or close programs that hold memory'
+    return 'NEVER STARTS: '+row.label+' needs '+gib(need)+', the most free memory of the last hour was '+gib(most)+'; way out: '+way
+  } catch { return '' }
+}
+// gate-slot.sh asks once, when a wait begins: the job may not have had a try yet, so it is sized here as its admission would size it.
+function atStart(id,args,base=root) {
+  try {
+    const row = read(active(id))
+    row.planned = require('./heavy-run.cjs').planned(base,args)
+    atomic(active(id),row)
+    const line = neverStarts(row,freeHour(base,os.freemem()))
+    if (line) console.error('gate-slot: '+line)
+  } catch { /* a sentence that cannot be made never touches the wait */ }
+}
+// acp.65: is the job on the gate now? Its ticket in the queue (the name holds its start time, so a later program with the same process id is not it),
+// touched by its waiter within ten minutes, or a slot of its label and process id. A record with neither is a dead job's leftover.
+const GATE_SLOTS = path.join(os.homedir(),'.claude/gate-slots')
+function onGate(row,slots,now) {
+  if (now-fs.statSync(path.join(slots,'queue',String(row.ticket)),{throwIfNoEntry:false})?.mtimeMs < SLICE) return true
+  let names = []
+  try { names = fs.readdirSync(slots) } catch { /* no gate here */ }
+  return names.some(name => {
+    if (!name.startsWith('slot-')) return false
+    const owner = text(path.join(slots,name,'owner'))
+    return owner.split(' pid=')[0].replace(/[^\w.-]/g,'_').slice(0,100)===row.label && owner.includes(' winpid='+row.supervisorPid+' ')
+  })
+}
+// The records of jobs that never ended (no receipt beside them).
+function openRecords(base) {
+  const folder = path.join(base,'.deploy-temp/heavy-completions'), names = fs.readdirSync(folder)
+  return names.filter(name => name.endsWith('.gate.running.json') && !names.includes(name.replace('.running','')))
+    .flatMap(name => { try { return [read(path.join(folder,name))] } catch { return [] } })
+}
+// The clean-up: the leftover records older than a day, each named once. They stay: a record is never deleted.
+function tellLeftovers(base,{now=Date.now(),slots=GATE_SLOTS}={}) {
+  try {
+    const file = path.join(base,'.deploy-temp/landed-evidence/leftover-gates.json')
+    let told = []
+    try { told = read(file) } catch { /* nothing said yet */ }
+    const fresh = openRecords(base).filter(row => now-Date.parse(row.queuedAt)>24*HOUR && !told.includes(row.id) && !onGate(row,slots,now))
+    if (!fresh.length) return ''
+    fs.mkdirSync(path.dirname(file),{recursive:true})
+    atomic(file,[...told,...fresh.map(row => row.id)])
+    return 'leftover gate records older than a day, job not running ('+fresh.length+'): '+fresh.map(row => row.label).sort().join(', ')
+  } catch { return '' }
+}
+// The half-hour tick: the waiting jobs that never start, each named once. It keeps the names beside the tick's other state.
+function tickNeverStarts(base,{now=Date.now(),free=os.freemem(),slots=GATE_SLOTS}={}) {
+  const lines = [], waits = []
+  try {
+    const file = path.join(base,'.deploy-temp/tick-watch/never-starts.json')
+    const rows = openRecords(base), kept = freeHour(base,free,now)
+    let told = []
+    try { told = read(file) } catch { /* nothing said yet */ }
+    for (const row of rows) {
+      if (row.admittedAt || row.childPid || !exists(row.supervisorPid) || !onGate(row,slots,now)) continue
+      waits.push(row.id)
+      const line = !told.includes(row.id) && neverStarts(row,kept,now)
+      if (line) { lines.push(line); told.push(row.id) }
+    }
+    const still = told.filter(id => waits.includes(id))
+    if (still.length || fs.existsSync(file)) { fs.mkdirSync(path.dirname(file),{recursive:true}); atomic(file,still) }
+  } catch { /* the tick goes on */ }
+  return lines
+}
+
 async function cli([action,arg,...rest]) {
   if (action==='snapshot') process.stdout.write(snapshot())
   else if (action==='open') process.stdout.write(open(arg,rest[0]))
@@ -305,10 +397,11 @@ async function cli([action,arg,...rest]) {
   else if (action==='ended') process.exitCode = await ended(arg,Number(rest[0]),rest[1])
   else if (action==='look') takeLook(arg,rest[0],Number(rest[1]),rest[2]==='measured')
   else if (action==='run') process.exitCode = await run(arg,rest)
+  else if (action==='never') atStart(arg,rest)
   else throw Error('Invalid gate action')
 }
 if (require.main===module) cli(process.argv.slice(2)).catch(error=>{
   console.error('gate-slot:',error.message)
   process.exitCode = 1
 })
-module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate,takeLook,run }
+module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate,takeLook,run,neverStarts,tickNeverStarts,tellLeftovers }

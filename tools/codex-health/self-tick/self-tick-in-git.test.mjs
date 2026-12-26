@@ -32,8 +32,12 @@ test('a failed run is listed until a later pass, and not while its lane is at wo
   put('1', '701', '701-unit', 1, 60); put('2', '702', '702-unit', 1, 60); put('3', '702', '702-unit-r2', 0, 50); put('4', '703', '703-unit', 1, 10); put('5', '704', '704-known', 1, 60)
   put('6', '705', '705-a.b', 1, 60)
   writeFileSync(join(repo, '.deploy-temp', 'tick-watch', 'heavy-classified.json'), '{"704-known":"tool"}')
+  // a stand-in for the gate of the main checkout: the tick passes on what it names
+  mkdirSync(join(repo, 'scripts', 'framework'), { recursive: true })
+  writeFileSync(join(repo, 'scripts', 'framework', 'heavy-ticket.cjs'), "exports.tickNeverStarts = (base) => ['NEVER STARTS: stand-in ' + require('node:path').basename(base)]")
   const said = execFileSync(process.execPath, [join(here, 'tick-extras.cjs')], { encoding: 'utf8', cwd: repo, env: { ...process.env, ACP_MAIN_REPO: repo, ACP_SECOND_PC_LINK: join(repo, 'none') } })
   assert.deepEqual([...said.matchAll(/lane (\d+) /g)].map((m) => m[1]).sort(), ['701', '705'])
+  assert.match(said, /^   NEVER STARTS: stand-in tick-/m)
 })
 
 // Measured: a broken escape put a piece of the program into the pattern, so a label with a dot never matched its own rerun.

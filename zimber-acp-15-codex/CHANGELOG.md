@@ -1,5 +1,16 @@
 # ACP for Codex
 
+## 2026-12-26 — Zimber ACP 16.9 (source 1.11.2-acp.65-codex)
+
+The source moves from 1.11.2-acp.60-codex to 1.11.2-acp.65-codex.
+
+- **Before a landing list** `pretest-list.mjs` also names the tests that hold stored values (`--pins`, `--reds`) and sees files that a config
+  adds with `.push()` (TEST-RULES.md).
+- **Landing.** `landing-carry.mjs` carries single files for more shapes of Vitest configs; a group that never started runs once more in the
+  same run and waits behind a job that excludes it (`--wait-until`).
+- **A job that can never start** is named (`NEVER STARTS: ...; way out: ...`): take the way out it names.
+- **Counting.** A plan in `"closed"` of OWNER-REPORT.json counts nowhere; one summary for several plans counts for each.
+
 ## 2026-12-25 — Zimber ACP 16.8 (source 1.11.2-acp.60-codex)
 
 The source moves from 1.11.2-acp.53-codex to 1.11.2-acp.60-codex.

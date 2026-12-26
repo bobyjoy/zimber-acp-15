@@ -27,7 +27,7 @@ import {existsSync,mkdirSync,readFileSync,renameSync,writeFileSync} from 'node:f
 import {createRequire} from 'node:module'
 import {basename,dirname,join,relative,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {changedSince,gateCommand,gateExec,quietGit,releaseMemory,uncertainFs} from './carry-select.mjs'
+import {changedSince,gateCommand,gateDeadline,gateExec,quietGit,releaseMemory,uncertainFs} from './carry-select.mjs'
 import {dropReads,keepReads,readReads,readerEnv,readsFile,readsJudge,readsOn,treeNames} from './landing-reads.mjs'
 import {frameworkFile} from './layout.mjs'
 import {listedFolders} from './listed-folders.mjs'
@@ -40,6 +40,7 @@ import {survey} from './sweep-survey.mjs'
 
 const require=createRequire(import.meta.url)
 const {trackCards,treeOf}=require(frameworkFile('heavy-priority.cjs'))
+const {WAIT_UNTIL_MAX_MS}=require(frameworkFile('heavy-memory.cjs'))
 const FILE=fileURLToPath(import.meta.url), ROOT=resolve(FILE,'../../..')
 const BASH=process.env.ACP_BASH || (process.platform==='win32' ? 'C:/Program Files/Git/bin/bash.exe' : '/bin/bash'), VITEST='node_modules/vitest/vitest.mjs'
 const VERSION=1, WEEK=7*24*3600000, MINUTE=60000
@@ -401,6 +402,9 @@ export function redNodeFiles(text,run,tree,fail) {
 // The memory guard stopped it (125), or it gave way to a job of the queue (77): nothing is wrong with the group itself, so one more turn at the end of the list,
 // when what stood beside it has ended (measured: two groups were left to the coordinator, twice in 20 minutes).
 const GUARD=125, STOPPED_FROM_OUTSIDE=[GUARD,77]
+// acp.64: the queue's "never started". Such a group runs once more at the end of the same list: by then what held it up has mostly ended
+// (measured: two groups gave up behind a signed-in walk, and the list went on without them).
+const NOT_STARTED=75
 export function outcome({tree,group,verdict,code,report,log}) {
   if (code!==0 && code!==1) return {incomplete:'exit '+code}
   if (group.kind!=='vitest') {
@@ -484,7 +488,7 @@ function treeProblem(tree,tip,{looks=0,pause=aMoment}={}) {
   }
 }
 export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file,back=false,only,lines=1,exec=gateExec,pool,now=()=>Date.now(),env=process.env,
-  pause,print=console.log}) {
+  pause,waitUntil:listUntil,print=console.log}) {
   const refuse=reason=>{ print('refused: '+reason); return {code:2,refused:reason} }
   if (!/^[0-9a-f]{40}$/.test(tip)) return refuse('expected the full 40-character tip')
   if (!FLAGS[part]) return refuse('expected --part sweep or --part beside')
@@ -493,6 +497,10 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
   // The sweep's environment refuses unsafe overrides, as sweep-run does.
   let runEnv
   try { runEnv=part==='sweep' ? testEnv(env) : env } catch (e) { return refuse(e.message) }
+  // acp.64: each gate command keeps its own --wait-until (45 minutes). Behind a job nothing runs beside, the gate lets that time start again, to
+  // the end of the whole list: --wait-until, or 12 hours, the longest the gate takes.
+  try { if (listUntil) gateDeadline(listUntil) } catch (e) { return refuse(e.message) }
+  runEnv={...runEnv,ACP_GATE_LIST_UNTIL:listUntil ?? new Date(Date.now()+WAIT_UNTIL_MAX_MS).toISOString()}
   file ??= stateFile(tree,part)
   const key=envKey(tree,part), begin=stateFor(readState(file),{env:key,tip,full,now:now()})
   let state=begin.state
@@ -569,7 +577,7 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
     results.push({name,code:ran.status,...got})
     if (got.incomplete) {
       dropReads(reads)
-      const later=!again && STOPPED_FROM_OUTSIDE.includes(ran.status)
+      const later=!again && (STOPPED_FROM_OUTSIDE.includes(ran.status) || ran.status===NOT_STARTED)
       print('INCOMPLETE '+name+': '+got.incomplete+' ('+slash(log)+')'+(later ? '; it runs once more at the end of the list' : ''))
       if (later) jobs.push({group,verdict,name,again:true}); else stopped=true
       if (ran.status===GUARD && lines>1) print('the memory guard stopped '+name+': '+--lines+(lines>1 ? ' lines' : ' line')+' from now on')
@@ -622,25 +630,26 @@ export function landingCarry({main,tree,lane,tip,part,mode='dry',full=false,file
 // The main checkout of the repository that holds this file: the first worktree git lists.
 const mainOf=cwd=>slash(git(cwd,'worktree','list','--porcelain').split(/\r?\n/).find(l=>l.startsWith('worktree ')).slice(9))
 export function main(argv,print=console.log) {
-  const usage='Expected --dry|--run <full tip SHA> --part sweep|beside [--full] [--only GROUP,GROUP] [--back] [--lines=N] [--tree=DIR] [--lane=NAME]'
+  const usage='Expected --dry|--run <full tip SHA> --part sweep|beside [--full] [--only GROUP,GROUP] [--back] [--lines=N] [--wait-until=ISO] [--tree=DIR] [--lane=NAME]'
   const [mode,...rest]=argv, words=[], opts={}
   for (let i=0;i<rest.length;i++) {
     if (rest[i]==='--full') opts.full=true
     else if (rest[i]==='--back') opts.back=true
     else if (/^--lines=[1-9]$/.test(rest[i])) opts.lines=Number(rest[i].slice(8))
     else if (/^--(?:tree|lane)=./.test(rest[i])) opts[rest[i].slice(2,6)]=rest[i].slice(7)
+    else if (rest[i].startsWith('--wait-until=')) opts.until=rest[i].slice(13)
     else if (['--part','--only'].includes(rest[i])) {
       if (rest[i+1]===undefined) throw Error(usage)
       ;(opts[rest[i].slice(2)] ??= []).push(rest[++i])
     } else if (rest[i].startsWith('--')) throw Error(usage)
     else words.push(rest[i])
   }
-  if (!['--dry','--run'].includes(mode) || words.length!==1 || opts.part?.length!==1 || opts.lines && mode!=='--run') throw Error(usage)
+  if (!['--dry','--run'].includes(mode) || words.length!==1 || opts.part?.length!==1 || (opts.lines || opts.until) && mode!=='--run') throw Error(usage)
   const main=mainOf(ROOT)
   if (!samePath(main,ROOT)) throw Error('Run it from the main checkout '+main)
   const card=!opts.tree && trackCards(main).find(isLanding), tree=opts.tree ? resolve(opts.tree) : card && treeOf(card,main)
   if (!tree || !existsSync(tree)) throw Error(opts.tree ? 'No folder '+tree : 'No lane card whose track is "landing" with a tree: name the landing tree with --tree=DIR')
-  return landingCarry({main,tree,lane:opts.lane ?? String(card?.lane ?? 'landing'),tip:words[0],part:opts.part[0],mode:mode.slice(2),full:opts.full,back:opts.back,lines:opts.lines ?? LINES,only:opts.only?.flatMap(o=>o.split(',')),print}).code
+  return landingCarry({main,tree,lane:opts.lane ?? String(card?.lane ?? 'landing'),tip:words[0],part:opts.part[0],mode:mode.slice(2),full:opts.full,back:opts.back,lines:opts.lines ?? LINES,only:opts.only?.flatMap(o=>o.split(',')),waitUntil:opts.until,print}).code
 }
 if (process.argv[1] && samePath(process.argv[1],FILE)) {
   try { process.exitCode=main(process.argv.slice(2)) }

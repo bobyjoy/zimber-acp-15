@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { count, due, inRange, planStates, table, replacedPlans } from './owner-report.mjs'
+import { frameworkUrl } from './layout.mjs'
+const { plansOf } = await import(frameworkUrl('plan-tracker.mjs'))
 
 const p = (id, k) => `.planning/phases/${id.split('-')[0]}-x/${id}-${k}.md`
 const tracks = [{ name: 'A', branches: ['a', 'a-round-2'], phases: ['650-660'] }, { name: 'B', branches: ['b'], phases: ['700'] }]
@@ -57,4 +59,12 @@ test('o9: a plan split into letters is done when every letter has its summary', 
   const files = [p('651-01', 'PLAN'), p('651-01a', 'SUMMARY'), p('651-01b', 'SUMMARY'), p('651-02', 'PLAN'), p('651-02a', 'SUMMARY'), p('651-02b', 'PLAN'), p('651-03', 'PLAN'), p('651-03b', 'SUMMARY')]
   const by = Object.fromEntries(planStates([{ branch: 'x', files }], tracks, { from: 600 }).map((x) => [x.id, x.state]))
   assert.deepEqual(by, { '651-01a': 'finished', '651-01b': 'finished', '651-02': 'open', '651-02a': 'finished', '651-02b': 'open', '651-03': 'open', '651-03b': 'finished' })
+})
+test('o10: a closed plan counts nowhere, also when a branch holds its summary; a joint summary counts for each plan it names', () => {
+  const files = [p('651-01', 'PLAN'), p('651-01', 'SUMMARY'), p('651-02', 'PLAN'), p('651-07', 'PLAN'), p('651-08', 'PLAN'), p('651-07-08', 'SUMMARY'), p('9900-02c-1', 'SUMMARY')]
+  const by = Object.fromEntries(planStates([{ branch: 'x', files }], tracks, { from: 600, closed: ['651-01', '651-02'] }).map((x) => [x.id, x.state]))
+  assert.deepEqual(by, { '651-07': 'finished', '651-08': 'finished' })
+  assert.deepEqual(plansOf('759-07-08a-09'), ['759-07', '759-08a', '759-09'])
+  assert.deepEqual(plansOf('759-07-08', ['759-07']), ['759-08'])
+  assert.deepEqual(plansOf('712-06-DBCONTRACT'), ['712-06-DBCONTRACT'])
 })

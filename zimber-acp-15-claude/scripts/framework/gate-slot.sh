@@ -17,6 +17,8 @@
 #   A RAM shortfall keeps the ticket queued and re-checks every poll until free RAM fits (the command runs) or the time
 #   passes (exit 75 with the reason). A disk shortfall still ends at once (75). Without the flag the head waits for RAM too,
 #   up to 45 minutes from its first shortfall (acp.47); --wait-until=<now> refuses at once.
+#   ACP_GATE_LIST_UNTIL=<ISO> (acp.64, landing-carry): while a running job excludes a job of a list (a signed-in walk, a build), its
+#   --wait-until starts again, up to that end of the whole list.
 #   While a waiter waits, a smaller measured job that fits may pass it (and a ticket behind it that waits for no memory and is
 #   over a minute old: that one starts after the waiter anyway); the nearest lane only while nothing measured runs
 #   and it cannot fit (acp.29; heavy-memory.cjs decides);
@@ -295,7 +297,7 @@ main() {
     if [ -n "$mine" ]; then
       for s in "$DIR"/slot-*; do [[ "$(cat "$s/owner" 2>/dev/null)" == *" winpid=$mywin "* ]] && rm -rf "$s"; done
     fi
-    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json" "$waiting_dir/${ticket##*/}.bid.json" "$waiting_dir/${ticket##*/}.cpu.json"
+    [ -n "$ticket" ] && [ -n "$waiting_dir" ] && rm -f "$waiting_dir/${ticket##*/}.json" "$waiting_dir/${ticket##*/}.error" "$waiting_dir/${ticket##*/}.head.json" "$waiting_dir/${ticket##*/}.bid.json" "$waiting_dir/${ticket##*/}.cpu.json" "$waiting_dir/${ticket##*/}.list.json"
     # The look goes with the ticket (or with the slot): the next waiter takes a new one at once.
     if [ -n "$ticket" ]; then rm -f "$ticket" "$look" "$look.pids"; elif [ -n "$mine" ]; then rm -f "$look" "$look.pids"; fi
     return 0
@@ -450,8 +452,13 @@ main() {
       done
     fi
     if [ -z "$said" ] || [ $(( now - said )) -ge 600 ]; then
-      said=$now; busy=0; for s in "$DIR"/slot-*; do [ -e "$s" ] && busy=$((busy + 1)); done
+      busy=0; for s in "$DIR"/slot-*; do [ -e "$s" ] && busy=$((busy + 1)); done
       echo "gate-slot: $label waiting for a free slot ($busy/$MAX busy)" >&2
+      # acp.62: once, when the wait begins: does this job need more memory than the PC had free in the last hour?
+      if [ -z "$said" ] && [ "$MAX" = measured ]; then
+        node --no-warnings "$frozen/heavy-ticket.cjs" never "$attempt" "${mode[@]}" "$BASH" "$@" || :
+      fi
+      said=$now
     fi
     doze
   done

@@ -69,3 +69,5 @@ console.log('-- heavy runs failed or refused (6 h) with no later pass: ' + (bad.
 const seenRed = new Set();
 for (const r of bad.sort((a, b) => end(b) - end(a)).filter(r => !seenRed.has(r.label) && seenRed.add(r.label)).slice(0, 6))
   console.log('   ' + when(end(r)) + ' lane ' + r.lane + ' ' + r.label + ' exit ' + r.code + ' ' + (r.outcome || '') + ' -> classify it now (load, base, lane, tool, memory class)');
+// 3. A waiting job that needs more memory than the computer had free in the last hour: named once, with the way out.
+try { const main = path.resolve(process.env.ACP_MAIN_REPO || process.cwd()); for (const line of require(path.join(main, 'scripts', 'framework', 'heavy-ticket.cjs')).tickNeverStarts(main)) console.log('   ' + line) } catch { /* no gate in this project: nothing to name */ }

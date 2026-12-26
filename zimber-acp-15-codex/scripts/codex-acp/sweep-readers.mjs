@@ -62,9 +62,10 @@ function properties(node,allowed,short=[]) {
   return result
 }
 
-// The extra shapes only the landing's reach selection reads (wide): the config held in a const and
-// extended by config.test!.include!.push lines before export default config, and env constants filled
-// by vite's loadEnv. Each is matched whole; any other statement still refuses the config.
+// The extra shapes only the landing reads (wide): the config held in a const and extended by
+// config.test!.include!.push lines before or after export default config (acp.61: the export hands over the
+// const's own object, so a later push reaches vitest too), and env constants filled by vite's loadEnv.
+// Each is matched whole; any other statement still refuses the config.
 const envRead=/^process\.env\.[A-Z_][A-Z0-9_]*===$/
 function envCondition(node,flags) {
   if (ts.isIdentifier(node)) return flags.has(node.text)
@@ -73,10 +74,12 @@ function envCondition(node,flags) {
     return envCondition(node.left,flags) && envCondition(node.right,flags)
   return envRead.test(node.left.getText()+node.operatorToken.getText()) && ts.isStringLiteral(node.right)
 }
-function wideShape(statements,last) {
+function wideShape(statements,last,late) {
+  // After the export only pushes: an import, a const (an export above its const is an error at run time) or a second export there refuses.
+  if (late.some(node=>!ts.isExpressionStatement(node))) throw Error('dynamic config')
   const flags=new Set(), envs=new Set(), imports=[], pushed=[]
   let call=last.expression, name=null
-  for (const node of statements) {
+  for (const node of [...statements,...late]) {
     if (ts.isImportDeclaration(node) && !name && !flags.size && !envs.size) { imports.push(node); continue }
     if (ts.isVariableStatement(node) && !name && !node.modifiers && node.declarationList.flags&ts.NodeFlags.Const &&
         node.declarationList.declarations.length===1) {
@@ -103,9 +106,10 @@ function wideShape(statements,last) {
 }
 
 function selection(config,text,wide=false) {
-  const statements=[...parse(config,text).statements],last=statements.pop()
-  if (!last || !ts.isExportAssignment(last)) throw Error('dynamic config')
-  const shape=wide ? wideShape(statements,last) : {call:last.expression,imports:statements,pushed:[],envs:new Set()}
+  const statements=[...parse(config,text).statements],at=wide ? statements.findIndex(ts.isExportAssignment) : statements.length-1
+  const late=statements.splice(at+1),last=statements.pop()
+  if (at<0 || !last || !ts.isExportAssignment(last)) throw Error('dynamic config')
+  const shape=wide ? wideShape(statements,last,late) : {call:last.expression,imports:statements,pushed:[],envs:new Set()}
   if (!ts.isCallExpression(shape.call) || shape.call.expression.getText()!=='defineConfig' || shape.call.arguments.length!==1)
     throw Error('dynamic config')
   const imports=shape.imports.map(node=>{
@@ -116,10 +120,10 @@ function selection(config,text,wide=false) {
       imports.some(s=>!['{defineConfig} vitest/config','path node:path',...(wide ? ['{loadEnv} vite'] : [])].includes(s)))
     throw Error('config imports')
   const {test,resolve}=properties(shape.call.arguments[0],['test','resolve'])
-  const {environment,include,testTimeout,fileParallelism,pool,execArgv,exclude,env,hookTimeout}=properties(test,
-    ['environment','include','testTimeout','fileParallelism','pool','execArgv',...(wide ? ['exclude','env','hookTimeout'] : [])],wide ? ['env'] : [])
+  const {environment,include,testTimeout,fileParallelism,pool,execArgv,exclude,env,hookTimeout,globals}=properties(test,
+    ['environment','include','testTimeout','fileParallelism','pool','execArgv',...(wide ? ['exclude','env','hookTimeout','globals'] : [])],wide ? ['env'] : [])
   if (env && !(ts.isIdentifier(env) && shape.envs.has(env.text)) || hookTimeout && !ts.isNumericLiteral(hookTimeout) ||
-      exclude && !ts.isArrayLiteralExpression(exclude) ||
+      exclude && !ts.isArrayLiteralExpression(exclude) || globals && globals.kind!==ts.SyntaxKind.TrueKeyword ||
       !environment || !ts.isStringLiteral(environment) || environment.text!=='node' ||
       testTimeout && !ts.isNumericLiteral(testTimeout) ||
       pool && (!ts.isStringLiteral(pool) || pool.text!=='forks') ||
@@ -155,16 +159,22 @@ function selection(config,text,wide=false) {
     return new RegExp('^'+pattern+'$',flags)
   }
   const globs=[...include.elements,...shape.pushed].map(e=>glob(e,'i'))
-  if (!exclude) return {globs,aliases}
+  if (!exclude) return {globs,aliases,envs:shape.envs}
   // Case-sensitive: an exclude that matches too little only runs a file more.
   const out=exclude.elements.map(e=>ts.isStringLiteral(e) && e.text==='**/node_modules/**' ? /(?:^|\/)node_modules\// : glob(e,''))
-  return {globs:globs.map(g=>({test:file=>g.test(file) && !out.some(x=>x.test(file))})),aliases}
+  return {globs:globs.map(g=>({test:file=>g.test(file) && !out.some(x=>x.test(file))})),aliases,envs:shape.envs}
 }
 // The include grammar alone, for tools that map a set to its test files.
 export const includeGlobs=(config,text)=>selection(config,text).globs
-// The wider grammar of the landing's lenient reach only. The strict carries (inspectReaders, the
-// strict survey of a landing that keeps earlier passes) keep includeGlobs.
+// The wider grammar of the landing's lenient reach. The old evidence carry (inspectReaders) keeps the narrow one.
 export const reachGlobs=(config,text)=>selection(config,text,true).globs
+// The same for the landing's carry (acp.61), which takes only the file list from here: whether a green goes on is judged by what the file opened or
+// can reach, never by this grammar. Not a config with an environment of its own (evals): no record says under which one a file last passed.
+export function carryGlobs(config,text) {
+  const {globs,envs}=selection(config,text,true)
+  if (envs.size) throw Error('an environment from outside the config')
+  return globs
+}
 
 // Limit external imports to modules whose tested surface has no project-file
 // discovery. Unknown packages, subprocesses, globbing and indirect fs calls run.

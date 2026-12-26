@@ -670,6 +670,67 @@ test('a walk build waits at its first stage until its biggest stage fits', async
   assert.equal(load().last.refusal.resource, 'ram')
 })
 
+// Measured: a compile held its turn 14 minutes, saw its memory free, measured 13 MB short a moment later and gave up; the whole build
+// with its type check began again.
+test('acp.64: a walk build that holds its turn goes on while the gap is under 0.1 GiB or shrinks, to its --wait-until at the latest', async t => {
+  const { runStages } = require('./heavy-run.cjs')
+  const GiB = 1024 ** 3, MINUTE = 60000
+  // The generate stage is the biggest: the turn is let in for it, so the compile needs 6 + 2 GiB though its own need is 1 + 2.
+  const {root,load} = ledger(t,{peaks:{typescript:{bytes:GiB},'build-compile':{bytes:GiB},'build-generate':{bytes:6*GiB}}})
+  const gate = {name:'1797354600000000000-6262', capacity:'walk-build', ready:()=>true, enter(){}}
+  const real = Date.now.bind(Date)
+  let later = 0
+  t.mock.method(Date,'now',()=>real()+later)
+  // free(look) is asked while the compile stage waits; past jumps the clock past the half hour of the hold (or further) at that look.
+  const build = async (free, {past, jump = 31*MINUTE} = {}) => {
+    const ran = []
+    let looks = 0
+    later = 0
+    const code = await runStages({root, label:'9900-walk-build-0123456789', stages:[['node','scripts/heavy-tsc-changes.cjs'],['compile'],['generate']],
+      types:['typescript','build-compile','build-generate'], gate, wait:{until:Date.now()+120*MINUTE}, disk:{available:()=>100*GiB}, pollMs:1,
+      free:()=>{ if (ran.length !== 1) return 9*GiB; if (++looks === past) later += jump; return free(looks)*GiB },
+      start: async stage => { ran.push(stage[0]); return 0 }})
+    return {code, ran:ran.length, looks}
+  }
+  // The incident: the wait's own look says it fits, the admission measures a little less a moment later.
+  assert.equal((await build(n => n < 12 ? 7.95 : 9)).code, 0)
+  // Past the half hour, a gap under 0.1 GiB still waits.
+  let got = await build(n => n < 30 ? 7.95 : 9, {past:5})
+  assert.deepEqual([got.code, got.ran], [0, 3])
+  assert.ok(got.looks >= 30)
+  // And so does a bigger gap that shrinks.
+  got = await build(n => Math.min(9, 6 + n*0.05), {past:5})
+  assert.deepEqual([got.code, got.ran], [0, 3])
+  // A big gap that stands still ends at the half hour, as before.
+  got = await build(n => n < 200 ? 6 : 9, {past:5})
+  assert.deepEqual([got.code, got.ran], [75, 1])
+  assert.equal(load().last.refusal.resource, 'ram')
+  // Nothing holds the turn past the --wait-until of the ticket.
+  got = await build(n => n < 200 ? 7.95 : 9, {past:5, jump:180*MINUTE})
+  assert.deepEqual([got.code, got.ran], [75, 1])
+})
+
+// Measured: both lines of a landing list waited 45 minutes behind a signed-in walk of 53 and ended "never started".
+test('acp.64: behind a job nothing runs beside, a job of a list waits past its own --wait-until, to the end of the list at the latest', async t => {
+  const GiB = 1024 ** 3
+  const {root,load} = ledger(t,{peaks:{'test:a':{bytes:GiB}}})
+  const file = join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json')
+  const walk = on => writeFileSync(file,JSON.stringify({...load(), active:on ? {id:'walk', pid:process.pid, label:'walk', type:'signed-in-walk:next-start',
+    startedAt:new Date().toISOString(), need:GiB, shared:false} : null}))
+  const gate = {name:'1797354600000000000-6363', ready:()=>true, enter(){}}
+  const attempt = (wait, free = 20) => admit(root,'a','test:a',async()=>0,()=>free*GiB,()=>'',gate,{available:()=>100*GiB},undefined,wait)
+  const over = () => Date.now()-1, list = () => Date.now()+3600000
+  walk(true)
+  assert.equal(await attempt({until:over()}), 75, 'a job of no list ends at its own time, as before')
+  assert.equal(await attempt({until:over(), list:list()}), 76)
+  // The walk ends: its own time began again with it, so a moment short of memory is a wait, not the end.
+  walk(false)
+  assert.equal(await attempt({until:over(), list:list()}, 1), 76)
+  assert.equal(await attempt({until:over(), list:list()}), 0)
+  walk(true)
+  assert.equal(await attempt({until:over(), list:over()}), 75)
+})
+
 // Measured: a landing's build ran in another tree than its card names, so without the solo capacity. Its small type check got in
 // beside the landing sweep; the compile then found the sweep still running and threw, and the turn was lost.
 test('a build takes its turn only when the job in the other slot has ended, died, or its own time is over', async t => {

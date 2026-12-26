@@ -5,6 +5,51 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.65 (2026-12-26; public Zimber ACP 16.9)
+
+- The tick's "NEVER STARTS" names only a job that is on the gate now: its ticket in the queue, touched within ten minutes, or a slot of its own.
+  Before, the record a dead job had left could be named when another program had its process id by then.
+- `heavy-ticket.cjs` exports `tellLeftovers(main)`: one line that names, once, the records of jobs older than a day that are not running. It
+  never deletes a record. The source's worktree clean-up prints it; this package ships no clean-up, so call it from yours.
+- `owner-report.mjs` and `plan-tracker.mjs` take a list `"closed"` from `OWNER-REPORT.json`: a plan that ended without landing counts nowhere,
+  also when a branch holds its summary.
+- One summary for several plans (`NN-NN-NN-SUMMARY.md`) counts for each plan it names. Before, it counted them as not started.
+
+## 1.11.2-acp.64 (2026-12-26; public Zimber ACP 16.9)
+
+- `pretest-list.mjs` reads each Vitest config with the reader `landing-carry` uses, so it sees files added with `.push()`; a config that reader
+  cannot read runs whole. Before, it read the include line as text and missed them.
+- A build that holds its turn and lacks a little memory goes on waiting: short at the last measure, it comes back instead of giving the build
+  up, and after its half hour it waits on while less than 0.1 GiB is missing or the gap shrinks, to its `--wait-until` at the latest.
+- A group of a landing list that never started (exit 75) runs once more at the end of the same run. While a running job excludes a group (a
+  signed-in walk, a build) the group waits as long as that job runs, and its 45 minutes start again, to the end of the list at the latest
+  (`landing-carry --wait-until=ISO`, default 12 hours; handed to the gate as `ACP_GATE_LIST_UNTIL`).
+
+## 1.11.2-acp.63 (2026-12-25; public Zimber ACP 16.9)
+
+- `pretest-list.mjs` names the tests that hold stored values too, not only the changed test files: `--pins=TEXT` (every test file that holds
+  the marker of an earlier repair), `--reds=DIR` (every test file an earlier landing list named red). Both sets grow by themselves.
+- Why: a landing list of the source went red in 11 test files over 40 minutes. None was a fault of the app: each held a stored text, hash or
+  field list of code the round had changed on purpose, and no early list held them.
+- Rule: whoever joins a round runs this list on the joined tip and repairs the stored values before the landing list starts.
+
+## 1.11.2-acp.62 (2026-12-25; public Zimber ACP 16.9)
+
+- The queue says it when a waiting job can never start: "NEVER STARTS: LABEL needs N GiB, the most free memory of the last hour was M GiB; way
+  out: ...". `gate-slot.sh` prints it once when the wait begins; the half-hour tick names each such job once.
+- One rule in `heavy-ticket.cjs` (`neverStarts`). The most free memory of each ten minutes is kept in `.deploy-temp/free-hour.json`. Nothing is
+  said while those figures reach back less than half an hour, for a job that fits, or for a record that cannot be read. It only says it:
+  admission, order and waiting are as before.
+- action: add `"NEVER STARTS"` to the `wake` list of your `.planning/ACP-SETUP.md`.
+
+## 1.11.2-acp.61 (2026-12-25; public Zimber ACP 16.9)
+
+- `landing-carry.mjs` carries single files also for a Vitest config that holds `exclude`, `hookTimeout`, `globals: true` or a const extended
+  by `include.push` lines before or after `export default`. Before, such a group stood as one "whole" entry and any red or new tip ran all of it.
+- Measured in the source: 64 of 82 repeated test minutes were two such groups, run five times whole.
+- A config with an environment of its own still runs whole. A config the reader does not know still runs whole.
+- The first run after the update runs those groups once, then carries them.
+
 ## 1.11.2-acp.60 (2026-12-25; public Zimber ACP 16.8)
 
 What steers the work lives in git, in one copy that runs from there. This entry and those below it down to acp.54 came with one public

@@ -312,3 +312,118 @@ test('acp.48: when ps gives no list, a look asks tasklist up to the head only, a
   // One whose pid is gone altogether needs no list.
   assert.deepEqual(fs.readdirSync(join(w.slots,'queue')).sort(),[...others.slice(0,4),w.name].sort())
 })
+
+// acp.62: a waiting job that needs more than the most free memory of the last hour is named, once, with the way out.
+const GiB=2**30, MIN=60000
+const waiting=(root,id,extra={})=>{
+  const dir=join(root,'.deploy-temp/heavy-completions'), now=Date.now(), ticket='1790000000000000000-'+process.pid+'-'+id.slice(0,4)
+  fs.mkdirSync(dir,{recursive:true})
+  fs.mkdirSync(join(root,'test-slots/queue'),{recursive:true})
+  fs.writeFileSync(join(root,'test-slots/queue',ticket),'waits\n')
+  fs.writeFileSync(join(dir,id+'.gate.running.json'),JSON.stringify({id,ticket,label:'walk-'+id.slice(0,4),supervisorPid:process.pid,
+    queuedAt:new Date(now-50*MIN).toISOString(),planned:{need:14.1*GiB,type:'signed-in-walk'},
+    holds:[{why:'needs 4.75 GiB more',need:14.1*GiB,free:11.3*GiB,from:new Date(now-45*MIN).toISOString(),to:new Date(now-5*MIN).toISOString()}],...extra}))
+  return join(root,'test-slots/queue',ticket)
+}
+const SENTENCE='NEVER STARTS: walk-aaaa needs 14.10 GiB, the most free memory of the last hour was 11.30 GiB; way out: a production build with next start (--next-start), or without --signed-in-walk when nothing is signed in'
+
+test('the sentence names both figures and the way out; a job that fits, or a short history, says nothing',()=>{
+  const {neverStarts}=require('./heavy-ticket.cjs'), now=Date.now()
+  const row={label:'walk-aaaa',holds:[{need:14.1*GiB,free:11.3*GiB,from:new Date(now-45*MIN).toISOString(),to:new Date(now-MIN).toISOString()}],
+    planned:{need:14.1*GiB,type:'signed-in-walk'}}
+  assert.equal(neverStarts(row,{},now),SENTENCE)
+  assert.equal(neverStarts(row,{[now-10*MIN]:15*GiB},now),'','more was free within the hour')
+  assert.match(neverStarts(row,{[now-90*MIN]:15*GiB},now),/was 11\.30 GiB/,'an older figure does not count')
+  assert.equal(neverStarts({label:'x',planned:{need:14*GiB,type:'test:a'}},{[now-MIN]:8*GiB},now),'','one minute of figures is not an hour')
+  assert.match(neverStarts({label:'x',planned:{need:14*GiB,type:'test:a'}},{[now-40*MIN]:8*GiB},now),
+    /^NEVER STARTS: x needs 14\.00 GiB.*was 8\.00 GiB; way out: smaller runs, or close programs that hold memory$/)
+  assert.match(neverStarts({label:'x',planned:{need:14*GiB,type:'signed-in-walk:next-start'}},{[now-40*MIN]:8*GiB},now),
+    /way out: without --signed-in-walk when nothing is signed in$/)
+  for (const bad of [{},{label:'x'},{label:'x',holds:'torn'},{label:'x',planned:{need:'much'}},null])
+    assert.equal(neverStarts(bad,{[now-40*MIN]:8*GiB},now),'')
+})
+
+test('the tick names a job once, passes over what can start or cannot be read, and keeps one figure a tick',t=>{
+  const {tickNeverStarts}=require('./heavy-ticket.cjs'), {root,dir}=fixture(t)
+  const id='aaaaaaaa-1111-4111-8111-111111111111'
+  waiting(root,id)
+  waiting(root,'bbbbbbbb-1111-4111-8111-111111111111',{planned:{need:GiB},holds:[]})
+  waiting(root,'cccccccc-1111-4111-8111-111111111111',{admittedAt:new Date().toISOString()})
+  fs.writeFileSync(join(dir,'dddddddd-1111-4111-8111-111111111111.gate.running.json'),'{"torn')
+  const slots=join(root,'test-slots')
+  assert.deepEqual(tickNeverStarts(root,{free:9*GiB,slots}),[SENTENCE])
+  assert.deepEqual(tickNeverStarts(root,{free:9*GiB,slots}),[],'once per job')
+  const kept=json(join(root,'.deploy-temp/free-hour.json'))
+  assert.deepEqual(Object.values(kept),[9*GiB])
+  assert.deepEqual(tickNeverStarts(join(root,'no-such-folder'),{free:GiB,slots}),[])
+})
+
+// acp.65: a record whose job has neither a ticket a waiter still touches nor a slot is a dead job's leftover, whoever has its process id now.
+const DAY=25*60*MIN
+const leftovers=(root,slots)=>{
+  const old={queuedAt:new Date(Date.now()-DAY).toISOString()}, then=new Date(Date.now()-DAY)
+  fs.rmSync(waiting(root,'aaaaaaaa-1111-4111-8111-111111111111',old))
+  const still=waiting(root,'eeeeeeee-1111-4111-8111-111111111111',old)
+  fs.utimesSync(still,then,then)
+  // Runs for a day: no ticket, but a slot of its own.
+  fs.rmSync(waiting(root,'ffffffff-1111-4111-8111-111111111111',{...old,admittedAt:old.queuedAt,label:'long-run'}))
+  fs.mkdirSync(join(slots,'slot-1'),{recursive:true})
+  fs.writeFileSync(join(slots,'slot-1/owner'),'long-run pid=7 winpid='+process.pid+' start=2026-12-25T00:00:00Z cwd=/x cmd=y\n')
+}
+
+test('acp.65: the tick says nothing about the leftover record of a dead job, also when its process id is in use again',t=>{
+  const {tickNeverStarts}=require('./heavy-ticket.cjs'), {root,queue:slots}=fixture(t)
+  leftovers(root,slots)
+  assert.deepEqual(tickNeverStarts(root,{free:9*GiB,slots}),[])
+})
+
+test('acp.65: the clean-up names the leftover records older than a day once, never a job in the queue or a slot',t=>{
+  const {tellLeftovers}=require('./heavy-ticket.cjs'), {root,queue:slots}=fixture(t)
+  leftovers(root,slots)
+  waiting(root,'bbbbbbbb-1111-4111-8111-111111111111',{queuedAt:new Date(Date.now()-DAY).toISOString()})
+  fs.rmSync(waiting(root,'cccccccc-1111-4111-8111-111111111111'))
+  assert.equal(tellLeftovers(root,{slots}),'leftover gate records older than a day, job not running (2): walk-aaaa, walk-eeee')
+  assert.equal(tellLeftovers(root,{slots}),'','once')
+  assert.equal(tellLeftovers(join(root,'no-such-folder'),{slots}),'')
+})
+
+test('gate-slot prints the sentence once when a job that can never start begins to wait, and nothing for one that fits',t=>{
+  const {root,gate,queue,options}=fixture(t)
+  // An old-format owner blocks admission, so both jobs wait; each gives up at its own deadline.
+  fs.mkdirSync(join(queue,'slot-1'),{recursive:true})
+  fs.writeFileSync(join(queue,'slot-1/owner'),'reserved\n')
+  fs.writeFileSync(join(root,'package.json'),JSON.stringify({private:true,scripts:{'test:big':'exit 0','test:small':'exit 0'}}))
+  fs.writeFileSync(join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'),JSON.stringify({pauses:[],
+    peaks:{'test:big':{bytes:900*GiB,label:'fixture'},'test:small':{bytes:1000,label:'fixture'}}}))
+  fs.mkdirSync(join(root,'.deploy-temp'),{recursive:true})
+  fs.writeFileSync(join(root,'.deploy-temp/free-hour.json'),JSON.stringify({[Date.now()-40*MIN]:GiB}))
+  const run=name=>{
+    const until=new Date(Date.now()+9000).toISOString().replace(/\.\d+Z$/,'Z')
+    return require('node:child_process').spawnSync(shell,[gate,'--wait-until='+until,name,'npm','run','test:'+name],{...options,encoding:'utf8',timeout:90000}).stderr
+  }
+  const big=run('big')
+  assert.match(big,/waiting for a free slot/)
+  assert.equal(big.match(/NEVER STARTS: big needs 900\.00 GiB, the most free memory of the last hour was /g)?.length,1,big)
+  const small=run('small')
+  assert.match(small,/waiting for a free slot/)
+  assert.doesNotMatch(small,/NEVER STARTS/)
+})
+
+test('acp.64: the gate takes the end of a list from ACP_GATE_LIST_UNTIL and does not hand it to the command',async t=>{
+  const {root,gate,options}=fixture(t), ledger=join(root,'.planning/workstreams/dev/HEAVY-PAUSES.json'), rows=json(ledger)
+  const put=active=>{ fs.writeFileSync(ledger+'.new',JSON.stringify({...json(ledger),active})); fs.renameSync(ledger+'.new',ledger) }
+  // This process stands for the signed-in walk that runs.
+  put({id:'walk',pid:process.pid,label:'walk',type:'signed-in-walk:next-start',startedAt:new Date().toISOString(),need:rows.peaks['suite#a'].bytes,shared:false})
+  const at=ms=>new Date(Date.now()+ms).toISOString()
+  const child=spawn(shell,[gate,'--wait-until='+at(3000),'626-list-wait','bash','-c','echo list=${ACP_GATE_LIST_UNTIL-unset}'],
+    {...options,env:{...options.env,ACP_GATE_LIST_UNTIL:at(60000)}})
+  let out='', log=''
+  child.stdout.on('data',bytes=>{out+=bytes})
+  child.stderr.on('data',bytes=>{log+=bytes})
+  const code=new Promise(done=>child.on('close',done))
+  await new Promise(done=>setTimeout(done,9000))
+  assert.equal(child.exitCode,null,'still waiting after its own time: '+log)
+  put(null)
+  assert.equal(await code,0,log)
+  assert.match(out,/list=unset/)
+})

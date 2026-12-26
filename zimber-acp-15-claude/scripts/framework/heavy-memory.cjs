@@ -666,6 +666,7 @@ function waitUntil(text, now = Date.now()) {
 // acp.47: the gate's own entry (heavy-run.cjs) gives a queued job without --wait-until this long, from its first RAM shortfall as
 // the head, before it is refused: an at-once 75 cost an agent a classify-and-resubmit round each time.
 const MEMORY_WAIT_MS = 45 * 60000
+const HOLD_ON = 'hold on'
 function softUntil(root, ticket) {
   try { const row = read(join(waiting(root), ticket + '.json'), undefined); if (row?.ticket === ticket) return row.softUntil } catch { /* none */ }
 }
@@ -676,6 +677,10 @@ const waiting = root => join(registry(root), 'waiting')
 const WAITER_FRESH_MS = 60000
 // Since when a page job waits for the processor (withMemory).
 const cpuFile = (root, ticket) => join(waiting(root), ticket + '.cpu.json')
+// acp.64: a ticket's own time as it started again behind a job nothing runs beside.
+const listFile = (root, ticket) => join(waiting(root), ticket + '.list.json')
+// acp.64: a turn held past its half hour: this little still missing, or a gap that got smaller by SHRINK_STEP within SHRINK_MS, waits on.
+const NEARLY_BYTES = 0.1 * 1024 ** 3, SHRINK_STEP = 16 * 1024 ** 2, SHRINK_MS = 5 * 60000
 function waiter(root, ticket, own = false) {
   let row
   try { row = read(join(waiting(root), ticket + '.json'), undefined) } catch { return }
@@ -939,17 +944,35 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
     const busy = heap.pages && typeof gate?.name === 'string' ? await (wait?.busy ?? busyShare)() : 0
     // A later stage of a walk build already holds the turn, and the light line starts nothing beside a build: it waits in place
     // until the runs that still go have ended, instead of giving the turn up (measured: refused 0.14 GiB short of the
-    // compile, 42 s after its first stage had fitted).
-    if (solo && Number.isFinite(wait?.holdUntil)) {
-      const looks = running(state(root)).filter(p => p.look)
-      const required = needFor(plannedPeak(state(root), type, heap).peak) + (looks.length ? BESIDE_GIB : 2) * GiB +
-        looks.reduce((sum, p) => sum + stillTakes(root, p), 0)
-      if (free() < required && Date.now() < wait.holdUntil) console.error('gate-slot: ' + label + ' holds its turn and waits for ' +
-        (Math.ceil((required - free()) / GiB * 100) / 100).toFixed(2) + ' GiB, until ' + new Date(wait.holdUntil).toISOString() + ' at the latest')
-      while (free() < required && Date.now() < wait.holdUntil) await delay(wait.pollMs ?? 5000)
+    // compile, 42 s after its first stage had fitted). The admission below has the last word: short there, the stage comes back
+    // here (acp.64: it saw its memory free, measured 13 MB short a moment later and gave the whole build up).
+    const holding = solo && Number.isFinite(wait?.holdUntil), firstStopGiB = stopGiB
+    let smallest, told = false
+    // Half an hour; after that while little is missing or the gap shrinks, and never past the ticket's own time.
+    const goesOn = short => {
+      const now = Date.now()
+      if (!smallest || short < smallest.short - SHRINK_STEP) smallest = { short, at: now }
+      return now < wait.holdUntil || now < wait.limit && (short < NEARLY_BYTES || now - smallest.at < SHRINK_MS)
     }
-    const status = await locked(root, async data => {
+    const tell = short => {
+      if (told) return
+      told = true
+      console.error('gate-slot: ' + label + ' holds its turn and waits for ' + (Math.ceil(short / GiB * 100) / 100).toFixed(2) +
+        ' GiB, until ' + new Date(wait.holdUntil).toISOString() + ', and while little is missing or the gap shrinks until ' +
+        new Date(wait.limit).toISOString() + ' at the latest')
+    }
+    const admission = async data => {
       const peers = running(data)
+      // acp.64: behind a job that nothing runs beside (a signed-in walk, a build) a job of a list waits as long as that one runs, and its own
+      // time starts again, to the end of the list at the latest (measured: both lines of a landing list gave up behind a walk).
+      if (wait?.list && name) {
+        const file = listFile(root, name)
+        if (peers.some(p => !p.shared)) {
+          fs.mkdirSync(waiting(root), { recursive: true })
+          write(file, { until: Math.min(wait.list, Date.now() + MEMORY_WAIT_MS) })
+        }
+        try { until = Math.max(until, read(file, { until }).until) } catch { /* a torn file: the ticket's own time */ }
+      }
       const head = !gate || gate.ready(peers)
       // Without --wait-until only the head's own memory shortfall gets the default wait: any other turn is as before.
       if (until === undefined && wait?.ms >= 0 && head && typeof gate?.name === 'string') {
@@ -1028,8 +1051,15 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       // until the deadline (marked as a memory wait when RAM is what it lacks,
       // so a smaller job may pass it), then a refusal with the reason. A turn
       // held by others counts as at least one byte short. A refusal for queue position is resource 'queue'.
+      // A held turn that is short comes back to wait; what a helper pause put into the ledger leaves it meanwhile.
+      function onHold(short) {
+        tell(short)
+        if (registered) save(root, data, peers)
+        return HOLD_ON
+      }
       function hold(why, shortfall, memory, resource = 'ram') {
         explain(why)
+        if (holding && memory && goesOn(shortfall)) return onHold(shortfall)
         // acp.30: the head that cannot start only because measured suites run marks itself for a backfill beside them:
         // exclusive (it waits for the gate to empty) or ram (it lacks memory beside them). Any other hold drops it.
         if (head && typeof gate?.name === 'string') {
@@ -1151,6 +1181,8 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       // A RAM wait (and a passer that does not fit) holds before the ledger records it.
       if (!job.disk.shortfall && job.freeStart < required && (passing || (until !== undefined && !late)))
         return hold(more(required - job.freeStart) + besideHelpers, required - job.freeStart, true)
+      if (holding && !job.disk.shortfall && job.freeStart < required && goesOn(required - job.freeStart))
+        return onHold(required - job.freeStart)
       if (peers.length && !job.disk.shortfall) {
         job.disk.concurrent = true
         for (const peer of peers) if (peer.disk) peer.disk.concurrent = true
@@ -1174,6 +1206,7 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
       if (heap.pages && typeof gate?.name === 'string') fs.rmSync(cpuFile(root, gate.name), { force: true })
       if (typeof gate?.name === 'string') unmark(root, gate.name)
       if (typeof gate?.name === 'string') headUnmark(root, gate.name)
+      if (wait?.list && name) fs.rmSync(listFile(root, name), { force: true })
       job.admittedAt = stamp()
       gate?.decision?.({ admittedAt: job.admittedAt, ...(fill && { backfilledBehind: fill }) })
       if (fill) console.error('gate-slot: ' + label + ' backfills beside the head ' + fill.label + ' (' + fill.kind +
@@ -1192,7 +1225,20 @@ async function withMemory(root, label, type, execute, free = freemem, programs =
         (peersBooked > job.reserved ? ', peers booked ' + (peersBooked/GiB).toFixed(2) + ' GiB' : '') +
         ', disk after projected writes ' + ((job.disk.free-job.disk.growth-job.disk.reserved)/GiB).toFixed(2) + ' GiB')
       return 0
-    })
+    }
+    let status
+    for (;;) {
+      if (holding) {
+        const looks = running(state(root)).filter(p => p.look)
+        const required = needFor(plannedPeak(state(root), type, heap).peak) + (looks.length ? BESIDE_GIB : 2) * GiB +
+          looks.reduce((sum, p) => sum + stillTakes(root, p), 0)
+        for (let short; (short = required - free()) > 0 && goesOn(short); await delay(wait.pollMs ?? 5000)) tell(short)
+        stopGiB = job.stopGiB = firstStopGiB
+      }
+      status = await locked(root, admission)
+      if (status !== HOLD_ON) break
+      await delay(wait.pollMs ?? 5000)
+    }
     if (status) return (code = status)
     // Sample at most once per second on the existing guard, plus at exit.
     // Unavailable telemetry after admission must not disable the RAM guard.
@@ -1339,7 +1385,14 @@ async function supervise(root, label, distance, start) {
   }
 }
 
-module.exports = { withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
+// acp.62: the memory a job of this type books, from what was measured; with one worker when that is less. 0: nothing known.
+function plannedNeed(root, type, heap) {
+  const data = state(root), plan = plannedPeak(data, type, heap)
+  const one = heap.one && oneWorkerPlan(data, type, heap, plan, needFor(plan.peak) - 1)
+  return sizeOf(data, type, one || plan).need || 0
+}
+
+module.exports = { plannedNeed, withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
   typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
   WAIT_UNTIL_MAX_MS, MEMORY_WAIT_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, canStart, nodeTestKey, nodeRow, partOf, commandHash, stillTakes, noteUse,
   replaceFile, drawsPages, FULL_SHARE, PAGES_WAIT_MS }

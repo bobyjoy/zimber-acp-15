@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync, readFileSync, rmSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, utimesSync, statSync, unlinkSync } = require('node:fs')
 const { freemem, homedir, tmpdir } = require('node:os')
 const { join, resolve, basename, dirname } = require('node:path')
-const { nodeRow, partOf, commandHash, withMemory, canStart, drawsPages, supervise, jobType, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
+const { nodeRow, partOf, commandHash, withMemory, canStart, drawsPages, supervise, jobType, plannedNeed, sweepOutput, typesRun, waitUntil, workerCount, NEXT_START_WALK, MEMORY_WAIT_MS } =
   require('./heavy-memory.cjs')
 const { queueOrder, cards, treeOf } = require('./heavy-priority.cjs')
 
@@ -479,6 +479,9 @@ function soloCapacity(ticket,args,cwd=process.cwd(),scripts,trees,config=soloCon
       !scripts['pretest:scenarios'] && !scripts['posttest:scenarios']) return 'scenarios'
 }
 
+// acp.64: the end of a whole list of gate jobs (landing-carry sets it). Read once and taken out, so that no command the gate runs inherits it.
+const LIST_UNTIL = Date.parse(process.env.ACP_GATE_LIST_UNTIL)
+delete process.env.ACP_GATE_LIST_UNTIL
 async function main(args, onChild, decision, ticket) {
   const root = resolve(__dirname, '../..')
   const label = (process.env.ACP_GATE_LABEL || 'heavy').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0,100)
@@ -497,6 +500,7 @@ async function main(args, onChild, decision, ticket) {
       return 2
     }
   }
+  if (wait.until !== undefined && LIST_UNTIL > Date.now()) wait.list = LIST_UNTIL
   if (args[0] === '--restartable') {
     const [,distance,shell,...argv] = args
     return supervise(root,label,Number(distance),()=>startHelper(shell,argv))
@@ -534,9 +538,20 @@ async function main(args, onChild, decision, ticket) {
     } })
   } finally { clearInterval(heartbeat) }
 }
+// acp.62: what a waiting job will ask for, before its first try: the biggest of its stages, as the admission plans them.
+function planned(root, args) {
+  const { signedInWalk, nextStart, stages } = launch(args)
+  const types = stages.map(stage => nextStart ? NEXT_START_WALK : jobType(signedInWalk, stage))
+  const sizes = stages.map((stage, i) => {
+    const one = oneWorker(types[i], stage)
+    return plannedNeed(root, types[i], { ...stageHeap(types[i], stage), ...(one && { one }) })
+  })
+  const big = sizes.indexOf(Math.max(...sizes))
+  return { need: sizes[big], type: types[big] }
+}
 // Each stage is its own gate job under one reservation. Only the first may wait (--wait-until):
 // a later stage holds the exclusive turn, so a shortfall there is a refusal at once, never a wait. Only a walk build's later
-// stage waits in place, up to half an hour, while it keeps the turn (heavy-memory.cjs holdUntil).
+// stage waits in place while it keeps the turn: half an hour, and longer while little is missing (heavy-memory.cjs holdUntil, limit).
 const HOLD_MS = 30 * 60000
 async function runStages({ root, label, stages, types, gate, wait = {}, look, start, free = freemem, disk = {}, pollMs }) {
   for (const [index, stage] of stages.entries()) {
@@ -548,7 +563,7 @@ async function runStages({ root, label, stages, types, gate, wait = {}, look, st
       (observe, stopGiB, stats, single) => timedStage(type, () => start(single ? one.args : stage, observe, stopGiB, stats)),
       free, undefined, gate, {...disk, following: types.slice(index + 1)},
       {...stageHeap(type, stage), ...(one && {one}), ...(look && {look}), ...((look || drawsPages(stage)) && {pages: true})}, !index ? wait :
-        { later: true, ...(wait.until !== undefined && { holdUntil: Math.min(wait.until, Date.now() + HOLD_MS), pollMs }) })
+        { later: true, ...(wait.until !== undefined && { holdUntil: Math.min(wait.until, Date.now() + HOLD_MS), limit: wait.until, pollMs }) })
     if (code) return code
   }
   return 0
@@ -557,7 +572,7 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code },
     err => { console.error('gate-slot: command failed', err.message); process.exitCode = 1 })
 }
-module.exports = { main, look, run, overBooked, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
+module.exports = { planned, main, look, run, overBooked, launch, startHelper, queueGate, nearestTicket, groupBytes, timedStage, fullTypes, soloCapacity, preflight,
   stageHeap, oneWorker, runStages }
 // The lane-to-tree map comes from the lane cards (heavy-priority.cjs cards, treeOf): lane -> tree number for
 // each main-repository card (no repo field) whose tree is a 3- or 4-digit lane folder (acp-lane-<NNN>, as treeOf

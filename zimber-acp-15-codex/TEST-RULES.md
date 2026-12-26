@@ -163,14 +163,20 @@ it by hand or with its own tool.
   join (its base_commit is the join's own id).
 - A test may hold a whole file by its id; it never replays an old text of it line by line and never stores the length of a source file.
 - An early run of the joined code on a second computer comes before the landing, when there is one.
+- Before a landing list starts, the tests that hold stored values run on the joined tip and are repaired:
+  `node scripts/codex-acp/pretest-list.mjs --tip=BRANCH --since=REF "--pins=Stale pin" --reds=DIR --out=FILE`. Give every repaired stored value the
+  same words ("Stale pin" here); DIR holds the saved output of earlier landing lists (`.log` files with their RED lines).
 - A red counts as repaired only when it was first seen red with its group's own flags (config, workers, portion) and is green with them.
 
-## A landing that keeps its greens (acp.54 to acp.60)
+## A landing that keeps its greens (acp.54 to acp.64)
 - `node scripts/codex-acp/landing-carry.mjs --dry|--run TIP --part sweep` and `--part beside` run only the test files whose inputs changed since each
   last passed in the landing tree, plus every file nobody can judge. After a repair the same command runs only what the repair can reach.
 - Each run also records what every test file really opened, listed or asked for (`landing-reads.mjs`). While none of that and none of its imports
   has changed, the green goes on, also for a test that lists the source folder. The first run only records. A test that starts a program, a
   thread or a native module has no record and is judged by its text. `LANDING_READS=off` switches it off.
+- A group that never started (exit 75) runs once more at the end of the same run, and waits while a job that excludes it runs
+  (`--wait-until=ISO`, default 12 hours): leave the run going.
+- A plan that ended without landing goes into `"closed"` of `.planning/workstreams/dev/OWNER-REPORT.json`, so no report counts it.
 - It proves nothing about a read it cannot see (inside an installed package, or outside a package's folder and not declared): run `--full` before
   each release and once a week.
 - A stored value that a change renewed: `node scripts/codex-acp/repin-join.mjs --left=REF` names every other file that still holds the old one.

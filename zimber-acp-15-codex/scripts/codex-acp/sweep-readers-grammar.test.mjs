@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {execFileSync} from 'node:child_process'
-import {includeGlobs,inspectReaders,reachGlobs,reachContext,reachIndex,reachMeets} from './sweep-readers.mjs'
+import {carryGlobs,includeGlobs,inspectReaders,reachGlobs,reachContext,reachIndex,reachMeets} from './sweep-readers.mjs'
 import {survey} from './sweep-survey.mjs'
 
 // Four config shapes a real repository uses. One the grammar cannot read sends its whole group to every merge check.
@@ -40,6 +40,30 @@ test('reach selection reads the four configs, the strict grammar still refuses t
   assert.ok(picks('vitest.style-eval.config.ts','evals/style/a.style-eval.ts'))
 })
 
+
+test('the three forms of the carry are read, everything beside them refuses the whole config',()=>{
+  const head="import path from 'node:path'\nimport { defineConfig } from 'vitest/config'\n"
+  const held=(before,after='',options='')=>head+"const config = defineConfig({test:{environment:'node',include:['src/a/*.test.ts'],"+options+"}})\n"+
+    before+'export default config\n'+after
+  const direct=options=>head+"export default defineConfig({test:{environment:'node',include:['src/a/*.test.ts'],"+options+'}})\n'
+  const push="config.test!.include!.push('src/b/*.test.ts')\n"
+  const list=text=>['src/a/x.test.ts','src/a/x.9.test.ts','src/b/x.test.ts','src/c/x.test.ts'].filter(f=>carryGlobs('c.ts',text).some(g=>g.test(f)))
+  assert.deepEqual(list(held('',push)),['src/a/x.test.ts','src/a/x.9.test.ts','src/b/x.test.ts'])
+  assert.deepEqual(list(held(push,push.replace('/b/','/c/'))),['src/a/x.test.ts','src/a/x.9.test.ts','src/b/x.test.ts','src/c/x.test.ts'])
+  // An exclude takes files away from a push after the export as well.
+  assert.deepEqual(list(held('',push,"exclude:['src/*/*.9.test.ts','src/b/*.test.ts'],testTimeout:60_000")),['src/a/x.test.ts'])
+  assert.deepEqual(list(direct('globals: true')),['src/a/x.test.ts','src/a/x.9.test.ts'])
+  for (const text of [
+    held('','config.test!.include!.pop()\n'), held('',"config.test!.include=['src/b/*.test.ts']\n"), held('',"config.test!.exclude!.push('src/a/*.test.ts')\n"),
+    held('','config.test!.include!.push(...more)\n'), held('','config.test!.include!.push(name)\n'), held('',"other.test!.include!.push('src/b/*.test.ts')\n"),
+    held('',"if (process.env.CI) config.test!.include!.push('src/b/*.test.ts')\n"), held('','const late=1\n'), held('',"import 'node:path'\n"),
+    held('',push+'export default config\n'), held('','export const more=1\n'),
+    head+"export default config\nconst config = defineConfig({test:{environment:'node',include:['src/a/*.test.ts']}})\n",
+    direct('')+push, direct('globals: false'), direct('globals: on'), direct("setupFiles: ['src/a/setup.ts']"), direct("exclude: skip"), direct("exclude: ['!src/a/x.test.ts']"),
+    direct('testTimeout: slow'),
+  ]) assert.throws(()=>carryGlobs('c.ts',text),undefined,text)
+})
+
 test('a shape the wider grammar does not know still refuses the whole config',()=>{
   const pushes=real('vitest.bug-fixes.config.ts'), evals=real('vitest.evals.config.ts'), orders=real('vitest.orders.config.ts')
   const refuses=(text,from,to)=>{
@@ -69,21 +93,22 @@ function repo(files) {
   return {dir,done:()=>rmSync(dir,{recursive:true,force:true})}
 }
 
-test('the lenient survey selects a group by files, a test reading a changed file as text included; the strict carry does not',()=>{
+test('the lenient survey selects a group by files, a test reading a changed file as text included; the strict carry too, but no config with an environment of its own',()=>{
   const name='vitest.orders.config.ts', reader='src/lib/orders/reader.test.ts'
-  const r=repo({[name]:real(name),'src/lib/orders/words.ts':'export const a=1',
+  const r=repo({[name]:real(name),'vitest.evals.config.ts':real('vitest.evals.config.ts'),'src/lib/orders/words.ts':'export const a=1',
     [reader]:"import {readFileSync} from 'node:fs'\nreadFileSync('src/lib/orders/words.ts','utf8')",
     'src/lib/orders/other.test.ts':'export const b=2','src/lib/orders/old.browser.test.ts':'export const c=3'})
   try {
     const context=()=>Object.assign(reachContext(r.dir),{cache:join(r.dir,'.cache')})
     const lenient=survey(r.dir,context())
-    assert.deepEqual(lenient.rows[0].tests,['src/lib/orders/other.test.ts',reader])
+    assert.deepEqual(lenient.rows[1].tests,['src/lib/orders/other.test.ts',reader])
     const changed=reachIndex(['src/lib/orders/words.ts'])
     assert.ok(reachMeets(lenient.reach.tests.get(reader).paths,changed))
     assert.ok(!reachMeets(lenient.reach.tests.get('src/lib/orders/other.test.ts').paths,changed))
     const strict=survey(r.dir,context(),{strict:true})
-    assert.equal(strict.rows[0].tests,undefined)
-    assert.match(strict.rows[0].error,/unknown config option/)
+    assert.deepEqual(strict.rows.map(row=>[row.config,row.tests,row.error]),[
+      ['vitest.evals.config.ts',undefined,'an environment from outside the config'],
+      [name,['src/lib/orders/other.test.ts',reader],undefined]])
   } finally { r.done() }
 })
 

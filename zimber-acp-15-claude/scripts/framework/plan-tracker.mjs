@@ -23,6 +23,12 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { scrub } from './handover.mjs'; // the one key scrub (second review N3): card next steps and titles are copied into a committed file
 
+/** The plan ids a file name stands for: a joint summary (759-07-08) counts for each plan it names; a closed plan counts nowhere (acp.65). */
+export function plansOf(name, closed = []) {
+  const m = /^(\d+)((?:-\d{2}[a-z]?){2,})$/.exec(name);
+  return (m ? m[2].slice(1).split('-').map((n) => `${m[1]}-${n}`) : [name]).filter((id) => !closed.includes(id));
+}
+
 const ORDER = ['DONE (merged)', 'IN TRACK', 'BUILT, NOT MERGED', 'IN PROGRESS', 'PLANNED AND CHECKED', 'DRAFT'];
 const RANK = Object.fromEntries(ORDER.map((s, i) => [s, ORDER.length - i]));
 const GIT_MAX = 512 * 1024 * 1024;
@@ -234,7 +240,7 @@ function configuredMain(repo, wts) {
   return { commit, main };
 }
 
-async function scanRepo(repo, since, laneCards = []) {
+async function scanRepo(repo, since, laneCards = [], closed = []) {
   const wts = listWorktrees(repo.path);
   const pinned = Object.hasOwn(repo, 'mainRef') ? configuredMain(repo, wts || []) : null;
   if (!wts || !wts.length) return { ...repo, unreachable: true };
@@ -275,8 +281,7 @@ async function scanRepo(repo, since, laneCards = []) {
       phases.set(ph, pinfo);
       for (const f of files) {
         let m;
-        if ((m = f.match(/^(.+?)-(PLAN|SUMMARY)\.md$/)) && !/-(PLAN-CHECK)/.test(f)) {
-          const id = m[1];
+        if ((m = f.match(/^(.+?)-(PLAN|SUMMARY)\.md$/)) && !/-(PLAN-CHECK)/.test(f)) for (const id of plansOf(m[1], closed)) {
           const key = `${ph}|${id}`;
           const p = plans.get(key) || { phase: ph, id, hasPlan: false, summaryMerged: false, summaryPlaces: [], places: new Set(), planFile: null, title: '' };
           plans.set(key, p);
@@ -287,6 +292,7 @@ async function scanRepo(repo, since, laneCards = []) {
             pinfo.planIds.add(id);
           } else {
             const rel = `.planning/phases/${ph}/${f}`;
+            p.summaryRel ??= rel;
             if (wt === main && merged.has(rel)) p.summaryMerged = true;
             else {
               p.summaryPlaces.push(place);
@@ -314,9 +320,11 @@ async function scanRepo(repo, since, laneCards = []) {
   if (pinned) for (const file of merged) {
     const m = file.match(/^\.planning\/phases\/([^/]+)\/([^/]+)-SUMMARY\.md$/);
     if (!m || m[2].includes('-PLAN-CHECK')) continue;
-    const [, phase, id] = m;
-    plans.delete(phase + '|' + id);
-    rows.push({ phase, id, status: 'DONE (merged)', where: [mainRef + ' @ ' + (main?.path || head)], next: '' });
+    const phase = m[1];
+    for (const id of plansOf(m[2], closed)) {
+      plans.delete(phase + '|' + id);
+      rows.push({ phase, id, status: 'DONE (merged)', where: [mainRef + ' @ ' + (main?.path || head)], next: '' });
+    }
   }
   const current = currentBranches(laneCards, wts, main, repo.path);
   const laneCard = new Map(laneCards.map((c) => [c.lane, c]));
@@ -413,7 +421,7 @@ async function scanRepo(repo, since, laneCards = []) {
       // whose tip contains all the others.
       let branches = [...new Set(where.map((w) => w.split(' @ ')[0]))].filter((b) => b !== 'detached' && b !== mainRef).sort();
       if (next.startsWith('merge ') && branches.length > 1) {
-        const rel = `.planning/phases/${p.phase}/${p.id}-SUMMARY.md`;
+        const rel = p.summaryRel;
         const own = branches.filter((b) => !inherited(b, rel));
         if (own.length) branches = own;
         const tip = branches.find((b) => branches.every((o) => o === b || contains(b, o)));
@@ -511,8 +519,10 @@ export async function generate({ root, cfgPath, now = new Date() }) {
   // lane cards live in the main checkout (some are untracked there); a test or another layout names the folder
   const top = listWorktrees(root);
   const laneCards = readLaneCards(cfg.laneCardsDir || path.join(top && top.length ? top[0].path : root, '.planning', 'workstreams', 'dev', 'lanes'));
+  // the plans that ended without landing, the same list as the owner's report
+  const closed = JSON.parse(readText(path.join(root, '.planning/workstreams/dev/OWNER-REPORT.json')) || '{}').closed || [];
   const results = await Promise.all(repos.map(async (r) => {
-    if (!excluded(r.path) && isDir(r.path)) return scanRepo(r, since, laneCards);
+    if (!excluded(r.path) && isDir(r.path)) return scanRepo(r, since, laneCards, closed);
     if (Object.hasOwn(r, 'mainRef')) throw new Error('Cannot verify mainRef for ' + r.name);
     return { ...r, unreachable: true };
   }));
@@ -684,6 +694,10 @@ async function selfTest() {
   for (const id of ['08-01', '08-01a', '08-01b', '08-02', '08-02a', '08-02b', '08-03', '08-03b']) P('08-split', id, 'Split plan.');
   for (const id of ['08-01a', '08-01b', '08-02a', '08-03b']) w(path.join(repo, `.planning/phases/08-split/${id}-SUMMARY.md`), 's');
   P('03-gamma', '03-01', 'Stale card plan.'); w(path.join(repo, '.planning/phases/03-gamma/03-PROGRESS.md'), '## Next step\nold');
+  // acp.65: one summary for two plans (09-07-08) counts for both; a closed plan (09-01, 09-02) counts nowhere
+  for (const id of ['09-01', '09-02', '09-07', '09-08']) P('09-joint', id, 'Joint plan.');
+  for (const id of ['09-02', '09-07-08']) w(path.join(repo, `.planning/phases/09-joint/${id}-SUMMARY.md`), 's');
+  w(path.join(repo, '.planning/workstreams/dev/OWNER-REPORT.json'), JSON.stringify({ closed: ['09-01', '09-02'] }));
   sh(repo, 'add', '-A'); execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: '2019-01-01T00:00:00', GIT_AUTHOR_DATE: '2019-01-01T00:00:00' } });
   const lane = path.join(tmp, 'lane');
   sh(repo, 'worktree', 'add', '-q', '-b', 'lane1', lane);
@@ -716,6 +730,8 @@ Lane plan ${id}.
   const st = Object.fromEntries(data.results[0].rows.map((r) => [r.id, r]));
   assert.ok(data.doneKeys.has('01-alpha|01-01') && !st['01-01'], 'DONE counted once, not listed');
   assert.deepEqual(Object.keys(st).filter((id) => id.startsWith('08-')).sort(), ['08-02', '08-02b', '08-03'], 'a split plan is done when every letter has its summary');
+  assert.deepEqual([Object.keys(st).filter((id) => id.startsWith('09-')), [...data.doneKeys].filter((k) => k.startsWith('09-')).sort()],
+    [[], ['09-joint|09-07', '09-joint|09-08']], 'a joint summary counts for each plan it names; a closed plan counts nowhere');
   assert.equal(st['01-02'].status, 'BUILT, NOT MERGED');
   assert.match(st['01-02'].where.join(' '), /lane1/);
   assert.equal(st['07-01'].status, 'IN TRACK'); assert.match(st['07-01'].where.join(' '), /9202-track-a/);

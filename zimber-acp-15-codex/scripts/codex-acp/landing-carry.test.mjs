@@ -61,7 +61,7 @@ function world(t,extra={}) {
   const w={tree,git,commit,put,first,bad:new Set(),code:{},jobs:[],time:Date.parse('2026-12-22T00:00:00Z'),drop:new Set()}
   const all=name=>execFileSync('git',['ls-files','src/'+name+'/*.test.ts'],{cwd:tree,encoding:'utf8'}).trim().split('\n').filter(Boolean)
   w.exec=(command,{log,cwd})=>{
-    const label=command[2], name=/-land-[0-9a-f]{10}-(.+)$/.exec(label)[1], args=command.slice(3)
+    const label=command[2], name=/-land-[0-9a-f]{10}-(.+?)(?:-2)?$/.exec(label)[1], args=command.slice(3) // -2: the turn at the end of the list
     w.time+=60000
     const forced=w.code[name]
     if (args[1]==='--prefix' || args[1]==='--test') {
@@ -325,14 +325,14 @@ test('a long Scenarios list runs in portions through the small line; one that di
   const exec=(command,{cwd})=>{
     if (!command.includes('vitest.scenarios.config.ts')) return {status:3}
     const run=command.filter(a=>a.startsWith('src/bp/')); seen.push({command,run})
-    if (seen.length===2) return {status:75}
+    if (seen.length===2 || seen.length===5) return {status:75} // and again when it is tried at the end (acp.64)
     writeFileSync(join(cwd,command.at(-1).slice('--outputFile.json='.length)),JSON.stringify({success:true,numPassedTests:run.length,numFailedTests:0,
       testResults:run.map(name=>({name:join(cwd,name),status:'passed',startTime:0,endTime:1,assertionResults:[]}))}))
     return {status:0}
   }
   w.run('sweep',{exec,lane:'799'})
-  assert.deepEqual(seen.map(s=>s.run.length),[50,50,50,50])
-  assert.deepEqual(seen.flatMap(s=>s.run),files,'every file once, in order')
+  assert.deepEqual(seen.map(s=>s.run.length),[50,50,50,50,50])
+  assert.deepEqual(seen.slice(0,4).flatMap(s=>s.run),files,'every file once, in order')
   assert.match(seen[0].command[1],/light-run\.mjs$/)
   assert.ok(seen[0].command.includes('--maxWorkers=1') && seen[0].command.includes('--first'))
   assert.equal(new Set(seen.map(s=>s.command.at(-1))).size,4,'a report of its own each')
@@ -381,6 +381,20 @@ test('a group that the memory guard stopped runs once more at the end of the sam
   assert.deepEqual([got.code,logs.at(-1),logs.filter(l=>l.startsWith('a')).length],[0,'a-2.log',2])
   assert.match(said.find(l=>l.startsWith('INCOMPLETE')),/runs once more at the end/)
   assert.deepEqual(said.filter(l=>l.startsWith('LEFT')).map(l=>l.split(' (')[0]),['LEFT src/b/pin-two.ts:1 a1a1a1a1a1a1 -> b2b2b2b2b2b2'])
+})
+test('a group that never started runs once more at the end of the same run; its gate commands carry the end of the list (acp.64)',t=>{
+  const w=world(t), said=[], logs=[], ends=[], until=new Date(Date.now()+3600000).toISOString()
+  const got=w.run('sweep',{print:l=>said.push(l),waitUntil:until,exec:(command,options)=>{
+    logs.push(options.log.split(/[\\/]/).at(-1)); ends.push(options.env.ACP_GATE_LIST_UNTIL)
+    return /[\\/]a\.log$/.test(options.log) ? {status:75} : w.exec(command,options)
+  }})
+  assert.deepEqual([got.code,logs.at(-1),logs.filter(l=>l.startsWith('a')).length],[0,'a-2.log',2])
+  assert.match(said.find(l=>l.startsWith('INCOMPLETE')),/exit 75 .*runs once more at the end/)
+  assert.deepEqual([...new Set(ends)],[until])
+  // With no end given, the list ends in 12 hours, the longest the gate takes.
+  const other=world(t), seen=[]
+  other.run('sweep',{exec:(command,options)=>{ seen.push(Date.parse(options.env.ACP_GATE_LIST_UNTIL)-Date.now()); return other.exec(command,options) }})
+  assert.ok(seen[0]>11.9*3600000 && seen[0]<=12*3600000,String(seen[0]))
 })
 test('--back: a second run beside the first takes the portions of a package from the end, and neither runs what passed in the other (measured: three hours in a row)',t=>{
   const M='service-a/video', files=Array.from({length:26},(_,i)=>M+'/test/t'+String(i).padStart(2,'0')+'.test.mjs')

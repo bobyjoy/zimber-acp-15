@@ -10,6 +10,44 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.9 (26 December 2026)
+
+A landing list meets fewer surprises, waits are shorter, and the queue says when a job cannot start. The Claude half moves to
+`1.11.2-acp.65`, the Codex half to `1.11.2-acp.65-codex`.
+
+**What was wrong**
+
+- A landing list went red one test at a time: each held a stored text, hash or field list of code the round had changed on purpose. The test
+  files themselves had not changed, so no early run held them. The early list also read each Vitest config as text and missed files added with
+  `.push()`.
+- Some test groups ran whole at every repair, because the tools could not read their config.
+- A job could ask for more memory than the computer had free all day, and wait without a word.
+- An app build that had waited for its turn gave up because a little memory was missing for a moment. Groups of a landing list gave up behind
+  a long walk, and the list went on without them.
+- One summary for two plans counted both as not started, and a plan that was given up stayed open in the reports.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Stored values first | `pretest-list.mjs --pins --reds` | Both | Lists the tests that hold stored values, changed or not, before the landing list starts |
+| More greens kept | `landing-carry.mjs`, `sweep-readers.mjs` | Both | Carries single files for more shapes of configs |
+| Never starts | `gate-slot.sh`, `heavy-ticket.cjs`, the self tick | Both | Names a waiting job that cannot fit, once, with the way out |
+| Builds keep their turn | `heavy-memory.cjs`, `heavy-run.cjs` | Both | Waits on while little memory is missing or the gap shrinks |
+| Lists finish | `landing-carry.mjs --wait-until` | Both | A group that never started runs once more; it waits behind a job that excludes it |
+| True counts | `owner-report.mjs`, `plan-tracker.mjs` | Both | `"closed"` plans count nowhere; a joint summary counts for each plan |
+
+**What to do when updating**
+
+1. Copy `scripts/framework/`, `scripts/codex-acp/`, `.claude/get-shit-done/` and `tools/codex-health/` again.
+2. Add `"NEVER STARTS"` to the `wake` list in your `.planning/ACP-SETUP.md`.
+3. Before your next landing list run `pretest-list.mjs` with `--pins` and `--reds` (TEST-RULES.md, Joins). It needs the package `typescript`.
+4. The first landing run after the copy may run a few groups whole once more; from the next one their files are carried.
+5. A plan that ended without landing: add it to `"closed"` in `OWNER-REPORT.json`.
+
+Not shipped, as before, because they are bound to the source project: the track tools, the worktree clean-up and the link to a second
+computer. Needs Windows for the memory and process measures.
+
 ## Version 16.8 (25 December 2026)
 
 A landing runs only the tests that can have changed, helpers finish what they start, and the rules and tick programs live in git in one

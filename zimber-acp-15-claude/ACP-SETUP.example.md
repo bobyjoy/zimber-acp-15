@@ -48,7 +48,8 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   and the queue has no room. Add your own known programs to `HINTS` in the script.
 - Progress table (optional): `node scripts/codex-acp/owner-report.mjs` prints plans per track from the files on the branches.
   Settings in `.planning/workstreams/dev/OWNER-REPORT.json`, made-up example:
-  `{"tracks":[{"name":"A","branches":["track-a"],"phases":["700-710"]}],"landed":"dev","due":{"everyHours":3,"day":[9,24]}}`.
+  `{"tracks":[{"name":"A","branches":["track-a"],"phases":["700-710"]}],"landed":"dev","closed":["702-03"],"due":{"everyHours":3,"day":[9,24]}}`.
+  `closed`: plans that ended without landing; the report and the plan tracker count them nowhere.
   The self tick says when one is due. Off: no settings file.
 - The gate books a job by the real memory of its programs (`realPeaks` in `HEAVY-PAUSES.json`, beside the older `peaks`, which
   count for a label until it has a new record). The older sum counted shared pages again and was a hidden margin: watch the first
@@ -68,8 +69,10 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   `"jobKinds": [["video tests", "video"]]` in `.planning/acp-limits.json`.
 - Left runs: `node scripts/codex-acp/left-runs.cjs` (self tick) names each ended `--leave` run once. Runs that another chat reads:
   `"leftRunsOthers": "pattern of their folders"` in the same file.
-- Second computer: `node scripts/codex-acp/pretest-list.mjs --tip=BRANCH --since=REF [--whole=api,ui] [--skip=e2e]` lists the test
-  files for an early run of the round that lands next (vitest configs named `vitest.NAME.config.ts`).
+- Early run: `node scripts/codex-acp/pretest-list.mjs --tip=BRANCH --since=REF [--pins=TEXT] [--reds=DIR] [--whole=api,ui] [--skip=e2e]` lists
+  the test files of the round that lands next: the changed ones, those that hold the marker TEXT and those an earlier landing list named red
+  (vitest configs named `vitest.NAME.config.ts`; needs the package `typescript`). Run it before the landing list, on a second computer when
+  there is one.
 
 ## Landings that keep their greens, and one copy of the rules (acp.54 to acp.60)
 
@@ -218,7 +221,7 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
 ```json
 {"wake":["OVER ","LOW LOAD","HIGH LOAD","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
  "receipt .* ok (true|false)","LANDED","DROPPED","IDLE since .* give it work","memory free [0-7]\\.",
- "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","BLOCKED","question",
+ "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","NEVER STARTS","BLOCKED","question",
  "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],
  "ignore":["^== ","^-- ","^   [0-9a-f]{7,12} .* ago "],"seenHours":6,"maxQuietMinutes":240,"everyMinutes":30}
 ```
