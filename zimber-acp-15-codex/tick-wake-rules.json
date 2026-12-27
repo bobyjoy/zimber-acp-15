@@ -13,7 +13,8 @@
     "^CTX 60m .* \\| REFILL NOW$",
     "\\bland now\\b",
     "^CONFLICTS ",
-    "Check unresolved inbox bindings"
+    "Check unresolved inbox bindings",
+    "NEVER STARTS"
   ],
   "ignore": [],
   "seenHours": 0.75,

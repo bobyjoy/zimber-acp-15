@@ -132,6 +132,10 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   ended at 100k or above 300k, reading until the first written line was 30 percent of all cost, and a fresh start cost about 1.2 USD.
   The context guard speaks at `contextGuard.first` in `.planning/acp-limits.json`: keep it at the same number.
 
+- Wait guard (optional, once per machine): `scripts/framework/wait-guard.mjs`, a hook before every Bash call, refuses a helper's second waiting call
+  in one step; `install-context-guard.mjs` adds, shows and removes it with the context guard. What waiting cost:
+  `node scripts/framework/wait-cost.mjs SESSION-FOLDER/subagents --since ISO`; its last line is the number to compare.
+
 ## Landing and pace (coordinator.md)
 
 - Unlimited mode (example, only while the owner has lifted the phase cap; delete the line to end it). The self tick reads a line of

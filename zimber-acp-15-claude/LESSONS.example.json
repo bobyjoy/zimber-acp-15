@@ -15,14 +15,14 @@
     },
     {
       "id": "one-wait-per-step",
-      "principle": "Waits sent together run one after another. Their sum outlives the prompt cache, and the whole context is paid for again. Send one wait, alone, per step.",
+      "principle": "The calls of one step run one after another. When their sum outlives the prompt cache, the whole context is paid for again. A step that waits holds only that one call; several runs are waited for in one call.",
       "cause": "Example: write what made it happen in your project.",
       "evidence": "Example: write your own measurement.",
       "metric": "coldRereadShare",
       "before": 0.05,
       "target": 0.01,
       "layer": "guard",
-      "where": "scripts/framework/wait-run.mjs",
+      "where": "scripts/framework/wait-guard.mjs (install-context-guard.mjs) and wait-run.mjs; measured with wait-cost.mjs",
       "since": "2030-01-01T00:00:00Z"
     },
     {

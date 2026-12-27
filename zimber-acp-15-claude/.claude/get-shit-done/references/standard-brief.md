@@ -1,4 +1,4 @@
-# Standard brief rules (GSD-ACP acp.20)
+# Standard brief rules (GSD-ACP acp.66)
 
 Every helper a coordinator starts (executor, merger, gate runner, reviewer, researcher, debugger) follows these rules. A brief
 says "Standard rules: .claude/get-shit-done/references/standard-brief.md and .planning/BRIEF-RULES.md" instead of repeating
@@ -25,12 +25,13 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    reads none of its files, or wait by rule 3. Never poll a run any other way: no reads of its log or exit file, no sleep, no
    clock or memory reads in a loop (memory is the gate's job). Only an exit file or a receipt is a result: a missing process
    or a free slot proves nothing. After a guard stop, never rerun the same setup: change it or report the stop.
-3. The wait: while a background run you started is working and you have nothing else to do, call
-   `node scripts/framework/wait-run.mjs --file <exit-file>` with a Bash timeout of 180000, again after each `running:` line,
-   until it prints `finished:` (the exit code); then read the log's counts. Each call blocks up to 170 s (the default
-   `--max`; never a longer one) and prints one line; it keeps your context warm, which costs less than a cold restart.
-   Never a sleep, never any other check of the run. One wait per step, alone: waits sent together run one after another, outlive
-   the cache, and the whole context is paid for again (the script skips the second one).
+3. The wait: when you have nothing else to do while your background runs work, call, ALONE in its step,
+   `node scripts/framework/wait-run.mjs --file <exit-file>` (several runs: one call with `--file A --file B`, it returns at the first
+   that ends, `--all` at the last) with a Bash timeout of 180000, again in the next step after each `running:` line, until it prints
+   `finished:` (the exit code); then read the log's counts. It blocks up to 170 s, because the harness moves a call to the background at
+   180 s. A step that waits holds ONLY that call: your cache lives 5 minutes, calls of one step run one after another, and past it
+   the whole context is paid for again. Never a sleep or a loop of your own, never any other check of the run. No helper of your own
+   that you then wait for, when it may take over 4 minutes: do that work yourself, or name it in your hand-back.
 
 ## Git and files
 
@@ -113,8 +114,8 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     at that tree's HEAD exactly, REF the last tip.json tip or a first-parent commit (without --base it refuses: home dev).
 
 20. Few, full turns. Before a step, list what you need to know, then ask it all in one turn: several commands in one shell call,
-    independent calls side by side, exact line ranges. Every extra turn pays for your whole context again. Measured on four
-    180k executors: 50 to 60k tokens were tool results, about 80k was thinking and overhead spread over 129 to 232 small calls.
+    independent READING calls side by side, exact line ranges; never beside a wait or a long test (rule 3). Every extra turn reads your
+    whole context again.
 
 ## This project's rules
 

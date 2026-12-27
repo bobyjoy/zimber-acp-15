@@ -5,6 +5,27 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.67 (2026-12-27; public Zimber ACP 16.10)
+
+Parity of the two halves. Text only for this package: what was wrong is that the warnings of the 30-minute self tick never reached a Codex
+coordinator (its rounds print their own report), its cards did not send workers to the builder rules, and nothing said what to read first at a
+handover. The Codex half now says all of that (`zimber-acp-15-codex/CHANGELOG.md`).
+
+## 1.11.2-acp.66 (2026-12-27; public Zimber ACP 16.10)
+
+- Waiting no longer costs a helper its whole context again. Cause: a helper's cache lives 5 minutes from its request and the calls of one step
+  run one after another. Measured on one night: 9.25 of 35.5 million written tokens were written a second time after an expired cache, 50 of 55
+  times after a step with several calls, mostly two waits. Over 6,400 steps the cache was kept in every step under 300 s and lost in every one
+  from 310 s on.
+- `wait-run.mjs`: several `--file` in one call (the first that ends, or `--all`). All calls of one helper step share 280 s; the step is read from
+  the helper's own transcript. Outside Claude Code `--max` goes up to 290.
+- `wait-guard.mjs` (new): a hook before Bash that refuses a helper's second waiting call of one step, in one sentence with the right command.
+  `install-context-guard.mjs` adds, shows and removes both guards. Neither is active until you run it.
+- `wait-cost.mjs` (new): the table of reloads by cause, warm waits, and one line to compare between nights.
+- standard-brief: rule 3 (one waiting call alone in its step) and rule 20 (only reading calls side by side, never beside a wait). The two rules
+  pulled in opposite directions before.
+- `tick-watch.mjs`: the rename of its state file is tried again for about 2 s while another program holds the file.
+
 ## 1.11.2-acp.65 (2026-12-26; public Zimber ACP 16.9)
 
 - The tick's "NEVER STARTS" names only a job that is on the gate now: its ticket in the queue, touched within ten minutes, or a slot of its own.

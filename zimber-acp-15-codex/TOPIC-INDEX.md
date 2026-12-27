@@ -9,6 +9,7 @@ report and owner messages. Route detail to the assigned role.
 
 | Topic | Reader and source |
 |---|---|
+| Takeover | Coordinator reads the project's current state and roadmap first ([AGENTS](AGENTS.md)). Warnings the rounds omit: the self tick ([start](COORDINATOR-START.md#dispatch-and-wakes)). Waits: [one rule](TEST-RULES.md#waiting). |
 | Current task | Lane or helper opens only the assigned plan, its progress, touched files and corresponding tests in its authorized tree. Use the current status and exact claim before resuming. |
 | Lane status and returns | Lead uses its own main-dev `.planning/workstreams/dev/lanes/<id>.json` and `.deploy-temp/lane-inbox/<id>/`. Follow [lead pickup](WORKER-CARD.md) and the [lane-card rules](TEST-RULES.md#lane-cards); tracks and the daily landing: [tracks](TEST-RULES.md#tracks). The publisher generates NOW. |
 | Groups | Group sessions follow [short round rules](COORDINATOR-START.md#order-18-overrides-older-startup-and-polling-routines) with their own report. Preserve live claims at restart. |

@@ -115,10 +115,17 @@ export function isAlive(stateFile, now = Date.now()) {
 }
 const hhmm = (t) => (t ? new Date(t).toTimeString().slice(0, 5) : 'never')
 const readState = readJson
+/** Rename, again for about 2 s while another program (an antivirus, a backup) holds the target for a moment. measured: one EPERM ended the watch. */
+export function renameHeld(from, to, { rename = renameSync, pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
+  for (let i = 1; ; i++) {
+    try { return rename(from, to) } catch (e) { if (i > 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e }
+    pause(200)
+  }
+}
 const writeState = (f, s) => {
   mkdirSync(dirname(f), { recursive: true })
   const tmp = f + '.' + process.pid + '.tmp'
-  writeFileSync(tmp, JSON.stringify(s, null, 1)); renameSync(tmp, f)
+  writeFileSync(tmp, JSON.stringify(s, null, 1)); renameHeld(tmp, f)
 }
 function takeLock(stateFile, token) {
   const lock = stateFile + '.lock'

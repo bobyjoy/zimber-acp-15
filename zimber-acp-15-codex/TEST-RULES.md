@@ -1,5 +1,15 @@
 # Test rules
 
+<a id="waiting"></a>
+
+## Waiting
+
+Never poll a run: start it once in the background with an exit file, then do other work or wait. Your cache holds about 30 minutes (Claude's
+helpers: 5), so a wait does not cost you the context again, but every look reads it: take few, long waits. On runs:
+`node scripts/framework/wait-run.mjs --file EXIT-1 --file EXIT-2 --max 290` with `yield_time_ms` 300000, again after each `running:` line (it
+returns at the first run that ends, `--all` at the last). On a worker: `wait_agent` with `timeout_ms` 600000. A shorter wait only when the rest
+is known to be shorter. Never more than 25 minutes between two steps of work you go on with; the coordinator keeps its inbox check.
+
 <a id="correct-tests"></a>
 
 ## A test must be right the first time

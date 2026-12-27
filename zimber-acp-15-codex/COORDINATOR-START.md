@@ -6,6 +6,8 @@
 
 One call per wake: `node scripts/check-collaboration-inbox.js codex --round <EXACT_DELIVERED_KEY>` does inbox, acknowledgement, report and re-arm. Pending packets first (AGENTS.md). Ignore stale keys. A slot-only wake needs a verified release, owner, gates and an eligible waiter. Outside rounds omit `--round` and end with `node scripts/codex-acp/round-wake.mjs --arm` within ten minutes.
 
+Your rounds do not print the self tick's warnings. At each 30-minute check run it, `bash tools/codex-health/self-tick/claude-self-tick.sh` from this package (`ACP_MAIN_REPO` names the main checkout), and act that turn on HIGH LOAD, NEVER STARTS, `LOOK`, ended runs, failed runs and a due progress table; its helper counts and sizes read Claude's transcripts, skip them. Not while Claude coordinates: some lines are told only once.
+
 Decide and dispatch from owner messages and one report. A report with no actionable change ends the round in three steps or fewer: one call for inbox, pickup, report and renewal, one check of receipts, decisions, alarms and capacity, then stop. Delegate inspection, research, repairs, long jobs and even urgent ACP work to small fresh workers. Fix a MISS now. Read deltas. Bound commands; long jobs get a timed watcher. Never poll: every step pays for the cached context again.
 
 After owner questions, show ready-to-landed time per lane and weekly points per landing; activity hides stalls. Then OK or MISS: weekly use and pace per hour, context and calls, the eight purpose shares, coordinator input under 25%, tests + edits + reads over 50%, one call per wake, zero short waits, polls and rereads.

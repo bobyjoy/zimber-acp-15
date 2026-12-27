@@ -290,3 +290,14 @@ test('w11 state is written whole (temp + rename): no stray temp files after a ru
   cli(['--cmd', printing(d, ['== t']), '--state', state, '--rules', rf, '--root', root, '--once'])
   assert.ok(existsSync(state)); assert.ok(!readdirSync(d).some((f) => f.endsWith('.tmp') || f.endsWith('.lock')))
 })
+
+test('w12 renameHeld: a target held for a moment is tried again for about 2 s; any other fault, or a longer hold, is thrown', () => {
+  const { renameHeld } = need(); assert.ok(renameHeld, 'renameHeld must exist')
+  const go = (code, times) => { let n = 0, slept = 0; const opts = { rename: () => { if (++n <= times) throw Object.assign(new Error(code), { code }) }, pause: (ms) => { slept += ms } }
+    try { renameHeld('a', 'b', opts); return { n, slept, ok: true } } catch (e) { return { n, slept, ok: false, code: e.code } } }
+  assert.deepEqual(go('EPERM', 3), { n: 4, slept: 600, ok: true })
+  assert.deepEqual(go('EBUSY', 99), { n: 11, slept: 2000, ok: false, code: 'EBUSY' })
+  assert.deepEqual(go('ENOENT', 1), { n: 1, slept: 0, ok: false, code: 'ENOENT' })
+  const d = mk(); writeFileSync(join(d, 'a'), 'new'); writeFileSync(join(d, 'b'), 'old'); renameHeld(join(d, 'a'), join(d, 'b'))
+  assert.equal(readFileSync(join(d, 'b'), 'utf8'), 'new')
+})

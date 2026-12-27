@@ -4,6 +4,7 @@ Until valid handback to Claude, Codex develops and coordinates from <REPO>. Use 
 
 ## Start once
 
+- At a new handover, before anything else: the coordinator reads the project's current state and roadmap (for example `.planning/RELEASE-CONTINUE-HERE.md` and `.planning/HANDOVER-ROADMAP.md`, when it keeps them). Until a handover takes effect Codex does not coordinate.
 - Root runs `node scripts/check-collaboration-inbox.js codex` first each turn in main and again before ten minutes elapse. Coordinator alone reads each pending packet in full, verifies references, copies it unchanged to the matching Codex in path and issues an immutable new Codex out review with Packet-SHA256 (relative path and hash) and Review-Verdict.
 - Coordinator reads [start](.planning/codex/COORDINATOR-START.md). Workers read [card](.planning/codex/WORKER-CARD.md) and [charter](.planning/codex/leads/). Use the [index](.planning/codex/TOPIC-INDEX.md). Skip archives. Current owner orders prevail.
 - One worker owns each plan through code, tests, receipts and commit. Prepare and dry-run checks during implementation to catch setup failures early. Return once at completion or a real blocker. No polling, progress messages or per-run approvals.

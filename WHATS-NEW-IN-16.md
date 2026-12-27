@@ -10,6 +10,39 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.10 (27 December 2026)
+
+Waiting costs a helper far less, and a Codex coordinator hears the warnings it missed. The Claude half moves to `1.11.2-acp.67`, the Codex half
+to `1.11.2-acp.67-codex`.
+
+**What was wrong**
+
+- A helper's cache lives 5 minutes, and the calls of one step run one after another. Two waits in one step outlived it, and the whole context was
+  paid for again. Measured on one night: 9.25 of 35.5 million written tokens, mostly for two waits in a step. Two rules pulled against each other:
+  ask everything in one turn, and wait once per step.
+- A Codex coordinator never saw the warnings of the 30-minute self tick, its cards did not send workers to the builder rules, and two texts gave
+  two different waiting times.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Several runs, one wait | `wait-run.mjs` | Both | Takes several `--file`; all calls of one step share one time |
+| Wait guard | `wait-guard.mjs`, `install-context-guard.mjs` | Claude only | Refuses a helper's second waiting call in one step. Off until you install it |
+| What waiting cost | `wait-cost.mjs` | Claude only | Reloads by cause, and one number to compare between nights |
+| One rule for waits | `standard-brief.md`, `TEST-RULES.md` | Both | Claude: alone in its step, 170 s. Codex: few long waits, its cache holds about 30 minutes |
+| Warnings reach Codex | `COORDINATOR-START.md`, `tick-wake-rules.json` | Codex | The coordinator runs the self tick at each 30-minute check |
+| Handover reading order | `AGENTS.md` | Codex | Current state and roadmap first |
+| Watch survives a locked file | `tick-watch.mjs` | Both | Tries the rename of its state file again |
+
+**What to do when updating**
+
+1. Copy `scripts/framework/`, `.claude/get-shit-done/` and the Codex half again.
+2. Optional, once per machine: `node scripts/framework/install-context-guard.mjs` (`--status`, `--remove`).
+3. Codex setups: add `"NEVER STARTS"` to the `wake` list of `tick-wake-rules.json`.
+
+Not shipped, as before, because they are bound to the source project: the track tools, the worktree clean-up and the link to a second computer.
+
 ## Version 16.9 (26 December 2026)
 
 A landing list meets fewer surprises, waits are shorter, and the queue says when a job cannot start. The Claude half moves to

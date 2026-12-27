@@ -1,5 +1,18 @@
 # ACP for Codex
 
+## 2026-12-27 — Zimber ACP 16.10 (source 1.11.2-acp.67-codex)
+
+The source moves from 1.11.2-acp.65-codex to 1.11.2-acp.67-codex.
+
+- **Waiting is one rule** (TEST-RULES.md, Waiting). Before, one card asked for waits of at least five minutes and another tool for 170 s. Measured
+  in Codex's own records: the cache holds after gaps of up to 30 minutes, so few long waits are right. `wait-run.mjs` takes several `--file`.
+- **The self tick.** Rounds do not print its warnings (full processor, a job that can never start, a program on no list, failed runs): the
+  coordinator runs it at each 30-minute check (COORDINATOR-START.md).
+- **Workers** read the builder rules and the project's brief rules (WORKER-CARD.md).
+- **At a handover** the coordinator reads the project's current state and roadmap first (AGENTS.md).
+- `NEVER STARTS` is a wake word (tick-wake-rules.json).
+- The hook that guards waits is for Claude Code helpers only; Codex needs none.
+
 ## 2026-12-26 — Zimber ACP 16.9 (source 1.11.2-acp.65-codex)
 
 The source moves from 1.11.2-acp.60-codex to 1.11.2-acp.65-codex.

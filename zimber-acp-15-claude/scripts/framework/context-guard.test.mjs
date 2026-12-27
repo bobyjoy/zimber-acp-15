@@ -102,7 +102,7 @@ test('the script itself: JSON for the model once, then nothing; any fault is sil
 /** The installer copied into a main checkout (.git is a folder) or a linked worktree (.git is a file). */
 function checkout(linked = false) {
   const root = mk(); const dir = path.join(root, 'scripts', 'framework'); fs.mkdirSync(dir, { recursive: true });
-  for (const f of ['install-context-guard.mjs', 'context-guard.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
+  for (const f of ['install-context-guard.mjs', 'context-guard.mjs', 'wait-guard.mjs']) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
   if (linked) fs.writeFileSync(path.join(root, '.git'), 'gitdir: x'); else fs.mkdirSync(path.join(root, '.git'));
   const settings = path.join(root, 'settings.json');
   return { root, settings, go: (...a) => spawnSync(process.execPath, [path.join(dir, 'install-context-guard.mjs'), '--settings', settings, ...a], { encoding: 'utf8' }),
@@ -121,7 +121,7 @@ test('installer: merges, keeps a backup, is safe to repeat, and removes only its
   assert.equal(c.backups().length, 1);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(c.root, c.backups()[0]), 'utf8')), before);
   assert.match(c.go().stdout, /already installed/); assert.equal(c.backups().length, 1);
-  assert.match(c.go('--status').stdout, /^installed: node .*context-guard\.mjs/);
+  assert.match(c.go('--status').stdout, /^context guard: installed: node .*context-guard\.mjs/);
   assert.equal(c.go('--remove').status, 0);
   assert.deepEqual(c.json(), before);
   assert.match(c.go('--remove').stdout, /nothing changed/);

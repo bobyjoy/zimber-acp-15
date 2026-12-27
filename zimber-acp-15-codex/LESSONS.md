@@ -8,6 +8,8 @@ Use the [topic index](TOPIC-INDEX.md) for a recurring failure. The live wording 
 How to add one: write the general principle first, then the cause you measured, then the number you will watch. Keep plan
 numbers, dates and names in your own records. A lesson without a number to watch is an opinion.
 
+Shared lessons of both halves, each with its measure, stand in the project's `.planning/LESSONS.json` (example: `LESSONS.example.json` in the Claude half).
+
 ## Delivery
 
 **Delivery is the measure, not activity.** Tests, reports and reviews can fill every hour while nothing lands.
