@@ -27,24 +27,27 @@ export function resolveLane(arg,lanes=appLanes) {
 }
 const sources=new Map(laneKeys(appLanes).map(([key,branch])=>[key,[root,branch]]));
 sources.set('9326',[engine[0],engine[1][0]]);
+export const reportSources=()=>new Map(sources);
 const hash=/^[a-f0-9]{40}$/;
-function run(cwd,args,env=process.env) {
+function run(cwd,args,env=process.env,until=Infinity) {
+  const timeout=Math.min(15000,until-Date.now());
+  if (!(timeout>0)) throw Error('Lane report deadline');
   const result=spawnSync('git',['--no-optional-locks','--no-replace-objects',...args],{cwd,
-    env:{...env,GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},windowsHide:true,timeout:15000,
+    env:{...env,GIT_NO_LAZY_FETCH:'1',GIT_TERMINAL_PROMPT:'0'},windowsHide:true,timeout,
     encoding:'utf8',maxBuffer:12*1024*1024});
   if (result.error||!(result.status===0||args[0]==='merge-tree'&&result.status===1)) throw Error('Git unavailable');
   return result;
 }
 function git(cwd,...args) { return run(cwd,args).stdout.trim(); }
+function timedGit(cwd,until,...args) { return run(cwd,args,undefined,until).stdout.trim(); }
 // The branch a lane lands into: the home of the card in cwd's lane cards whose branch
 // is this branch, else the card of the branch's leading lane id that names no branch, else dev. The callers pass the main checkout, where the cards live.
-export function laneHome(cwd,branch) {
-  const all=cards(cwd);
+export function laneHome(cwd,branch,all=cards(cwd)) {
   return homeOf(all.find(card=>card.branch===branch)??all.find(card=>card.branch===undefined&&card.lane===String(branch).split('-')[0]));
 }
 // dev here is the home's tip: dev unless the lane's card names a home.
-function tips(cwd,branch,home='dev') {
-  const [dev,head]=git(cwd,'rev-parse','refs/heads/'+home,'refs/heads/'+branch).split(/\r?\n/);
+function tips(cwd,branch,home='dev',until) {
+  const [dev,head]=timedGit(cwd,until,'rev-parse','refs/heads/'+home,'refs/heads/'+branch).split(/\r?\n/);
   if (!hash.test(head)||!hash.test(dev)) throw Error('Missing local ref');
   return {head,dev};
 }
@@ -99,13 +102,13 @@ function execTree(cwd,sha) {
   if (result.status!==0||!result.stdout) throw Error('Cannot identify app inputs');
   return result.stdout;
 }
-function count(cwd,head,dev) {
-  const value=git(cwd,'rev-list','--full-history','--count',head+'..'+dev,'--',...records);
+function count(cwd,head,dev,until) {
+  const value=timedGit(cwd,until,'rev-list','--full-history','--count',head+'..'+dev,'--',...records);
   if (!/^\d+$/.test(value)) throw Error('Missing count');
   return Number(value);
 }
-function stable(cwd,branch,head,dev,home) {
-  const current=tips(cwd,branch,home);
+function stable(cwd,branch,head,dev,home,until) {
+  const current=tips(cwd,branch,home,until);
   if (head!==current.head||dev!==current.dev) throw Error('Refs moved during check');
 }
 export function admission(cwd,branch,sha,home=laneHome(cwd,branch)) {
@@ -116,16 +119,16 @@ export function admission(cwd,branch,sha,home=laneHome(cwd,branch)) {
   stable(cwd,branch,head,dev,home);
   return {head,dev,tested,behind,ok:tested===head&&behind===0};
 }
-function changed(cwd,base,tip) {
-  return run(cwd,['diff','--no-ext-diff','--no-renames','--name-only','-z',base,tip,'--']).stdout.split('\0').filter(Boolean);
+function changed(cwd,base,tip,until) {
+  return run(cwd,['diff','--no-ext-diff','--no-renames','--name-only','-z',base,tip,'--'],undefined,until).stdout.split('\0').filter(Boolean);
 }
-function conflicts(cwd,head,dev) {
-  const objects=git(cwd,'rev-parse','--path-format=absolute','--git-path','objects');
+function conflicts(cwd,head,dev,until) {
+  const objects=timedGit(cwd,until,'rev-parse','--path-format=absolute','--git-path','objects');
   const scratch=mkdtempSync(join(tmpdir(),'acp-merge-'));
   try {
     const {status,stdout}=run(cwd,['merge-tree','--write-tree','--name-only','--no-messages','-z',head,dev],
       {...process.env,GIT_OBJECT_DIRECTORY:scratch,GIT_ALTERNATE_OBJECT_DIRECTORIES:objects,
-        GIT_INDEX_FILE:join(scratch,'index')});
+        GIT_INDEX_FILE:join(scratch,'index')},until);
     const [tree,...paths]=stdout.split('\0').filter(Boolean);
     if (!hash.test(tree)||(status===0)!==(paths.length===0)) throw Error('Uncertain merge');
     return [...new Set(paths)];
@@ -134,23 +137,47 @@ function conflicts(cwd,head,dev) {
   }
 }
 export function inspectLane(cwd,branch,home=laneHome(cwd,branch)) {
-  const {head,dev}=tips(cwd,branch,home), behind=count(cwd,head,dev);
-  const base=git(cwd,'merge-base','--all',head,dev);
+  return inspect(cwd,branch,home,Infinity);
+}
+// A worker can finish well before its peers. Recheck all its tips together
+// at collection time, without paying for a second per-lane history walk.
+export function reportRefs(cwd,until) {
+  const raw=timedGit(cwd,until,'for-each-ref','--format=%(refname:strip=2)%09%(objectname)','refs/heads/');
+  return new Map(raw.split(/\r?\n/).map(line=>line.split('\t')));
+}
+// Only the reporter can reuse a previous path-filtered count. Admission and
+// direct inspection always count afresh. Never reuse a conflict decision.
+export function reportLane(cwd,branch,home,until,prior) {
+  const cache={prior};
+  const result=inspect(cwd,branch,home,until,cache);
+  return {...result,home,cache:cache.next};
+}
+function inspect(cwd,branch,home,until,cache) {
+  const {head,dev}=tips(cwd,branch,home,until);
+  const fingerprint=n=>createHash('sha256').update(JSON.stringify([cwd,branch,home,head,dev,records,n])).digest('base64');
+  const [saved,key]=Array.isArray(cache?.prior)?cache.prior:[];
+  const behind=Number.isSafeInteger(saved)&&saved>=0&&key===fingerprint(saved)?saved:count(cwd,head,dev,until);
+  if (cache) cache.next=[behind,fingerprint(behind)];
+  const base=timedGit(cwd,until,'merge-base','--all',head,dev);
   if (!hash.test(base)) throw Error('Ambiguous merge base');
-  const shared=new Set(changed(cwd,base,dev));
-  const overlap=changed(cwd,base,head).filter(path=>shared.has(path));
+  // An ancestor cannot overlap or conflict with its descendant.
+  const ancestor=cache&&(base===head||base===dev);
+  const shared=new Set(ancestor?[]:changed(cwd,base,dev,until));
+  const overlap=ancestor?[]:changed(cwd,base,head,until).filter(path=>shared.has(path));
   // A planning conflict can require resolution even when tests remain valid.
-  const paths=behind||overlap.length?conflicts(cwd,head,dev):[];
-  stable(cwd,branch,head,dev,home);
+  const paths=!ancestor&&(behind||overlap.length)?conflicts(cwd,head,dev,until):[];
+  stable(cwd,branch,head,dev,home,until);
   return {head,dev,behind,overlap,conflicts:paths};
 }
 
 export function laneReport(mapping=sources,inspect=inspectLane) {
   const summaries=[],files={},details=['## Order 19 · committed paths since merge base',''];
+  const catalogs=new Map();
   for (const [lane,[cwd,branch]] of mapping) {
     try {
-      const home=laneHome(cwd,branch);
-      const {head,dev,behind,overlap,conflicts}=inspect(cwd,branch,home);
+      if (!catalogs.has(cwd)) catalogs.set(cwd,cards(cwd));
+      const home=laneHome(cwd,branch,catalogs.get(cwd));
+      const {head,dev,behind,overlap,conflicts}=inspect(cwd,branch,home,lane);
       files[lane]=conflicts;
       summaries.push(lane+'='+behind+(behind>150?'!':'')+'/'+overlap.length+'/'+conflicts.length);
       details.push('### '+lane+' · '+head.slice(0,10)+' vs '+home+' '+dev.slice(0,10)+' · behind '+behind+

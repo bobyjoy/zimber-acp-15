@@ -5,6 +5,18 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.68 (2026-12-27; public Zimber ACP 16.11)
+
+The coordinator's own wakes are counted. Taken from the token repair of the Codex half, measured before and after.
+- What was wrong: the coordinating chat did work that belongs to helpers, and nothing counted it. Codex: 50 steps and 9.41M input a wake, 39% of
+  all tokens; its own counter was silent because the log had outgrown the reader. After the repair, two checks in a row: 6 to 7 steps, 1.0 to
+  1.4M, 18% and 11%. Claude the same day: a median of 4 steps, but 7 of 39 wakes over 15 steps, the longest 53.
+- wake-steps.mjs (new): steps and input of each wake from the session's log, the owner's turns apart. ALARM: a median over 8, a wake over 15, unknown
+  usage. It reads only the end of the log, which can grow to gigabytes, and says when that is too little. The self tick prints its line.
+- coordinator.md, The day, last rule: at most 8 steps a wake, one lead helper for joins, reviews and runs, a fresh helper for a new task, one
+  bundled packet per check, steps without a named need start side by side, a tool blocked by old records says so.
+- Test: wake-steps.test.mjs (6).
+
 ## 1.11.2-acp.67 (2026-12-27; public Zimber ACP 16.10)
 
 Parity of the two halves. Text only for this package: what was wrong is that the warnings of the 30-minute self tick never reached a Codex

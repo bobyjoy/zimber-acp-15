@@ -108,11 +108,12 @@ test('fresh runtime has one closed row per app lane plus the engine and mandator
   const first=render(sample);
   const pipe=Buffer.from(JSON.stringify(first)).toString('base64');
   assert.ok(decode(pipe,{},now).report.includes(acp));
-  const many=board+Array.from({length:120},(_,i)=>'| '+(i+700)+' | status |').join('\n');
+  const extraStart=Math.max(...Object.keys(first.state.rows).map(Number))+1;
+  const many=board+Array.from({length:120},(_,i)=>'| '+(i+extraStart)+' | status |').join('\n');
   const next=render({...sample,now:now+1,previous:first.state,board:many});
   assert.equal(next.report.split('\n').filter(line=>line===acp).length,1);
   assert.ok(next.report.trim().split('\n').length<=40);
-  assert.match(next.report,/819 \| status/);
+  assert.ok(next.report.includes((extraStart+119)+' | status'));
 });
 test('the lane-row check fails on a missing, a duplicate or an extra lane row',t=>{
   const {root,write}=fixture(t);

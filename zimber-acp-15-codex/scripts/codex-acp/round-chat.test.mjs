@@ -41,6 +41,15 @@ const view=(lines,previous,time=at)=>chatView(lines.join('\n')+'\n',previous,tim
 const wake=(second='01',pid=39320)=>'WAKE armed until 23:26 local time due 21:31 | on-time=0 | HEALTHY | PID '+pid+' supervisor PID 9272 | heartbeat 2026-12-21 21:48:'+second+' local time age=0s';
 const header=(age,clock)=>'READY→LANDED 725=457m@12-16T23:42:02Z 732=296m@12-16T20:04:36Z | WEEKLY 4 pp / ? landed = n/a (a,'+clock+'] incomplete refs/times | PENDING ready age 731='+age+'m | Order 18 · Step 2 '+clock+' local time B/h≤1234 | G2 18:05:05 | +1 only ≥19:05:05 HOLD';
 
+test('a change in coordinator input band resurfaces once without a new alarm for every step',()=>{
+  const sample=n=>activityLines([null,{total:1e6,coord:n,coordCalls:1,calls:1,wakes:1,models:1,work:6e5,
+    waits:0,cells:0,stdin:0,rereads:0}]);
+  const low=view(sample(99999));
+  const high=view(sample(100000),low.state,at+minute);
+  assert.match(high.text,/coord input\/step 100000 <100k MISS/);
+  assert.doesNotMatch(view(sample(102000),high.state,at+2*minute).text,/INPUT|ACT NOW/);
+});
+
 test('rolling clocks, full history, idle context and counter changes do not reopen a quiet round',()=>{
   const sample=(n,sec)=>[header(60+n,sec),wake(sec),
     'INPUT 60m team+G1/G2 '+n+' tokens | tests/edits/project reads est. '+n+'.2% >50% MISS | polls=0',

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,utimesSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {activityLine,activityLines,countActivity,countEfficiency,purposeLine} from './round-efficiency.mjs';
+import {activityLine,activityLines,coordinatorLine,countActivity,countEfficiency,purposeLine} from './round-efficiency.mjs';
 import {counters} from './round-report.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'acp-metrics-'));
@@ -170,6 +170,24 @@ test('coordinator dispatch counts and estimated input survive appends and exclud
   assert.match(legacy[1],/coord dispatch unavailable/);
 });
 
+test('one alarm covers cost, missing usage and the last wake with a ten-wake median',()=>{
+  const row={total:1e6,coord:180000,coordCalls:2};
+  const recent=[99,1,2,3,4,5,6,7,8,9,16].map(n=>[now,'private',1,n,n*90000]);
+  assert.match(coordinatorLine(row,recent),/18.0%.*90000\/step.*last 16 steps, 1440000 input, median 5.5 steps \(10\).*ALARM above 15 steps/);
+  assert.doesNotMatch(coordinatorLine(row,recent.slice(0,4)),/ALARM|private/);
+  for(const sample of [undefined,{...row,missing:true},{...row,coord:250000,coordCalls:5},{...row,coord:200000}])
+    assert.match(coordinatorLine(sample),/ALARM hand over work now.*verified quiet boundary/);
+});
+
+test('check model steps separately from a single successful watcher pickup',()=>{
+  const row={total:1e6,coord:180000,coordCalls:2,work:6e5,calls:1,wakes:1,models:3,waits:0,cells:0,stdin:0,rereads:0};
+  assert.doesNotMatch(activityLines([null,row])[1],/ACT NOW/);
+  const long=activityLines([null,{...row,models:48,maxSteps:48}])[1];
+  assert.match(long,/1\/1=1 target 1 OK .*turn model calls 48\/1.*peak wake steps 48 ≤8 MISS.*Batch Git and second PC checks.*≤3 steps/);
+  assert.match(activityLines([null,{...row,coordCalls:1}])[1],/coord input\/step 180000 <100k MISS.*delegate long work/);
+  assert.match(activityLines([null,{...row,missing:true}])[1],/coord input\/step unavailable/);
+});
+
 test('show one decision across both windows and only for measured misses',()=>{
   const ok={total:100,coord:24,work:51,calls:1,wakes:1,waits:0,cells:0,stdin:0,rereads:0};
   assert.doesNotMatch(activityLines([ok,undefined]).join(' '),/ACT NOW/);
@@ -227,6 +245,8 @@ test('only completed, distinct automatic keys count, including classic four-call
   const worker=counted(begin(message(7))+shell('worker')+finish());
   const stats=countActivity([['a',b],['b',worker]],now,root);
   assert.match(activityLine(30,stats.activity[0]),/1\/1=1 target 1 OK \(turn model calls 2\/1\).*polls=1/);
+  assert.equal(stats.activity[0].maxSteps,2);
+  assert.match(coordinatorLine(stats.activity[0],stats.recentWakes),/last 2 steps, 2 input/);
   assert.match(activityLine(60,stats.activity[1]),/5\/2=2\.5 target 1 MISS/);
   assert.doesNotMatch(JSON.stringify([b.cursor,stats]),/ROUND-|codex|Owner|private|worker/i);
 });

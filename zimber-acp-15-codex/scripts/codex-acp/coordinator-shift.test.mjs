@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {restartInput,shiftStatus,quietBoundary,transferState,pcSettled,inboxStatus,
+import {restartInput,shiftStatus,quietBoundary,retiredLaneIds,transferState,pcSettled,inboxStatus,
   sourceCursor,preparedTurnEnded} from './coordinator-shift.mjs';
 
 const now=Date.parse('2026-12-21T18:30:00Z'),digest=x=>createHash('sha256').update(x).digest('hex');
@@ -88,6 +88,40 @@ test('quiet transfer changes one dispatcher, expires old lease, preserves receip
   for (const key of ['activity','ready','lastAck','due','renewedAt']) assert.deepEqual(next[key],state[key]);
   assert.throws(()=>transferState(next,offer,request,evidence));
 });
+test('only unchanged, landed cards without a checkout can leave the invalid lane hold',t=>{
+  const root=mkdtempSync(join(tmpdir(),'acp-retired-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,encoding:'utf8'}).trim();
+  git('init','-q','-b','dev');
+  git('config','user.name','Local test');
+  git('config','user.email','local@example.invalid');
+  git('config','commit.gpgSign','false');
+  git('config','core.hooksPath','.git/empty-hooks');
+  git('commit','--allow-empty','-qm','seed');
+  const sha=git('rev-parse','HEAD');
+  const dir=join(root,'.planning/workstreams/dev/lanes');
+  mkdirSync(dir,{recursive:true});
+  const old={...state,invalidLanes:['670']};
+  const file=join(dir,'670.json');
+  const put=question=>writeFileSync(file,JSON.stringify({lane:'670',branch:'670-plan',sha,mergeReady:false,question}));
+  put('');
+  git('add','--','.planning/workstreams/dev/lanes/670.json');
+  git('commit','-qm','card');
+  assert.deepEqual(retiredLaneIds(root,old),[]);
+  git('branch','670-plan');
+  const retired=retiredLaneIds(root,old);
+  assert.deepEqual(retired,['670']);
+  assert.equal(quietBoundary(old,now,retired),true);
+  assert.equal(quietBoundary({...old,slotQueue:[1]},now,retired),false);
+  assert.equal(quietBoundary({...old,deferredInbox:true},now,retired),false);
+  assert.deepEqual(retiredLaneIds(root,{...old,named:{670:'main'}}),[]);
+  put('owner decision');
+  assert.deepEqual(retiredLaneIds(root,old),[]);
+  put('');
+  git('switch','-q','670-plan');
+  assert.deepEqual(retiredLaneIds(root,old),[]);
+});
+
 test('pending deliveries, unknown state, heavy slot events, imminent timers and active stops block handoff',()=>{
   for (const part of [{pending:'key'},{awaiting:[{}]},{urgent:true},{slotBacklog:[1]},{slotQueue:[1]},
     {gateWake:1},{gateInFlight:1},{inboxAt:1},{inboxFailed:true},{invalidLanes:['743']},

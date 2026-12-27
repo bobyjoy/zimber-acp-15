@@ -244,6 +244,24 @@ Measure: repeated refusals of one step.
 Cause: a test guard was added to the product and reopened checks that had passed.
 Measure: product lines that only a test needs.
 
+## Tokens of the coordinator
+
+**Count the steps after the report, not the report.** Every step reads the whole chat again, so a small wake message can start a very large turn.
+Cause: integration work (joins, tests, repairs) moved back into the coordinating chat; steps per wake rose from 3 to 50 while the report got shorter.
+Measure: median steps and input of the completed wakes, and the coordinator's share of all input (aim below 25%).
+
+**A meter that cannot read says so.** Unknown is an alarm.
+Cause: the chat's log had outgrown the reader's size limit, so its use was missing from the table and looked fine.
+Measure: rounds with an unknown value and no action.
+
+**A free heavy slot needs a look at work that was never queued.** An empty queue is not an idle project.
+Cause: the slot stayed free for about 35 minutes because the next build waited for steps that only stood earlier in a list.
+Measure: minutes between the end of one heavy run and the start of the next with work ready.
+
+**Old records must not block a tool in silence.** Name them, set the proven ones apart, keep uncertain ones with their owner.
+Cause: cards of finished lanes without one field stopped the quiet hand-over of the coordinator for days.
+Measure: refusals of a tool that name no record.
+
 ## Rules and checkers
 
 **A rule needs a reason, a meter and an end.** Save it when it is made, say when it applies and what it replaces.

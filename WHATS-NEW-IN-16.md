@@ -10,6 +10,39 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.11 (27 December 2026)
+
+The coordinating chat costs far less, and both halves now count what it costs. The Claude half moves to `1.11.2-acp.68`, the Codex half
+to `1.11.2-acp.70-codex`.
+
+**What was wrong**
+
+- The coordinating chat joined, tested and repaired by itself. Every step reads the whole chat again: 50 steps and 9.4 million input tokens for one
+  wake, 39% of everything the team used.
+- Nobody saw it. The log of the chat had outgrown the reader, so its use was missing from the table instead of raising an alarm.
+- A heavy slot stayed free for about 35 minutes, because the steps of a list were read as a waiting line.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Steps per wake | `wake-steps.mjs` | Claude | Counts steps and input of each wake; ALARM over 15 steps, a median over 8, or unknown usage |
+| Steps in the round report | `round-report.mjs`, `round-efficiency.mjs` | Codex | Median, last wake, input per step, use per hour, with an ALARM |
+| One release lead | `coordinator.md`, `COORDINATOR-START.md` | Both | One named helper reviews, joins and tests; the chat decides and ends within 8 steps |
+| Notes that can wait | `round-wake.mjs` | Codex | `Urgency: low` waits for the next pickup |
+| Free slot | `round-report.mjs` | Codex | Compares a free slot with the next run that is ready |
+| Old lane records | `coordinator-shift.mjs` | Codex | Proven old records no longer block the hand-over |
+| Lane counts | `round-lanes.mjs` | Codex | Up to three workers, one time limit |
+| Repair of this package | `round-efficiency.mjs` | Codex | The wake counter knows its own calls in any project folder; it needs the `typescript` package |
+
+**Measured** in two checks in a row after the change: 6 to 7 steps and 1.0 to 1.4 million input a wake; the chat's share 18% and 11%. The first evening only:
+measure your own.
+
+**To take it over**
+
+1. Copy `scripts/framework/`, `.claude/get-shit-done/`, `tools/codex-health/self-tick/` and the Codex half again. No new setting.
+2. Claude: `node scripts/framework/wake-steps.mjs --hours 9` shows your own wakes.
+
 ## Version 16.10 (27 December 2026)
 
 Waiting costs a helper far less, and a Codex coordinator hears the warnings it missed. The Claude half moves to `1.11.2-acp.67`, the Codex half

@@ -135,6 +135,7 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
 - Wait guard (optional, once per machine): `scripts/framework/wait-guard.mjs`, a hook before every Bash call, refuses a helper's second waiting call
   in one step; `install-context-guard.mjs` adds, shows and removes it with the context guard. What waiting cost:
   `node scripts/framework/wait-cost.mjs SESSION-FOLDER/subagents --since ISO`; its last line is the number to compare.
+- Wake steps (acp.68): `node scripts/framework/wake-steps.mjs --hours 9` lists this session's own wakes with steps and input; the self tick prints its one line.
 
 ## Landing and pace (coordinator.md)
 

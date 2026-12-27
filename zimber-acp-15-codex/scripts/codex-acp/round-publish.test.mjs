@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {Readable} from 'node:stream';
 import {test} from 'node:test';
-import {publishRound} from './round-publish.mjs';
-import {lanes,marker} from './round-report.mjs';
+import {decode,publishRound,publishReason,publishStatus} from './round-publish.mjs';
+import {encodeSnapshot,lanes,marker,snapshotBytes} from './round-report.mjs';
 
 const start=Date.parse('2026-12-21T18:00Z');
 const read=file=>readFileSync(file,'utf8');
@@ -89,6 +89,32 @@ test('missing, corrupt, stale and oversize digest state rebaseline visibly witho
     assert.equal(read(f.full(at)),value.report);
   }
   assert.doesNotMatch(await f.publish(f.payload(++at)),/Routine α line/);
+});
+
+test('a large board crosses the bounded pipe intact with all decisions and freshness checks',async t=>{
+  const f=fixture(t),value=f.payload(start,'DECISION confirm approval\n');
+  assert.equal(encodeSnapshot(value),encode(value));
+  value.updated+='\n## Overlap\n'+Array.from({length:44},(_,i)=>('path-'+i+'/render.ts\n').repeat(290)).join('');
+  assert.ok(encode(value).length>snapshotBytes);
+  const packed=encodeSnapshot(value);
+  assert.ok(packed.length<=snapshotBytes);
+  assert.deepEqual(decode(packed,{},start),value);
+  assert.throws(()=>decode(packed,{},start+120001),/Stale/);
+  assert.throws(()=>decode(packed,{at:start},start),/Stale/);
+  const output=await f.publish(value,{snapshot:()=>packed});
+  assert.match(output,/DECISION confirm approval/);
+  assert.equal(read(f.boardPath),value.updated);
+  assert.equal(read(f.full(start)),value.report);
+  const excess=encodeSnapshot({...value,updated:'x'.repeat(1024*1024)});
+  assert.throws(()=>decode(excess,{},start),error=>publishStatus(error)===71);
+});
+
+test('diagnostics distinguish reporter timeout from overflow without private output',()=>{
+  const reason=error=>publishReason(publishStatus({...error,stderr:'private'}));
+  assert.equal(reason({code:'ETIMEDOUT'}),'Reporter timed out.');
+  assert.equal(reason({code:'ENOBUFS'}),'Snapshot too large.');
+  assert.equal(reason({message:'Oversized round state'}),'Round state or chat digest too large.');
+  assert.equal(reason({message:'private'}),'');
 });
 
 test('the private digest can exceed the live state limit but stays under 128 KiB',async t=>{

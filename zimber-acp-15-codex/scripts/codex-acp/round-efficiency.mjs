@@ -25,6 +25,10 @@ export function activityLine(minutes,row,miss={}) {
     ?(100*n/total).toFixed(1)+'% '+target+verdict(pass,'input'):'unavailable';
   const average=valid(calls)&&valid(wakes)&&wakes>0&&calls>=wakes
     ?calls+'/'+wakes+'='+Number((calls/wakes).toFixed(2))+' target 1'+verdict(calls===wakes,'wake'):'unavailable';
+  const mean=!row.missing&&valid(coord)&&coord>0&&coord<=total&&valid(row.coordCalls)&&row.coordCalls>0
+    ?Math.round(coord/row.coordCalls)+' <100k'+verdict(coord<100000*row.coordCalls,'context'):'unavailable';
+  const peak=valid(row.maxSteps)&&row.maxSteps>0&&valid(wakes)&&wakes>0&&valid(models)
+    ?' | peak wake steps '+row.maxSteps+' ≤8'+verdict(row.maxSteps<=8,'long'):'';
   if (cells||stdin||waits||rereads) miss.repeat=true;
   const dispatch=valid(coord)&&valid(starts)&&valid(followups)
     ?'starts='+starts+' followups='+followups+' est. '+(!row.missing&&coord&&coord<=total&&
@@ -32,9 +36,10 @@ export function activityLine(minutes,row,miss={}) {
       ?(100*dispatchInput/coord).toFixed(1)+'% of coord input':'unavailable'):'unavailable';
   return prefix+(row.missing?'tokens unavailable':total+' tokens')+' | coord '+ratio(coord,'<25%',coord*4<total)+
     ' | coord dispatch '+dispatch+
+    ' | coord input/step '+mean+
     ' | tests/edits/project reads est. '+ratio(work,'>50%',work*2>total)+
     ' | watcher tool calls/complete auto wake '+average+
-    (valid(models)&&models>0&&valid(wakes)&&wakes>0?' (turn model calls '+models+'/'+wakes+')':'')+
+    (valid(models)&&models>0&&valid(wakes)&&wakes>0?' (turn model calls '+models+'/'+wakes+')':'')+peak+
     ' | polls='+ (cells+stdin)+' (cell='+cells+' stdin='+stdin+') waits<5m='+waits+' unchanged rereads='+rereads;
 }
 
@@ -45,9 +50,28 @@ export function activityLines(rows) {
   const actions=[];
   if (miss.input) actions.push('Fill eligible slots on both machines. One named owner per topic through execution, verification, save and result/blocker. Keep independent gates. No admin/status helpers. Follow up only for missing input or result');
   if (miss.wake) actions.push('Use one --round call per wake');
+  if (miss.context||miss.long) actions.push('Batch Git and second PC checks, delegate long work. Quiet rounds end in ≤3 steps');
   if (miss.repeat) actions.push('Wait once or use watcher, read changes only');
   if (actions.length) lines[1]+=' | ACT NOW — '+actions.join('. ')+'.';
   return lines;
+}
+
+// A pickup can be one tool call followed by dozens of model steps. Compare
+// completed wakes separately from the whole hour (which includes typed turns).
+export function coordinatorLine(row,recent=[]) {
+  const positive=n=>Number.isSafeInteger(n)&&n>0;
+  const known=!row?.missing&&positive(row?.coord)&&positive(row.coordCalls)&&positive(row.total)&&row.coord<=row.total;
+  const hour=known?(100*row.coord/row.total).toFixed(1)+'% of input, '+Math.round(row.coord/row.coordCalls)+'/step':'usage UNKNOWN';
+  const samples=recent.slice(-10);
+  const steps=samples.map(w=>w[3]).sort((a,b)=>a-b),n=steps.length,last=samples.at(-1);
+  const median=n&&steps.every(positive)?(steps[(n-1)>>1]+steps[n>>1])/2:'?';
+  const wake=last?'last '+(positive(last[3])?last[3]:'?')+' steps, '+(positive(last[4])?last[4]:'?')+
+    ' input, median '+median+' steps ('+n+')':'no completed wake measured';
+  const cost=!known||row.coord*4>=row.total||row.coord>=100000*row.coordCalls;
+  return 'COORD 60m '+hour+'. '+wake+'.'+
+    (last?.[3]>15?' ALARM above 15 steps.':last?.[3]>8?' MISS above 8 steps.':'')+
+    (last&&(!positive(last[4])||median==='?')?' ALARM incomplete wake counts.':'')+
+    (cost?' ALARM hand over work now. Move only at a verified quiet boundary.':'');
 }
 
 export function purposeLine(counts) {
@@ -188,7 +212,7 @@ export function countEfficiency(files,now,root) {
 const inbox=1,ack=2,report=4,arm=8,round=16;
 function wakeActions(cmd,key) {
   let flags=0;
-  for (const match of cmd.replaceAll('\\','/').matchAll(/(?:^|[;|&\r\n])\s*node(?:\.exe)?\s+(?:--no-warnings\s+)?["']?(?:[A-Za-z]:\/<PROJECT_NAME>\/|\.\/)?scripts\/(check-collaboration-inbox\.js|codex-acp\/round-(?:publish|report|wake)\.mjs)["']?\s+([^;|&\r\n]*)/g)) {
+  for (const match of cmd.replaceAll('\\','/').matchAll(/(?:^|[;|&\r\n])\s*node(?:\.exe)?\s+(?:--no-warnings\s+)?["']?(?:[A-Za-z]:\/(?:[^"';|&\r\n]+\/)?|\.\/)?scripts\/(check-collaboration-inbox\.js|codex-acp\/round-(?:publish|report|wake)\.mjs)["']?\s+([^;|&\r\n]*)/g)) {
     const [,path,args]=match;
     const delivered=/^(codex --round|--ack) (ROUND-\d{13}-[a-f0-9]{12})\s*$/.exec(args);
     const matched=delivered&&id(delivered[2])===key?delivered[1]:undefined;
@@ -208,26 +232,31 @@ function wakeActions(cmd,key) {
 function autoTurn(m,kind,at,head) {
   if (kind==='user_message') {
     const key=/(?:\{"type":"user_message","message":"|"role":"user","content":\[\{"type":"input_text","text":")ACP (?:round wake |wake\. [^"]{0,180}scripts\/check-collaboration-inbox\.js codex --round )(ROUND-\d{13}-[a-f0-9]{12})(?=[. "])/.exec(head)?.[1];
-    if (m.turn===undefined) m.turn=key?[at,id(key),0,0,0]:null;
+    if (m.turn===undefined) m.turn=key?[at,id(key),0,0,0,0]:null;
     else if (key&&id(key)!==m.turn?.[1]) m.turn=null;
   } else {
     if (kind==='task_complete'&&m.turn) {
       const flags=m.turn[4];
-      if ((flags&round)||(flags&(inbox|ack|arm))===(inbox|ack|arm)) m.wakes.push(m.turn.slice(0,4));
+      if ((flags&round)||(flags&(inbox|ack|arm))===(inbox|ack|arm)) {
+        const entry=[...m.turn.slice(0,4),m.turn[5]];
+        m.wakes.push(entry);
+        // A replay of a consumed key must not replace the first measurement.
+        if (!m.recent?.some(w=>w[1]===entry[1])) m.recent=[...(m.recent??[]),entry].slice(-10);
+      }
     }
     delete m.turn;
   }
 }
 
 function emptyWindow() {
-  return {total:0,coord:0,work:0,calls:0,wakes:0,models:0,waits:0,cells:0,stdin:0,rereads:0,
+  return {total:0,coord:0,coordCalls:0,work:0,calls:0,wakes:0,models:0,maxSteps:0,waits:0,cells:0,stdin:0,rereads:0,
     starts:0,followups:0,dispatchInput:0};
 }
 
 export function countActivity(files,now,root) {
   const starts=[now-windowMs,now-2*windowMs], since=starts[1], purposes=labels.map(()=>0);
   const activity=starts.map(emptyWindow),versions=new Map(),seen=new Set();
-  let coordinators=0;
+  let coordinators=0,recent;
   for (const [file,source] of files) {
     if (seen.has(file)) continue;
     seen.add(file);
@@ -237,7 +266,7 @@ export function countActivity(files,now,root) {
     // Once per old cursor, seed both windows and replace the old counters.
     // Rebuild only the tail, even for an hours-long coordinator session.
     const rebuild=!cursor.efficiency?.wakes||(coordinator&&!cursor.efficiency.auto);
-    if (rebuild && cursor.offset && cursor.birth!==undefined) {
+    if (rebuild && !cursor.partial && cursor.offset && cursor.birth!==undefined) {
       const consumed=data.lastIndexOf(10)+1;
       const before=cursor.offset-consumed;
       if (before>0) {
@@ -281,7 +310,7 @@ export function countActivity(files,now,root) {
         if (coordinator) for (let j=Math.max(0,m.steps.length-steps);j<m.steps.length;j++) {
           if (m.steps[j][2]) m.steps[j][3]=call[1]/steps;
         }
-        if (m.turn) m.turn[3]++;
+        if (m.turn) { m.turn[3]++; m.turn[5]+=call[1]; }
         m.batch=[0,0];
         continue;
       }
@@ -353,6 +382,7 @@ export function countActivity(files,now,root) {
       if ([tests,edit,project].includes(purpose)) m.batch[1]++;
       if (waits||cells||stdin||repeats.length) m.events.push([at,waits,cells,stdin,...repeats]);
     }
+    if (coordinator) recent=m.recent;
     m.reads=[...last].filter(([,at])=>at>since && at<=now);
     for (const [,purpose] of m.steps) purposes[purpose]++;
     for (const [index,start] of starts.entries()) {
@@ -361,7 +391,7 @@ export function countActivity(files,now,root) {
       for (const [at,input,work] of calls) {
         if (at<=start) continue;
         row.total+=input;
-        if (coordinator) row.coord+=input;
+        if (coordinator) { row.coord+=input; row.coordCalls++; }
         row.work+=work??NaN;
       }
       for (const [at,waits,cells,stdin,...repeats] of m.events) {
@@ -388,10 +418,12 @@ export function countActivity(files,now,root) {
           row.wakes++;
           row.calls+=count||NaN;
           row.models+=models||NaN;
+          row.maxSteps=Math.max(row.maxSteps,models);
         }
       }
     }
   }
   if (coordinators!==1) for (const row of activity) row.coord=row.calls=row.wakes=null;
-  return {efficiency:[activity[0].waits,activity[0].rereads],purposes,activity:seen.size?activity:undefined};
+  return {efficiency:[activity[0].waits,activity[0].rereads],purposes,activity:seen.size?activity:undefined,
+    recentWakes:coordinators===1?recent:undefined};
 }

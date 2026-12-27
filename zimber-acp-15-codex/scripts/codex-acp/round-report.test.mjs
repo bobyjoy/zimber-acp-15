@@ -12,6 +12,7 @@ import {readWake, asyncProof, compileBoard, counters, hour, inventory, options, 
 import {planningReport} from './capacity-watch.mjs';
 import {decode,readSnapshot} from './round-publish.mjs';
 import {parseLandingOrder} from './phase-progress.mjs';
+import {chatView} from './round-chat.mjs';
 import {countActivity} from './round-efficiency.mjs';
 
 test('a live watcher with 45 KiB of cursors stays visible, malformed or oversized state does not',t=>{
@@ -154,6 +155,30 @@ const data={roots:['a'],sessions:[{name:'coord',role:'coord',status:'active',con
 const fixture={now,data,fixes:1,board,notes:[],questions:'## Open\nQuestion?\n\n## Answered\nPRIVATE',
   resources:'RAM 14 GiB',checkpoint:'DELIVERY 60m\nPLAN GATE app\nPLAN GATE sidea\nPLAN GATE sideb'};
 
+test('missing coordinator usage alerts, and only finished large helpers need fresh assignment',()=>{
+  const sample=(status,context)=>render({...fixture,data:{...data,sessions:[...data.sessions,
+    {name:'builder',role:'helper',status,context,count:1,sum:context}]}}).report;
+  assert.match(sample('idle',100001),/COORD 60m usage UNKNOWN.*ALARM hand over work/);
+  assert.match(sample('idle',100001),/Fresh helper for new work after builder/);
+  assert.doesNotMatch(sample('idle',100000)+sample('active',200000),/Fresh helper/);
+});
+
+test('zero locks raise a gate check even without a queued job or a capacity hold',()=>{
+  const latest=[{lane:'9702',id:'0a887ee8-0ce6-4834-ae9d-a82d4c7b47f8',at:now-641000,code:1,outcome:'failed'}];
+  const claims={busy:new Set(),waiting:new Set(),uncertain:new Set()};
+  const sample=(slots=0,changes={},obs=latest,heartbeat=now-50)=>render({...fixture,data:{...data,
+    capacity:{slots},claims:{...claims,...changes},wake:{...wake,heartbeat,activity:{heavy:{latest:obs}}}}}).report;
+  const first=chatView(sample(),null,now);
+  assert.match(first.text,/HEAVY CHECK .*zero locks, last recorded finish 10m ago .*check next eligible build.*Verify owner, prerequisites and gate/);
+  assert.match(chatView(sample(),first.state,now+1).text,/HEAVY CHECK/);
+  assert.match(sample(0,{waiting:new Set(['9702'])}),/verify queue 9702 and holds/);
+  assert.doesNotMatch(sample(1)+sample(undefined,{busy:new Set(['9702'])}),/HEAVY CHECK/);
+  assert.match(sample(0,{uncertain:new Set(['?'])}),/HEAVY UNKNOWN/);
+  for (const report of [sample(0,{},[]),sample(0,{},[{...latest[0],at:now+1}]),
+    sample(0,{},[{...latest[0],code:null,outcome:'interrupted'}]),sample(0,{},latest,now-61000)])
+    assert.match(report,/last recorded finish UNKNOWN/);
+});
+
 test('one numeric efficiency line survives publishing and unchanged rounds without leaking inputs',()=>{
   const board=compileBoard({},lane=>({lane,tree:'509',sha:'abcd1234',state:'Passed',tests:'2/2',
     next:'Merge',blocker:'None',decision:'',question:'',time:new Date(now-1).toISOString(),mergeReady:true}),now);
@@ -289,12 +314,13 @@ test('capacity requires distinct published rounds and sends one bounded alert pe
   assert.doesNotMatch(first.report,/CAPACITY/);
   const replay=idle(first.state,{at:first.state.at});
   assert.doesNotMatch(replay.report,/CAPACITY/);
-  const extra=Array.from({length:100},(_,i)=>'| '+(i+700)+' | queued |').join('\n');
+  const extraStart=Math.max(...Object.keys(first.state.rows).map(Number))+1;
+  const extra=Array.from({length:100},(_,i)=>'| '+(i+extraStart)+' | queued |').join('\n');
   const second=idle(first.state,{extra});
   assert.match(second.report,/CAPACITY \[capacity:19\].*waiting 2.*624,625.*7.00 GiB.*0 main PC locks.*secondPC .*heartbeat=2m.*Allow independent checks/);
   assert.equal(second.report.match(/CAPACITY/g).length,1);
   assert.ok(second.report.trim().split('\n').length<=40);
-  assert.match(second.report,/799 \| queued/);
+  assert.ok(second.report.includes((extraStart+99)+' | queued'));
   assert.doesNotMatch(JSON.stringify(second.state),/Allow independent|Question\?/);
   assert.doesNotMatch(idle(second.state,{waiting:['633']}).report,/CAPACITY/);
   const clear=idle(second.state,{waiting:[]});
@@ -418,6 +444,32 @@ test('40 line overflow keeps all changes and session sizes, malformed role count
   assert.match(result.report,/CTX active coord=90000/);
   assert.throws(()=>options(['--light=3','--light=4']));
   assert.throws(()=>options(['--light=-1']));
+});
+test('a 50-lane live baseline keeps gate evidence, exact deltas and persistent UNKNOWN warnings under 64 KiB',()=>{
+  const rows=Array.from({length:50},(_,i)=>String(700+i));
+  const table='# Dispatch board NOW\n'+rows.map(id=>
+    '| '+id+' | tree '+id+' | abcd1234 | state '+id+' | tests '+id+' | next '+id+
+    ' | blocker '+id+' | decision '+id+' | question '+id+' | 2026-12-13T10:43:53Z | No |').join('\n');
+  const entries=f=>Object.fromEntries(rows.map(id=>[id,f(id)]));
+  const landing=entries(()=>({closed:true,timing:{lines:4,spans:[['slot',1,2]],receipt:'x'.repeat(410)}}));
+  const lag={line:'BEHIND | UNKNOWN 701 hold full tests and landing',details:'full paths',unknown:true,
+    counts:entries(()=>[17,'k'.repeat(44)]),files:entries(id=>id==='701'?null:[])};
+  const input={...fixture,board:table,data:{...data,lag,sessionCache:'x'.repeat(65536)}};
+  const first=render({...input,previous:{landing}});
+  const live=JSON.stringify(first.state)+'\n';
+  assert.ok(Buffer.byteLength(live)<=65536);
+  const previous=JSON.parse(live);
+  assert.deepEqual(previous.landing,landing);
+  assert.deepEqual(previous.roots,data.roots);
+  assert.deepEqual(previous.lagCounts,lag.counts);
+  assert.equal(previous.sessionCache,undefined);
+  assert.equal(typeof previous.fieldHashes,'string');
+  assert.match(render({...input,previous}).report,/BOARD unchanged/);
+  const changed=render({...input,previous,board:table.replace('decision 745','updated')});
+  assert.match(changed.report,/745 decision=updated/);
+  assert.doesNotMatch(changed.report,/decision 744/);
+  assert.match(changed.report,/UNKNOWN 701 hold full tests and landing/);
+  assert.match(render({...input,previous:{...previous,fieldHashes:'corrupt'}}).report,/decision 744/);
 });
 test('conflicts roll out once, shared names appear once and duplicate basenames stay unambiguous',()=>{
   const files={617:['src/shared.ts','a/index.ts'],626:['src/shared.ts','b/index.ts'],628:null};

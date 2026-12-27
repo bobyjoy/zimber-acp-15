@@ -5,10 +5,11 @@ import {lstatSync, readFileSync, readdirSync, realpathSync} from 'node:fs';
 import {freemem, homedir} from 'node:os';
 import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {deflateRawSync,gzipSync,inflateRawSync} from 'node:zlib';
 import {checkpointReport, requireDev} from './capacity-watch.mjs';
 import {countDelivery, repositories} from './delivery-alarm.mjs';
 import {assertActiveHandover} from './watch-receipt.mjs';
-import {laneReport} from './lane-admission.mjs';
+import {collectLanes} from './round-lanes.mjs';
 import {homeArrival,landingSummary} from './landing-time.mjs';
 const {default:heavyPriority}=await import((await import('./layout.mjs')).frameworkUrl('heavy-priority.cjs'));
 import {acceptanceReport,readyEvidence} from './acceptance.mjs';
@@ -18,7 +19,7 @@ import {latestRule,orderSnapshot} from './order-status.mjs';
 import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './phase-progress.mjs';
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
-import {activityLines,countActivity,purposeLine} from './round-efficiency.mjs';
+import {activityLines,coordinatorLine,countActivity,purposeLine} from './round-efficiency.mjs';
 import {jobAlert,legacyGuards,outstanding as jobIssues} from './heavy-jobs.mjs';
 
 export const start = Date.parse('2026-12-13T10:43:53Z'), hour = 3600000;
@@ -129,7 +130,7 @@ export function sessionReader(dir,cache,now,coordinator) {
     // this round's events. Keep the original bytes for the one efficiency pass.
     const seen=files.get(file);
     if (seen) return {data:Buffer.alloc(0),cursor:seen.cursor};
-    const source=cache.read(file,sha(path).slice(0,20));
+    const source=cache.read(file,sha(path).slice(0,20),current&&id===coordinator?now:undefined);
     if (current) {
       const stat=lstatSync(file);
       if (stat.nlink===1&&stat.mtimeMs>=now-hour) {
@@ -159,6 +160,11 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
         const source=read(row.rollout_path,id===root,row.id);
         const bytes=source.data??source;
         counter=counters(bytes,from,now,events,lead?meter:undefined,source.cursor,source.points);
+        // A complete rolling window says nothing about lifetime reads or the opening hour.
+        if (lead&&source.cursor?.partial) {
+          meter.total=NaN;
+          if (first) first.bytes=first.compactions=NaN;
+        }
         for (const [at,input] of source.cursor?.calls??[]) {
           if (at>now-hour&&at<=now) { sum+=input; count++; }
         }
@@ -396,12 +402,32 @@ export function resourceLine(freeBytes,slots,alert='') {
     ' | guard floors for walks and full lane type checks 2 GiB, builds and suites 4 GiB';
   return [status,compact(alert)].filter(Boolean).join(' | ');
 }
-function heavyStatus(latest,now) {
-  if (!Array.isArray(latest) || latest.length>32) return '';
-  const jobs=latest.filter(j=>typeof j?.id==='string' && /^[a-f0-9-]{36}$/.test(j.id) &&
+function heavyJobs(latest,now) {
+  if (!Array.isArray(latest) || latest.length>32) return [];
+  return latest.filter(j=>typeof j?.id==='string' && /^[a-f0-9-]{36}$/.test(j.id) &&
     typeof j.lane==='string' && /^\d{3,4}$/.test(j.lane) && Number.isSafeInteger(j.at) && j.at>0 && j.at<=now &&
     (j.outcome==='interrupted'?j.code===null:['passed','guard-stop','failed','startup-failed'].includes(j.outcome) &&
       Number.isInteger(j.code) && (j.code===0)===(j.outcome==='passed')));
+}
+// A lock snapshot cannot establish continuous idle time, readiness or priority.
+// Check even with an empty queue. A release build can still be unsubmitted.
+function heavyCheck(data,wake,now) {
+  const {slots}=data.capacity??{}, {busy,waiting,uncertain}=data.claims??{};
+  if (slots!==0) return '';
+  if (busy?.size!==0||uncertain?.size!==0||!(waiting instanceof Set))
+    return ' | HEAVY UNKNOWN — reconcile zero locks with claims before scheduling';
+  const latest=data.wake?.activity?.heavy?.latest;
+  const jobs=heavyJobs(latest,data.wakeSampledAt??now);
+  const last=jobs.sort((a,b)=>b.at-a.at)[0];
+  const age=wake.line.startsWith('WAKE armed')&&last&&last.code!==null&&jobs.length===latest.length
+    ?Math.floor(((data.wakeSampledAt??now)-last.at)/60000):null;
+  const lanes=[...waiting].filter(id=>/^\d{3,4}$/.test(id)).sort();
+  const check=lanes.length?'verify queue '+lanes.join(',')+' and holds':'check next eligible build, walk or suite';
+  return ' | HEAVY CHECK — zero locks, last recorded finish '+(age===null?'UNKNOWN':age+'m ago')+
+    (age>=10?' (≥10m)':'')+'. '+check+' now. Verify owner, prerequisites and gate';
+}
+function heavyStatus(latest,now) {
+  const jobs=heavyJobs(latest,now);
   const last=jobs[0];
   if (!last) return '';
   const green=jobs.filter(j=>j.outcome==='passed').length;
@@ -519,8 +545,10 @@ function loadSummary(data,counts,now,previous,landing) {
   const ready=lightWaiting(eligible,now);
   const averages=sessions?.filter(s=>s.count>0).map(s=>
     (unique?short(s.name):s.name)+'='+Math.round(s.sum/s.count)+'/'+s.count);
+  const retired=sessions?.filter(s=>s.role!=='coord'&&s.status==='idle'&&s.context>100000&&s.count>0);
   const workers='CTX 60m avg input tokens/calls '+(averages?.length?averages.join(' ')+' others':'all')+
     ' n/a/0 | busy workers '+(busy??unknown)+' | light ready '+ready.length+' '+(ready.join(',')||'-')+
+    (retired?.length?' | Fresh helper for new work after '+retired.map(s=>short(s.name)).join(','):'')+
     (busy<3&&ready.length?' | REFILL NOW':'');
   const contexts=['active','idle','unknown'].flatMap(status=>{
     const group=sessions?.filter(s=>s.status===status);
@@ -581,6 +609,27 @@ function compactGates(checkpoint) {
     (stamp?' last open/ready/debt '+stamp+' local time':' last=?')+' | '+
     parts.map(([,name,refs,older,,,last])=>name+' '+refs+' '+older+(last?' '+last:'')).join(' ')];
 }
+// Live state also serves the watcher and landing readers. Keep their fields
+// plain and within 64 KiB. Only private field digests may be compressed.
+function priorFields(value) {
+  if (typeof value!=='string') return value;
+  try { return JSON.parse(inflateRawSync(Buffer.from(value,'base64'),{maxOutputLength:256*1024})); }
+  catch { return undefined; } // Redisplay every lane on a lost baseline.
+}
+function fitBaseline(state,counts,sessionCache) {
+  const hashes=JSON.stringify(state.fieldHashes);
+  if (hashes.length>16*1024) state.fieldHashes=deflateRawSync(hashes).toString('base64');
+  const fits=()=>Buffer.byteLength(JSON.stringify(state))<65536;
+  if (!fits()) delete state.fieldHashes;
+  if (counts) {
+    state.lagCounts=counts;
+    if (!fits()) delete state.lagCounts;
+  }
+  if (sessionCache) {
+    state.sessionCache=sessionCache;
+    if (!fits()) delete state.sessionCache;
+  }
+}
 function laneDelta(key,row,previous,store) {
   const cells=row.split('|').slice(2,-1).map(s=>s.trim());
   if (cells.length!==fields.length+1) return row.split('|').map(cell=>cell.length>84?cell.slice(0,82)+'… ':cell).join('|');
@@ -636,10 +685,11 @@ function ownerAlert({statuses,phases,ownerPreviews},questions,open,night) {
 export function render({now,board,questions,notes,checkpoint,resources,data,counts={},fixes,previous={}}) {
   const from=Math.max(start,now-hour);
   const rows=boardRows(board), digests={}, changes=[],fieldHashes={};
+  const pastFields=priorFields(previous.fieldHashes);
   for (const [key,row] of Object.entries(rows)) {
     digests[key]=sha(row);
-    const delta=laneDelta(key,row,previous.fieldHashes?.[key],fieldHashes);
-    if (digests[key]!==previous.rows?.[key]||(!previous.fieldHashes&&fieldHashes[key])) changes.push(delta);
+    const delta=laneDelta(key,row,pastFields?.[key],fieldHashes);
+    if (digests[key]!==previous.rows?.[key]||(!pastFields&&fieldHashes[key])) changes.push(delta);
   }
   for (const key of Object.keys(previous.rows??{})) if (!rows[key]) changes.push('Removed lane '+key);
   const open=/^## Open\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(questions)?.[1];
@@ -689,7 +739,8 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const morning=Date.parse('2026-12-16T08:00:00+03:00');
   const night=now>=Date.parse('2026-12-16T00:20:00+03:00')&&now<morning;
   const owner=ownerAlert(data,questions,open,night);
-  const lines=[...(owner?[owner]:[]),wake.line+alerts,usage,efficiency,...activityLines(data.activity),
+  const lines=[...(owner?[owner]:[]),wake.line+alerts+heavyCheck(data,wake,now)+' | '+coordinatorLine(data.activity?.[1],data.recentWakes),
+    usage,efficiency,...activityLines(data.activity),
     purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? AGE UNKNOWN | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
     line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
     !previous.details?.includes(hashes[i]))];
@@ -706,7 +757,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   if (data.group2) lines.push(data.group2);
   const pathDigest=data.lag?sha(data.lag.details):undefined;
   const conflicts=conflictDelta(data.lag?.files,previous.conflictHashes);
-  if (data.lag&&(pathDigest!==previous.pathDigest||!previous.conflictHashes)) lines.push(data.lag.line);
+  if (data.lag&&(data.lag.unknown||pathDigest!==previous.pathDigest||!previous.conflictHashes)) lines.push(data.lag.line);
   if (conflicts.text) lines.push('CONFLICTS '+conflicts.text);
   const capacity=capacityAlert(data.capacity,data.remote?.summary??data.secondPC,open,now,previous);
   if (capacity.line) lines.push(capacity.line);
@@ -761,7 +812,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const state={at:now,weeklyBase:delivery.base,acpSince:data.acpSince,landing:landing.state,capacity:capacity.state,blockers:data.check?.blockers,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
     nextVerified:previous.nextVerified??(verified?{...prior,loops:0,eligible:true,nextOK:true}:summary.nextOK?summary:undefined),
     firstPass:previous.firstPass??(firstHour?.eligible?firstHour:summary.eligible?summary:undefined)};
-  if (data.sessionCache&&Buffer.byteLength(JSON.stringify(state))+data.sessionCache.length+32<65536) state.sessionCache=data.sessionCache;
+  fitBaseline(state,data.lag?.counts,data.sessionCache);
   const outstanding=data.remote?.unresolved??[];
   const jobs=outstanding.length?'\n## Second PC unresolved jobs\n\n'+outstanding.map(({key,minutes,overdue,queued,supersededBy})=>
     '- `'+key+'` '+minutes+'m '+(queued?'queued':'sent')+(supersededBy?
@@ -828,10 +879,18 @@ export function target() {
   return {root,dev,boardPath,path,previous,now};
 }
 
+export const snapshotBytes=256*1024;
+export function encodeSnapshot(output) {
+  const raw=Buffer.from(JSON.stringify(output));
+  // Keep the original ASCII pipe for small reports. Never clip a warning,
+  // decision or path list to fit the transport.
+  return (raw.length>snapshotBytes*3/4?gzipSync(raw):raw).toString('base64');
+}
 async function main() {
   const args=process.argv.slice(2), snapshot=args[0]==='--snapshot';
   const counts=options(snapshot?args.slice(1):args);
   const {root,dev,previous,now}=target();
+  const lag=collectLanes(now,previous.lagCounts);
   const from=Math.max(start,now-hour);
   let probe;
   try {
@@ -889,10 +948,10 @@ async function main() {
       const evidence=queueEvidence({app,sideb,sidea}[name],rows,now);
       return name==='app'?{...evidence,visible:data.phases.open}:evidence;
     });
-  data.lag=laneReport();
+  data.lag=await lag;
   const output=render({now,board,questions,notes,checkpoint,resources,data,counts,fixes,previous});
   // ASCII survives Windows PowerShell native pipes. The publisher never rescans.
-  process.stdout.write(snapshot?Buffer.from(JSON.stringify(output)).toString('base64')+'\n':output.report);
+  process.stdout.write(snapshot?encodeSnapshot(output)+'\n':output.report);
 }
 if (process.argv[1] && resolve(process.argv[1])===script) main().catch(error=>{
   if (/^Incomplete lane \d+$/.test(error.message)) console.error(error.message);

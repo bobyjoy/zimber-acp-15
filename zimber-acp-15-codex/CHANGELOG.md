@@ -1,5 +1,21 @@
 # ACP for Codex
 
+## 2026-12-27 — Zimber ACP 16.11 (source 1.11.2-acp.70-codex)
+
+The source moves from 1.11.2-acp.67-codex to 1.11.2-acp.70-codex.
+
+- **Short wakes** (COORDINATOR-START.md): at most 8 steps on an event, 3 when quiet; one release lead reviews, joins and tests. Measured: from 50 steps
+  and 9.4M input a wake to 6 to 7 steps and 1.0 to 1.4M; the coordinator's share from 39% to 18% and 11%.
+- **The round report** shows completed wake steps, their recent median, input per step and use per hour, and gives an ALARM on expensive or unknown values.
+  It reads a bounded end of a long log instead of giving up on it.
+- **Free heavy slot**: the report compares zero locks with the last recorded finish and the next eligible run.
+- **Lane counts** run in up to three workers within one time limit (`round-lanes.mjs`); a lane that is not confirmed stays UNKNOWN.
+- **Coordinator shift** sets proven, landed lane records apart from unresolved ones, so old cards no longer block it in silence.
+- **Notes** marked `Urgency: low` are bundled with the next pickup; everything else still wakes at once.
+- **Repair of this package**: the wake counter held a placeholder where the project folder belongs, so it did not know its own calls by full path. It takes
+  any folder now. It also needs the `typescript` package in the project (README.md); without it the counters are too low.
+- Not taken over: the owner report in the source project's own release tables.
+
 ## 2026-12-27 — Zimber ACP 16.10 (source 1.11.2-acp.67-codex)
 
 The source moves from 1.11.2-acp.65-codex to 1.11.2-acp.67-codex.

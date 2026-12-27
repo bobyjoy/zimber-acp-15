@@ -22,6 +22,7 @@ test('only report pickups have a three-step exit and keep actionable work first'
   for (const full of [true,false]) {
     const text=wakeMessage(key,{slots:[],full,safetyOnly:!full});
     assert.match(text,/pending packets first.*HOLD reconcile.*report confirms no actionable change.*3 steps.*handoffs, alerts, decisions and uncertainty first/);
+    assert.match(text,/within 8 steps.*One release lead.*joins serially and tests.*separate worker.*Fresh helper/);
   }
   assert.doesNotMatch(wakeMessage(key,{slots:[],full:false,safetyOnly:false}),/3 steps/);
 });
@@ -72,6 +73,43 @@ function fixture(t) {
     }});
   return {run,sent,lane,ack,file,root,state,lanes,options};
 }
+
+test('only a verified new low notice defers its wake and it still reaches the next timer',async t=>{
+  const {root,options,run,sent,state}=fixture(t);
+  const file='Claude out/new.md',body='# Check\n\nUrgency: low. Next round.\n';
+  mkdirSync(join(root,'Claude out'));
+  writeFileSync(join(root,file),body);
+  options.inbox=()=>`COLLABORATION INBOX: 1 pending Claude packet(s).\n- [NEW] ${file}\n  Expected review binding: Packet-SHA256: ${file} ${createHash('sha256').update(body).digest('hex')}`;
+  options.gate=()=>assert.fail('never suppress the next timed round');
+  await assert.rejects(run(age=>{
+    if (age===10) {assert.equal(state().deferredInbox,true);assert.equal(state().urgent,false);}
+    if (age===31) throw Error('done');
+  }),/done/);
+  assert.deepEqual(sent,[30]);
+  assert.ok(!JSON.stringify(state()).includes(file));
+});
+
+test('a concurrent packet edit cannot inherit low urgency',async t=>{
+  const {root,options,run,sent}=fixture(t);
+  mkdirSync(join(root,'Claude out'));
+  writeFileSync(join(root,'Claude out/new.md'),'Urgency: low.\n');
+  options.inbox=()=> 'COLLABORATION INBOX: 1 pending Claude packet(s).\n- [NEW] Claude out/new.md\n  Expected review binding: Packet-SHA256: Claude out/new.md '+'a'.repeat(64);
+  await assert.rejects(run(age=>{if(age===2) throw Error('done');}),/done/);
+  assert.deepEqual(sent,[0]);
+});
+
+test('a low notice never delays an independent decision',async t=>{
+  const {root,options,run,sent,lane}=fixture(t);
+  const body='Urgency: low.\n';
+  mkdirSync(join(root,'Claude out'));
+  writeFileSync(join(root,'Claude out/new.md'),body);
+  options.inbox=()=> 'COLLABORATION INBOX: 1 pending Claude packet(s).\n- [NEW] Claude out/new.md\n  Expected review binding: Packet-SHA256: Claude out/new.md '+createHash('sha256').update(body).digest('hex');
+  await assert.rejects(run(age=>{
+    if(age===8) lane({decision:'check'});
+    if(age===10) throw Error('done');
+  }),/done/);
+  assert.deepEqual(sent,[8]);
+});
 
 test('inbox cadence is quiet for empty or unchanged packets, observes idle and bundles a worker event',async t=>{
   const {options,run,ack,sent,state,lane}=fixture(t);
@@ -913,17 +951,23 @@ test('one automatic safety pickup wins an exact key once and renews after a week
   }),/done/);
 });
 
-test('report failure still confirms renewal, returns a hold and cannot publish twice',async t=>{
+for (const [status,reason] of [[1,''],[70,'Reporter timed out.'],[71,'Snapshot too large.']])
+test('report failure '+status+' still confirms renewal, returns a hold and cannot publish twice',async t=>{
   const {run,options,lane,state}=fixture(t);
   lane({decision:'waiting'});
   let release, result, key, reports=0;
   const pickup=()=>watchRounds(['--round',key],{...options,foreground:true,
     sleep:()=>new Promise(resolve=>{release=resolve;}),
-    report:()=>{ reports++; throw Error('private reporter error'); }});
+    report:()=>{ reports++; throw Object.assign(Error('private reporter error'),{status,stderr:'private'}); }});
   await assert.rejects(run(async age=>{
     if(age===1) {
       key=state().pending;
-      result=assert.rejects(pickup(),/HOLD.*publication unconfirmed.*\nWAKE armed/);
+      result=assert.rejects(pickup(),error=>{
+        assert.match(error.message,/HOLD.*publication unconfirmed.*\nWAKE armed/);
+        assert.doesNotMatch(error.message,/private/);
+        assert.ok(error.message.includes(reason));
+        return true;
+      });
       await new Promise(resolve=>setImmediate(resolve));
     }
     if(age===2) {

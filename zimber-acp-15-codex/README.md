@@ -15,7 +15,7 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
   watch, wakes and receipts, the landing timeline (`acceptance.mjs`), step aside, test-group planning (`sweep-plan.mjs`,
   `sweep-run.mjs`), rule saving (`acp-save.mjs`), lost-job checks (`heavy-jobs.mjs`), an isolated sweep for a protected
   lane (`sweep-worktree.mjs`) and a catch-up sweep after a dev merge (`sweep-catchup.mjs` with `sweep-readers.mjs`, new in
-  15.4; the reader proof needs the `typescript` package, and without it every group runs). Run a test with `node --test scripts/codex-acp/<name>.test.mjs`.
+  15.4; the reader proof needs the `typescript` package, and without it every group runs; the round counters need it too, and without it they count too little). Run a test with `node --test scripts/codex-acp/<name>.test.mjs`.
 
 Layout and settings (15.2):
 - In a project, `scripts/codex-acp/` and `scripts/framework/` sit side by side, and the inbox script from `exchange/scripts/`

@@ -25,6 +25,7 @@ echo "-- $BASE"; git -C "$REPO" log -3 --format='   %h %cr %s' "$BASE" 2>/dev/nu
 node "$HERE/stall-guard.mjs" 2>&1 | quiet
 node "$HERE/tick-extras.cjs" 2>&1 | quiet
 node "$HERE/load-check.mjs" 2>&1 | quiet
+[ -f "$REPO/scripts/framework/wake-steps.mjs" ] && node "$REPO/scripts/framework/wake-steps.mjs" --line --hours 6 2>&1 | quiet
 # Who holds the memory, how the small-run line stands, and when a progress table is due (scripts/codex-acp, when installed).
 [ -f "$REPO/scripts/codex-acp/memory-holders.mjs" ] && node "$REPO/scripts/codex-acp/memory-holders.mjs" 2>&1 | quiet
 [ -f "$REPO/scripts/codex-acp/light-run.mjs" ] && node "$REPO/scripts/codex-acp/light-run.mjs" --status 2>&1 | quiet | sed -E 's/^(HIGH LOAD: small runs wait over [0-9]+ min) \((.*)\); group.*/\1; group test files into one run, start no new builder\nsmall runs: \2/'

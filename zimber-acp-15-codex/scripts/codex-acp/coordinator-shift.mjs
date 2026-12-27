@@ -60,16 +60,42 @@ export function shiftStatus(state,now,input) {
   return input>60000 ? 'prepare at next quiet boundary' : 'keep current chat';
 }
 
-export function quietBoundary(state,now) {
+// A legacy card can outlive a landed branch. Only a committed, unchanged,
+// question-free card with a landed revision and no checkout is historical.
+// Keep every invalid id in the watcher and report. Never edit cards here.
+export function retiredLaneIds(root,state) {
+  const result=[];
+  if (!Array.isArray(state.invalidLanes)||!state.invalidLanes.length||state.invalidLanes.length>64) return result;
+  try {
+    const merged=new Set(git(root,'for-each-ref','--merged=dev','--format=%(refname:short)%(if)%(worktreepath)%(then) checked-out%(end)','refs/heads').split(/\r?\n/));
+    for (const id of state.invalidLanes) {
+      if (!/^\d{3,4}$/.test(id)||state.named?.[id]) continue;
+      const path='.planning/workstreams/dev/lanes/'+id+'.json';
+      try {
+        const text=plain(join(root,path));
+        if (git(root,'show','dev:'+path)!==text.replaceAll('\r\n','\n').trim()) continue;
+        const row=JSON.parse(text);
+        if (row.lane!==id||row.mergeReady!==false||row.question!==''||row.decision||row.blocker||
+            !/^[a-f0-9]{10,40}$/.test(row.sha)||!/^[\w.-]+$/.test(row.branch)||!row.branch?.startsWith(id+'-')||!merged.has(row.branch)) continue;
+        git(root,'merge-base','--is-ancestor',row.sha,'dev');
+        result.push(id);
+      } catch { /* Missing card, ambiguous revision or moved branch stays blocking. */ }
+    }
+  } catch { return []; }
+  return result;
+}
+
+export function quietBoundary(state,now,retired=[]) {
   return state.pending===null && Array.isArray(state.awaiting) && !state.awaiting.length &&
-    !state.urgent && !state.urgentAt && !state.inboxAt && !state.inboxFailed && !state.gateWake &&
+    !state.urgent && !state.urgentAt && !state.inboxAt && !state.inboxFailed && !state.deferredInbox && !state.gateWake &&
     !state.gateInFlight && !state.slotQueue?.length && !state.slotBacklog?.length &&
-    !state.invalidLanes?.length && !(state.activity?.weeklyStopUntil>now) &&
+    (state.invalidLanes===undefined||Array.isArray(state.invalidLanes)&&state.invalidLanes.every(id=>retired.includes(id))) &&
+    !(state.activity?.weeklyStopUntil>now) &&
     Number.isSafeInteger(state.due) && state.due>now+5*minute;
 }
 
-export function transferState(state,offer,request,{now,idle,head,card,created}) {
-  insist(quietBoundary(state,now) && idle,'Wait for quiet, settled work and an idle source');
+export function transferState(state,offer,request,{now,idle,head,card,created,retired}) {
+  insist(quietBoundary(state,now,retired) && idle,'Wait for quiet, settled work and an idle source');
   insist(uuid.test(offer.from) && state.owner===digest(offer.from) && state.id===offer.id &&
     state.lastAck===offer.ack && state.renewedAt===offer.renewal,'Source has changed');
   insist(uuid.test(request.to) && request.to!==offer.from && request.code===offer.code &&
@@ -101,7 +127,7 @@ function noWork(root) {
   insist(inboxStatus(root)==='CLEAR','Inbox not clear');
 }
 function git(root,...args) {
-  return execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,timeout:5000}).trim();
+  return execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true,timeout:5000,stdio:'pipe'}).trim();
 }
 function snapshot(root) {
   insist(git(root,'branch','--show-current')==='dev','Local dev only');
@@ -175,11 +201,12 @@ async function validate(root,state,offer,request) {
   const old=await coordinatorIdle(offer.from);
   const source=await session(root,offer.from);
   insist(restartInput(source.file)===offer.input,'Restart evidence changed');
+  const retired=retiredLaneIds(root,state);
   await settled(offer.from);
   noWork(root);
   assertActiveHandover(root,offer.at);
   const data=snapshot(root),now=Date.now();
-  return transferState(state,offer,request,{...data,created:target.created,now,
+  return transferState(state,offer,request,{...data,created:target.created,now,retired,
     idle:old(now,offer.at) && preparedTurnEnded(source.file,offer,now)});
 }
 
@@ -230,11 +257,12 @@ async function cli(args) {
   insist(args.length===1 && ['--status','--prepare'].includes(args[0]),'Use --status, --prepare or --accept CODE');
   const input=restartInput(current.file),owner=state.owner===digest(id);
   const status=shiftStatus(state,now,input);
+  const retired=retiredLaneIds(root,state),blocking=(state.invalidLanes??[]).filter(id=>!retired.includes(id));
   if (args[0]==='--status') {
-    console.log(JSON.stringify({owner,restartInput:input,status,quiet:quietBoundary(state,now),leaseActive:state.armedUntil>now}));
+    console.log(JSON.stringify({owner,restartInput:input,status,retired,blocking,quiet:quietBoundary(state,now,retired),leaseActive:state.armedUntil>now}));
     return;
   }
-  insist(owner && quietBoundary(state,now) && status==='prepare at next quiet boundary','Current owner, quiet boundary and high restart required');
+  insist(owner && quietBoundary(state,now,retired) && status==='prepare at next quiet boundary','Current owner, quiet boundary and high restart required');
   insist(!existsSync(join(dir,'capacity-watch.lock')) || state.shiftVersion===1,'Existing watcher must exit normally first');
   await settled(id);
   noWork(root);

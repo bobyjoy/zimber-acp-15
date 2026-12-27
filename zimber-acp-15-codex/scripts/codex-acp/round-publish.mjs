@@ -4,10 +4,21 @@ import {createHash,randomUUID} from 'node:crypto';
 import {closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {boardRows, currentBoard, lanes, marker, target} from './round-report.mjs';
+import {gunzipSync} from 'node:zlib';
+import {boardRows, currentBoard, lanes, marker, snapshotBytes, target} from './round-report.mjs';
 import {chatView} from './round-chat.mjs';
 
-const snapshotBytes=256*1024, digestBytes=128*1024, deadline=90_000;
+const digestBytes=128*1024, deadline=90_000;
+// Cross the child process boundary by exit status only. Never forward a
+// command, stdout, stderr, path, session or packet from a failed collection.
+const errors=new Map([[70,'Reporter timed out.'],[71,'Snapshot too large.'],[72,'Round state or chat digest too large.']]);
+export function publishStatus(error) {
+  if (error.code==='ETIMEDOUT'||error.message==='Snapshot timeout') return 70;
+  if (error.code==='ENOBUFS'||error.code==='ERR_BUFFER_TOO_LARGE'||error.message==='Oversized snapshot') return 71;
+  if (error.message==='Oversized round state') return 72;
+  return 1;
+}
+export function publishReason(status) { return errors.get(status)??''; }
 
 // Bound the entire read-only inventory, including the sum of all Git and
 // inbox probes. Take the publisher lock only after a successful return.
@@ -112,8 +123,11 @@ function publish(value,{path,boardPath,previous},view,install) {
   return baseline+(text ? text.trimEnd()+'\n' : '')+'Full report '+reportPath.replaceAll('\\','/')+'\n';
 }
 export function decode(input,previous,now) {
-  if (!input||input.length>snapshotBytes||!/^[a-zA-Z0-9+/]+=*$/.test(input)) throw Error('Invalid pipe');
-  const value=JSON.parse(Buffer.from(input,'base64').toString('utf8'));
+  if (input?.length>snapshotBytes) throw Error('Oversized snapshot');
+  if (!input||!/^[a-zA-Z0-9+/]+=*$/.test(input)) throw Error('Invalid pipe');
+  const bytes=Buffer.from(input,'base64');
+  const raw=bytes[0]===0x1f&&bytes[1]===0x8b?gunzipSync(bytes,{maxOutputLength:1024*1024}):bytes;
+  const value=JSON.parse(raw.toString('utf8'));
   const {baseline,report,state,updated}=value;
   const rows=boardRows(updated);
   if (baseline!==(previous.at??null)||!Number.isSafeInteger(state.at)||state.at<=baseline||
@@ -152,5 +166,9 @@ export async function publishRound(args,{locate=target,snapshot=collect,stdin=pr
 }
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   try { process.stdout.write(await publishRound(process.argv.slice(2))); }
-  catch { console.error('Step 2 HOLD. Publication unavailable. Check snapshot age, previous baseline and publisher lock.'); process.exitCode=1; }
+  catch (error) {
+    process.exitCode=publishStatus(error);
+    console.error('Step 2 HOLD. Publication unavailable. '+(publishReason(process.exitCode)||
+      'Check snapshot age, previous baseline and publisher lock.'));
+  }
 }

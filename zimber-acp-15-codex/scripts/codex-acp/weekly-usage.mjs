@@ -81,13 +81,20 @@ export function sessionCache(encoded) {
     catch { /* a lost cache starts a new measurement */ }
   }
   const files={},points=new Map(prior.points);
-  function read(path,key) {
+  function read(path,key,roundAt) {
     const stat=lstatSync(path);
-    if (!stat.isFile()||stat.size>128*1024*1024) throw Error('Missing local metadata');
+    const large=stat.size>128*1024*1024;
+    if (!stat.isFile()||large&&(!Number.isSafeInteger(roundAt)||stat.nlink!==1))
+      throw Error('Missing local metadata');
     const saved=prior.files?.[key];
     const cursor=saved?.birth===stat.birthtimeMs&&saved.offset<=stat.size ? saved :
       {birth:stat.birthtimeMs,offset:0};
-    const data=Buffer.alloc(stat.size-cursor.offset);
+    // Long-lived coordinator only. Bound a cold read, then resume at the
+    // absolute byte cursor. Require a pre-window cumulative counter to avoid
+    // counting a rate refresh as a new call or publishing a truncated hour.
+    const cold=large&&stat.size-cursor.offset>24*1024*1024;
+    if (cold) cursor.offset=stat.size-24*1024*1024;
+    let data=Buffer.alloc(stat.size-cursor.offset);
     if (data.length) {
       const fd=openSync(path,'r');
       try {
@@ -97,6 +104,21 @@ export function sessionCache(encoded) {
           n+=count;
         }
       } finally { closeSync(fd); }
+    }
+    if (cold) {
+      let baseline=-1;
+      for (let i=data.indexOf(10)+1,end; i>0&&i<data.length; i=end+1) {
+        end=data.indexOf(10,i);
+        if (end<0) break;
+        const head=data.toString('latin1',i,Math.min(end,i+2048));
+        const at=Date.parse(/^\{"timestamp":"([\dT:.Z-]+)",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"token_count"/.exec(head)?.[1]);
+        if (at>roundAt-65*minute) break;
+        if (Number.isFinite(at)&&/"total_token_usage":\{[^{}]*?"total_tokens":[1-9]\d*(?:,|\})/.test(head)) baseline=i;
+      }
+      if (baseline<0) throw Error('Incomplete coordinator window');
+      data=data.subarray(baseline);
+      files[key]={birth:stat.birthtimeMs,offset:stat.size-data.length,partial:true};
+      return {data,cursor:files[key],points};
     }
     files[key]=cursor;
     return {data,cursor,points};

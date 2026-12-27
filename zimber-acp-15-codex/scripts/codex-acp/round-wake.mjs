@@ -9,7 +9,8 @@ import {dirname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {rolloutPath} from './round-report.mjs';
-import {quietBoundary,requestedShift} from './coordinator-shift.mjs';
+import {publishReason} from './round-publish.mjs';
+import {quietBoundary,requestedShift,retiredLaneIds} from './coordinator-shift.mjs';
 import {observe} from './round-events.mjs';
 import {armDetached} from './round-supervisor.mjs';
 import {appIds,appProgress,landingOrder} from './phase-progress.mjs';
@@ -109,7 +110,8 @@ function slotSummary(slots) {
   }).join(', ');
 }
 const weeklyNotice='Weekly limit reached. Stop dispatch and use --finish.';
-const quietRule='If the report confirms no actionable change, finish within 3 steps. Handle handoffs, alerts, decisions and uncertainty first.';
+const quietRule='If the report confirms no actionable change, finish within 3 steps. Handle handoffs, alerts, decisions and uncertainty first. '+
+  'Event wake: decide, dispatch and end within 8 steps. One release lead reviews returns, joins serially and tests. A separate worker owns the second PC. Fresh helper for new work after 100k.';
 const capacityTask='Check main PC and second PC, dispatch eligible work to idle machines now or name the blocker. '+quietRule;
 const dispatch='Run node --no-warnings scripts/codex-acp/round-publish.mjs --report once (snapshot | publish with a 90-second reporter timeout). '+capacityTask;
 const handback='Bound commands with yield_time_ms=10000. Give long jobs to workers, retain the session ID and let the watcher signal handback. No polling or waiting for workers. End within 10 minutes. ';
@@ -400,6 +402,21 @@ function scanInbox(root) {
       env:{...process.env,COLLABORATION_SCANNER_NO_AUDIT:'1',AI_CONTENT_COLLAB_ROOT:root,GIT_OPTIONAL_LOCKS:'0'}});
 }
 
+// Defer only the extra wake. The scanner still handles every packet first
+// on the next turn. Unknown formats, edits and receipt problems stay urgent.
+function lowNotice(root,binding,output) {
+  const match=/^  Expected review binding: Packet-SHA256: (Claude out\/[\w .-]+\.md) ([a-f0-9]{64})$/.exec(binding);
+  if (!match||!output.split(/\r?\n/).includes('- [NEW] '+match[1])) return false;
+  try {
+    const file=join(root,match[1]),stat=lstatSync(file);
+    if (!stat.isFile()||stat.nlink!==1||stat.size>65536||realpathSync.native(file)!==file) return false;
+    const bytes=readFileSync(file);
+    if (digest(bytes)!==match[2]) return false;
+    const text=bytes.toString('utf8');
+    return /^(?:\uFEFF)?(?:# [^\r\n]+\r?\n)?\s*Urgency: low(?=[.\r\n]|$)/.test(text)&&
+      text.match(/Urgency:/gi)?.length===1;
+  } catch { return false; }
+}
 function pollInbox(root,state,now,inbox) {
   if (!inbox || now-(state.inboxCheckedAt??0)<(state.inboxFailed?1:9)*minute) return;
   state.inboxCheckedAt=now;
@@ -408,7 +425,10 @@ function pollInbox(root,state,now,inbox) {
     const count=output ? Number(/^COLLABORATION INBOX: (\d+) pending Claude packet/.exec(output)?.[1]) : 0;
     if (!Number.isSafeInteger(count)) throw Error('Unknown inbox response');
     const bindings=output.match(/^  Expected review binding: Packet-SHA256: .+$/gm)??[];
-    const ids=!count ? [] : bindings.length===count ? bindings.map(digest) : [digest(output)];
+    const safe=count&&bindings.length===count&&!/‼|\[(?!NEW\])(?:RECEIPT|REWRITTEN)/.test(output);
+    const urgent=safe?bindings.filter(b=>!lowNotice(root,b,output)):bindings;
+    state.deferredInbox=!!safe&&urgent.length<count;
+    const ids=!count ? [] : bindings.length===count ? urgent.map(digest) : [digest(output)];
     if (!ids.length) state.inboxAt=0;
     else if (ids.some(id=>!state.inboxIds?.includes(id))) state.inboxAt=now;
     state.inboxIds=ids;
@@ -431,17 +451,20 @@ export function runDelivery(root,key) {
 }
 
 async function completeDelivery({root,thread,check,sleep,report},id,batch) {
-  let output='',failure,renewal;
+  let output='',failure,renewal,publishing=false;
   const full=batch.full || batch.safetyOnly;
   try {
     if (full) {
       check(root,thread);
       assertActiveHandover(root,Date.now());
+      publishing=true;
       output=report().trimEnd();
       if (!output) throw Error('Missing report');
     }
-  } catch {
-    failure='HOLD. Pickup confirmed but publication unconfirmed. Reconcile before retrying.';
+  } catch (error) {
+    const reason=!publishing?'':error?.code==='ETIMEDOUT'?'Publisher timed out.':error?.code==='ENOBUFS'?
+      'Publisher output too large.':publishReason(error?.status);
+    failure=['HOLD. Pickup confirmed but publication unconfirmed.',reason,'Reconcile before retrying.'].filter(Boolean).join(' ');
   }
   // Even a reporter failure must leave the live watcher covered. Pin its lock
   // and never start another instance, replay a report or claim a newer key.
@@ -746,7 +769,7 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
         if (firedAt>=state.armedUntil) throw Error('Watch expired');
         if (idle(firedAt,after)) { // user activity during verification wins
           const wakeRequired=state.gateWake===state.due && run?.due!==state.due;
-          const gateNow=!!gate && timed && !state.urgent && !state.slotBacklog.length &&
+          const gateNow=!!gate && timed && !state.urgent && !state.deferredInbox && !state.slotBacklog.length &&
             !wakeRequired && !idle.aborted?.() && state.armedUntil-firedAt>60*minute;
           if (gateNow) {
             if (!run) {
@@ -791,7 +814,7 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
       previousLog = state.pending;
       // Only a supervised source can release the dispatch lease. A bad or
       // stale offer must never delay the next timer or stop this watcher.
-      if (supervisorPid && quietBoundary(state,Date.now()) && existsSync(shiftFile)) {
+      if (supervisorPid && existsSync(shiftFile)) {
         let next;
         try {
           const signature=digest(read(shiftFile,1024));
@@ -804,13 +827,13 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
           check(root,thread);
           await clear();
           verifyLock();
-          const at=Date.now();
+          const retired=retiredLaneIds(root,state),at=Date.now();
           let settled=!existsSync(renewal);
           if (!settled) try {
             const last=JSON.parse(read(renewal));
             settled=last.owner===owner && last.at===state.renewedAt && !last.finish;
           } catch { /* a concurrent or invalid renewal wins */ }
-          if (settled && at<state.armedUntil && quietBoundary(state,at) &&
+          if (settled && at<state.armedUntil && quietBoundary(state,at,retired) &&
               idle(at,after) && !idle.aborted?.()) {
             publish(file,next);
             return 'Shift recorded. Source dispatcher released.';

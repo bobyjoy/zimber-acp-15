@@ -64,6 +64,16 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
 9. A tool that gets no answer never chooses the dearest way by itself, because a fallback that copies or reruns everything costs more
    than stopping: it asks again, uses the last good answer, or stops and says so. Work sent to another machine counts as started only
    when its first result has been seen.
+10. A wake is short: read one report, pass each piece of work to a helper, answer, end the turn; at most 8 steps, because every step
+   reads the whole session again (measured in the source project: a coordinator that joined, tested and repaired by itself used 50 steps
+   and 9.4M input a wake, 39% of all tokens; with the rules below 6 to 7 steps and 1.0 to 1.4M, 11 to 18%).
+   - Joining, review of returned work and the test runs of a release or landing belong to ONE named lead helper; the coordinator gets its verdict.
+   - The self tick prints `wake-steps.mjs --line`. ALARM (a median over 8, a wake over 15, usage unknown) is acted on in the same round:
+     name what took the steps and move it to a helper. A value that cannot be measured is an alarm, never "fine".
+   - A fresh helper with a short brief for a new task; an old helper is continued only for the task it has in its context.
+   - Notes to another coordinator go out as one bundled packet per check, marked "Urgency: low" when they can wait: each packet wakes it.
+   - Numbered steps are no waiting line: only a named need makes one step wait for another; everything else starts side by side.
+   - A tool that finds nothing because old records block it says so and names them; it never prints an empty list as "nothing to do".
 
 ## Unlimited mode (the owner lifts the phase cap for a time)
 

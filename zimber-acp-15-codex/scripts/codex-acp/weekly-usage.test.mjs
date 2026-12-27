@@ -1,10 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {appendFileSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync} from 'node:fs';
+import {appendFileSync,mkdtempSync,writeFileSync,unlinkSync,rmdirSync,truncateSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
 import {counters} from './round-report.mjs';
+import {countActivity} from './round-efficiency.mjs';
 
 const now=1800000000000,hour=3600000,reset=now+hour;
 const limit={window_minutes:10080,used_percent:85,resets_at:reset/1000};
@@ -61,6 +62,34 @@ test('one input per call across incremental reads, multiple sessions and rolling
   assert.deepEqual(read(now+3),{sum:600,count:3});
   assert.deepEqual(read(now+hour+1),{sum:100,count:1});
   assert.deepEqual(read(now+hour+3),{sum:0,count:0});
+});
+
+test('a large coordinator log needs a bounded complete window, then resumes from the absolute cursor',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'acp-window-')),file=join(dir,'root');
+  t.after(()=>{unlinkSync(file);rmdirSync(dir);});
+  const event=(at,total)=>JSON.stringify({timestamp:new Date(at).toISOString(),ordinal:1,
+    type:'event_msg',payload:{type:'token_count',info:{
+      total_token_usage:{total_tokens:total},last_token_usage:{input_tokens:178000,total_tokens:180000}}}})+'\n';
+  writeFileSync(file,'');
+  truncateSync(file,128*1024*1024);
+  appendFileSync(file,'\n');
+  assert.throws(()=>sessionCache().read(file,'root'),/Missing local metadata/);
+  assert.throws(()=>sessionCache().read(file,'root',now),/Incomplete coordinator window/);
+  appendFileSync(file,event(now-66*60000,200000)+event(now-1000,200000)+event(now,400000));
+  let state;
+  for (const n of [1,2]) {
+    const cache=sessionCache(state?.sessionCache);
+    const {cursor,points,data}=cache.read(file,'root',now+n);
+    assert.ok(cursor.partial);
+    assert.ok(data.length<1024);
+    counters(data,now+n-hour,now+n,[],undefined,cursor,points);
+    assert.equal(cursor.offset,statSync(file).size);
+    const {activity}=countActivity([[file,{cursor,data,coordinator:true}]],now+n,dir);
+    assert.equal(activity[1].coordCalls,n);
+    assert.equal(activity[1].coord,178000*n);
+    state=cache.finish(now+n);
+    if(n===1) appendFileSync(file,event(now+2,600000));
+  }
 });
 
 test('published cursor reads only the new complete lines and preserves moving counts',t=>{

@@ -41,7 +41,8 @@ function facts(line,emit) {
     put(base.join(cell),stable,down);
     for (let i=0;i<parts.length;i++) {
       const part=parts[i];
-      if (/^heavy latest /.test(part) && parts[i+1]) put(part+cell+parts[++i]);
+      if (part.startsWith('HEAVY CHECK ')) put(part,part,false,true);
+      else if (/^heavy latest /.test(part) && parts[i+1]) put(part+cell+parts[++i]);
       else if (/^(?:LOST|LIVE ORPHAN|VERIFY) /.test(part) && parts[i+1]?.startsWith('check heavy-completions')) {
         const action=parts[++i];
         const jobs=part.split(/, (?=(?:LOST|LIVE ORPHAN|VERIFY) )/).filter(job=>
@@ -58,7 +59,7 @@ function facts(line,emit) {
     const [head,...parts]=line.split(cell);
     const prefix=head.split(' ').slice(0,2).join(' ');
     const flags=parts.filter(s=>/\b(?:MISS|OK|unavailable)\b/.test(s)).map(s=>
-      s.replace(/\d+(?:\.\d+)?% (?!MISS|OK)/g,'').replace(/\d+\/\d+=[\d.]+/g,'ratio')
+      s.replace(/(coord input\/step|peak wake steps) \d+ /,'$1 ').replace(/\d+(?:\.\d+)?% (?!MISS|OK)/g,'').replace(/\d+\/\d+=[\d.]+/g,'ratio')
         .replace(/\(turn model calls .*$/,'').trim());
     const repeats=[...line.matchAll(/(polls|waits<5m|unchanged rereads)=(\d+)/g)].filter(m=>Number(m[2])>0).map(m=>m[1]);
     const actions=parts.filter(s=>s.startsWith('ACT NOW'));
