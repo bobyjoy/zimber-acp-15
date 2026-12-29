@@ -11,8 +11,8 @@
 // Settings: landingCarry in .planning/acp-limits.json (nothing set: only the vitest configs, no packages):
 //   sweep      names of configs without a script of their own that belong to the sweep part all the same
 //   always     node test files that run at every landing
-//   packages   [{dir, files, folders, atOnce, each}]: a folder with its own package.json and test/*.test.mjs. files and folders are what its tests read
-//              outside dir; declare them by hand, a read that is not declared is carried wrongly until the weekly full round. atOnce: N files at once
+//   packages   [{dir, files, folders, text, atOnce, each}]: a folder with its own package.json and test/*.test.mjs. files and folders are what its tests
+//              read outside dir (files with all they import, text: files read as plain text only); declare them by hand, a read that is not declared is carried wrongly until the weekly full round. atOnce: N files at once
 //              through the small line; each: N files a portion, each portion proves its files. Without the two its own "npm test" runs in the queue.
 //   portions   names of configs that run in portions beside "scenarios", the slowest suite
 // After a repair that changed only test files, a file that cannot be judged runs again only when it can come to a test file (testReaders).
@@ -254,9 +254,9 @@ export function facts(root,tip,ctx=reachContext(root,{rev:tip})) {
 
 // Everything a package's own suite reads: its folder whole, the root manifests, its declared outside files and what they reach.
 export function packageInputs(root,ctx,dir) {
-  const {files=[],folders=[]}=PACKAGES.get(dir) ?? {}
+  const {files=[],folders=[],text=[]}=PACKAGES.get(dir) ?? {}
   const reach=files.length ? fileReaches(root,files,ctx,{strict:true}) : new Map()
-  return {paths:[dir+'/','package.json','package-lock.json',...folders,...new Set([...reach.values()].flatMap(r=>r.paths))],
+  return {paths:[dir+'/','package.json','package-lock.json',...folders,...text,...new Set([...reach.values()].flatMap(r=>r.paths))],
     blind:[...reach.values()].find(r=>r.always)?.why ?? ''}
 }
 

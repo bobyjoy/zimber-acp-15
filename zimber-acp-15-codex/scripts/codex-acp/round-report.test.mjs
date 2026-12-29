@@ -7,13 +7,29 @@ import {execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
-import {readWake, asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
-  render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, queueEvidence, queueLines, arrivalFor} from './round-report.mjs';
-import {planningReport} from './capacity-watch.mjs';
+import {readWake, sampleWake, asyncProof, compileBoard, counters, hour, inventory, options, pendingNotes, groupStart, secondGroup, recheckBoard,
+  render, resourceLine, rolloutPath, sessionReader, slotCount, start, wakeStatus, arrivalFor} from './round-report.mjs';
+import {classifyWork} from './parallel-work.mjs';
 import {decode,readSnapshot} from './round-publish.mjs';
 import {parseLandingOrder} from './phase-progress.mjs';
 import {chatView} from './round-chat.mjs';
 import {countActivity} from './round-efficiency.mjs';
+
+test('a cached green from an older watcher cannot override an unadmitted gate receipt',t=>{
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'wake-proof-')));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const dir=join(root,'.deploy-temp','receipt-notices'),jobs=join(root,'.deploy-temp','heavy-completions');
+  for (const folder of [dir,jobs]) mkdirSync(folder,{recursive:true});
+  const at=Date.now(),id='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',lane='9701',label=lane+'-kb';
+  const row={id,lane,label,outcome:'passed',code:0,at};
+  const stamp=new Date(at).toISOString();
+  writeFileSync(join(dir,'round-wake.json'),JSON.stringify({activity:{heavy:{latest:[row]}}}));
+  writeFileSync(join(jobs,id+'.gate.json'),JSON.stringify({...row,supervisorStartedAt:stamp,queuedAt:stamp,
+    supervisorPid:123,ticket:at+'000000-123',endedAt:stamp}));
+  const [checked]=readWake(root).activity.heavy.latest;
+  assert.equal(checked.outcome,'failed');
+  assert.equal(checked.code,70);
+});
 
 test('a live watcher with 45 KiB of cursors stays visible, malformed or oversized state does not',t=>{
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'wake-size-')));
@@ -163,6 +179,16 @@ test('missing coordinator usage alerts, and only finished large helpers need fre
   assert.doesNotMatch(sample('idle',100000)+sample('active',200000),/Fresh helper/);
 });
 
+test('disk: cleanup and alarm lines survive the report and pickup without arbitrary child text',()=>{
+  const sample=diskLine=>render({...fixture,data:{...data,wake:{...wake,diskLine}}}).report;
+  for (const line of ['ALARM DISK cleanup failed','DISK 1 tree, 2 media, kept busy 5']) {
+    const report=sample(line);
+    assert.ok(report.split('\n').includes(line));
+    assert.ok(chatView(report,null,now).text.includes(line));
+  }
+  assert.doesNotMatch(sample('DISK bad\nPRIVATE')+sample('PRIVATE'),/PRIVATE/);
+});
+
 test('zero locks raise a gate check even without a queued job or a capacity hold',()=>{
   const latest=[{lane:'9702',id:'0a887ee8-0ce6-4834-ae9d-a82d4c7b47f8',at:now-641000,code:1,outcome:'failed'}];
   const claims={busy:new Set(),waiting:new Set(),uncertain:new Set()};
@@ -250,38 +276,32 @@ test('a fresh step-aside suppresses ordinary refill in this report without chang
   writeFileSync(join(root,'.deploy-temp/acceptance-624.jsonl'),JSON.stringify({kind:'start',end:now-3*hour}));
   const rows=[{id:'624',plans:{started:['01'],todo:[],deferred:[],left:1,total:1,done:0}}];
   const statuses={624:{mergeReady:false,next:'Light work ready. Review.',time:new Date(now-1).toISOString()}};
-  const input={...data,statuses,phases:{rows,queue:['624'],open:1,missing:[]}};
-  assert.match(render({...fixture,data:input}).report,/light ready 1 624/);
+  const inventory={limit:3,work:classifyWork([{id:'624-01',phase:'624',state:'building'}])};
+  const input={...data,statuses,inventory,phases:{rows,queue:['624'],open:1,missing:[]}};
+  assert.match(render({...fixture,data:input}).report,/available 1 .*624-01 .*REFILL NOW/);
   const result=render({...fixture,data:{...input,acceptanceRoot:root}});
   assert.match(result.report,/STEP ASIDE 624 #1 .*one diagnosis only/);
-  assert.match(result.report,/light ready 0 -/);
+  assert.match(result.report,/available 0/);
   assert.doesNotMatch(result.report,/REFILL NOW/);
   assert.equal(result.state.landing[624].aside.waiting,true);
   assert.equal(result.state.landing[624].first,undefined);
 });
 
-test('refill uses busy workers, fresh light assignments and permitted spare plans only while blocked',()=>{
-  const rows=[],statuses={};
-  function lane(id,started,todo,deferred=[],next='waiting for tests') {
-    rows.push({id,blocker:'full tests pending',plans:{started,todo,deferred,left:started.length+todo.length,done:0,total:started.length+todo.length}});
-    statuses[id]={mergeReady:false,next,time:new Date(now-1).toISOString()};
-  }
-  lane('627',['01'],[]);
-  lane('629',['02'],[],[],'Light work ready. Review.');
-  lane('624',[],['01']);
-  lane('625',[],['02','03'],['03 owner']);
-  lane('631',[],['03d','04'],['04 release']);
+test('inventory survives repeated rounds and requests action until the real pool fills',()=>{
   const sessions=[...data.sessions,{name:'G1',role:'group',status:'active'}];
-  const queue=rows.map(({id})=>id);
-  const run=()=>render({...fixture,data:{...data,sessions,statuses,phases:{rows,queue,open:5,missing:[]}}}).report;
-  for (let i=0;i<2;i++) sessions.push({name:'helper'+i,role:'helper',status:'active'});
-  assert.match(run(),/busy workers 2 \| light ready 3 629,624,631 \| REFILL NOW/);
-  sessions.push({name:'lead627',role:'lead',status:'active'});
-  assert.doesNotMatch(run(),/REFILL NOW/);
-  statuses['627'].mergeReady=true;
-  assert.match(run(),/light ready 1 629/);
-  statuses['629'].time=new Date(start).toISOString();
-  assert.match(run(),/light ready 0 -/);
+  const inventory={limit:8,aliases:{},work:classifyWork([{id:'888-03',phase:'888',state:'open'}])};
+  const run=previous=>render({...fixture,previous,data:{...data,sessions,inventory}});
+  for(let i=0;i<7;i++) {
+    inventory.aliases['helper'+i]='S'+i;
+    sessions.push({name:'helper'+i,role:'helper',status:'active',lastCall:now});
+  }
+  const first=run();
+  assert.match(first.report,/7 working, 7\/8 occupied.*888-03 .*REFILL NOW/);
+  const second=run(first.state).report;
+  assert.match(second,/888-03 .*REFILL NOW/);
+  assert.match(second,/ALARM unfilled 888-03/);
+  sessions.push({name:'lead',role:'lead',status:'active',lastCall:now});
+  assert.doesNotMatch(run(first.state).report,/REFILL NOW/);
 });
 
 test('weekly usage and context stay visible without triggering mid-plan or coordinator rotation',()=>{
@@ -574,6 +594,25 @@ test('heartbeat during collection is current, later pickup gets no earlier credi
   assert.equal(status.credit,0);
   for (const sample of [now,now+61500]) assert.match(wakeStatus(record,['123'],now,start,sample).line,/NOT ARMED/);
 });
+test('check the live PID after reading the heartbeat, keeping the round cutoff for ACKs',()=>{
+  const sample=(skew,pids)=>{
+    let at=now+1091;
+    const read=()=>({...wake,heartbeat:at+skew,due:now+hour/2,onTimeAt:[now-hour/2+1000,now+500]});
+    const inspect=()=>{at+=300;return pids;};
+    return render({...fixture,data:{...data,...sampleWake(read,inspect,()=>at)}});
+  };
+  // Two local Node processes can disagree by milliseconds just after a write.
+  const good=sample(9,['123']);
+  assert.match(good.report,/WAKE armed .*on-time=1 .*HEALTHY .*age=0s/);
+  assert.equal(good.state.summary.wakes,1);
+  assert.equal(good.state.summary.now,now);
+  for (const [skew,pids,reason] of [[301,['123'],'future heartbeat'],[-59700,['123'],'stale heartbeat'],
+    [9,[],'unverified watcher'],[9,undefined,'unverified watcher']]) {
+    const bad=sample(skew,pids);
+    assert.ok(bad.report.includes('WAKE NOT ARMED | DOWN ('+reason+')'));
+    assert.equal(bad.state.summary.wakes,0);
+  }
+});
 test('every round shows watcher health, PID, absolute local time heartbeat and age, including stale leases',()=>{
   const first=render(fixture);
   assert.match(first.report,/WAKE armed until 15:43 local time due 15:03 .*on-time=2 .*HEALTHY .*PID 123 .*heartbeat 2026-12-13 14:43:52 local time age=0s/);
@@ -637,34 +676,9 @@ test('long lane evidence stays visible as a bounded preview without readiness or
   assert.equal(snapshot.state.landing[626].first,undefined);
   assert.ok(row.tests.endsWith('PRIVATE TAIL'));
 });
-test('all stale queues stay closed with separate current refs and old observations',()=>{
-  const counts={open:1,ready:0,debt:2,next:'A'};
-  const gate={at:now-hour,deliveryWaiting:true,app:counts,sidea:counts,sideb:counts};
-  const output=queueLines(planningReport(gate,now),gate,now,{},name=>{
-    if (name==='sidea') return {visible:0};
-    if (name==='sideb') throw Error('missing');
-    return {visible:3,older:7};
-  });
-  assert.match(output,/app: CLOSED \(status refs 3\/5, ready=\?, debt=\?, >48h summaries=7/);
-  assert.match(output,/sidea: CLOSED \(status refs 0\/2/);
-  assert.match(output,/sideb: CLOSED \(status refs \?\/2/);
-  assert.equal(output.match(/BUILD CLOSED; delivery first/g).length,3);
-  assert.match(output,/last .* open\/ready\/debt 1\/0\/2/);
-  assert.equal(gate.at,now-hour);
-  const fresh={...gate,at:now,deliveryWaiting:false,passedWaiting:true,app:{...counts,ready:1}};
-  assert.doesNotMatch(queueLines(planningReport(fresh,now),fresh,now,{}),/OPEN/);
-});
-test('local ref observations deduplicate contained tips and old summaries',()=>{
-  const rows={624:'status',625:'status'},repo=['fixture',['624-foo','625-bar']];
-  const run=(cmd,...args)=>{
-    if (cmd==='for-each-ref') return args[0].includes('--no-merged')?'abc\ndef':'refs/heads/dev\nrefs/heads/624-foo\nrefs/heads/625-bar';
-    if (cmd==='merge-base') return 'def';
-    if (cmd==='diff') return 'old\nnew';
-    if (cmd==='log') return 'old\nold\nmerged';
-    assert.fail();
-  };
-  assert.deepEqual(queueEvidence(repo,rows,now,run),{visible:1,older:1});
-  assert.deepEqual(queueEvidence(repo,rows,now,()=>''),{});
+test('rebuild failure stays visible on an otherwise unchanged round',()=>{
+  const sample={...fixture,checkpoint:'DELIVERY 60m\nALARM INVENTORY SUSPECT — rebuild failed'};
+  assert.match(render({...sample,previous:render(sample).state}).report,/ALARM INVENTORY SUSPECT/);
 });
 test('async proof requires a separate lead completion strictly between root final and user',()=>{
   const gap=[[1,'task_complete'],[6,'user_message']];
@@ -773,15 +787,12 @@ test('superseded diagnostics show original age, replacement and evidence separat
   assert.equal(updated.match(/OVERDUE/g).length,1);
   assert.doesNotMatch(report+JSON.stringify(state),/lane-probe-627/);
 });
-test('compact repeated queue keeps all numbers and resources including staffing each round',()=>{
-  const gate={at:now-hour,deliveryWaiting:true,app:{open:10,ready:0,debt:1},
-    sidea:{open:0,ready:0,debt:0},sideb:{open:1,ready:0,debt:99}};
-  const checkpoint='DELIVERY 60m: saved fixes=1, dev merges=0\n'+queueLines(planningReport(gate,now),gate,now,{},k=>({
-    visible:gate[k].open,older:k==='sidea'?undefined:gate[k].debt}));
+test('live inventory and resources including staffing appear on each round',()=>{
+  const checkpoint='DELIVERY 60m: saved fixes=1, dev merges=0\nPLAN/BUILD live | working=1 paused=12';
   const sample={...fixture,checkpoint,board:board+'| 626 | active |\n| 628 | active |\n',
     data:{...data,group:'G1 4/4 active | status 15:05:28 local time | active assignments 626,628,632,617'}};
   const first=render(sample), next=render({...sample,previous:first.state});
-  assert.match(next.report,/PLAN\/BUILD CLOSED stale delivery first ready=\? debt=\?.*last open\/ready\/debt 13:43:53 local time.*app 10\/5 1 10\/0\/1.*sidea 0\/2 \? 0\/0\/0.*sideb 1\/2 99 1\/0\/99/);
+  assert.match(next.report,/PLAN\/BUILD live .*working=1 paused=12/);
   assert.match(next.report,/RAM 14 GiB/);
   assert.doesNotMatch(first.report,/No confirmed assignment/);
   assert.match(next.report,/APP BUSY - .*UNKNOWN refs .*secondPC RUNNING \?/);

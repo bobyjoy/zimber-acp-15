@@ -84,6 +84,13 @@ export function verificationPlan(cwd, files) {
   return checks.concat([['--test', '--test-reporter=tap', nodeTestConcurrency([...tests]), ...tests]])
 }
 
+// A suite that builds a fresh Git repository per scenario can pass three minutes on Windows even alone. It keeps its full set and gets a
+// finite cap of ten. Yours: ACP_LONG_SUITES, file names with commas between them.
+const long = (process.env.ACP_LONG_SUITES || 'landing-carry.test.mjs').split(',').map(name => suite + name.trim())
+export function verificationTimeout(args) {
+  return args[0] === '--test' && long.some(name => args.includes(name)) ? 600000 : 180000
+}
+
 function verify(cwd, files) {
   const folder = join(cwd, '.deploy-temp')
   mkdirSync(folder, { recursive: true })
@@ -96,7 +103,7 @@ function verify(cwd, files) {
   try {
     for (const args of verificationPlan(cwd, files)) {
       const run = spawnSync(process.execPath, args, {
-        cwd, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd],
+        cwd, windowsHide: true, timeout: verificationTimeout(args), stdio: ['ignore', fd, fd],
         env
       })
       if (run.status !== 0) throw new Error(run.error?.message || 'Verification failed (' + run.status + ')')

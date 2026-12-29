@@ -1,5 +1,5 @@
 #!/bin/bash
-# 30-minute self check of the coordinator side (read-only except the recorded efficiency audit). Prints a compact status.
+# 30-minute self check of the coordinator side (read-only except the recorded efficiency audit and, on a low disk, the cleanup tool you set). Prints a compact status.
 # Settings: ACP_MAIN_REPO (default: the current repository), ACP_HOME_BRANCH (default: dev), ACP_EXTRA_TREES (more checkouts,
 # comma-separated). Run it from anywhere inside the repository; tick-watch.mjs can run it and wake the model on new lines only.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -23,9 +23,11 @@ echo "-- agent contexts (limit 300k: a helper hands over only above it and with 
 echo "-- worktrees (merged into $BASE and clean = cleanup candidates)"; git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0,10)} /^HEAD /{print w"|"$2}' | { n=0; m=0; while IFS="|" read -r w h; do n=$((n+1)); git -C "$REPO" merge-base --is-ancestor "$h" "$BASE" 2>/dev/null && [ -z "$(git -C "$w" status --porcelain 2>/dev/null | grep -v '^??')" ] && m=$((m+1)); done; echo "   $n worktrees, $m merged and clean"; }
 echo "-- $BASE"; git -C "$REPO" log -3 --format='   %h %cr %s' "$BASE" 2>/dev/null | cut -c1-140
 node "$HERE/stall-guard.mjs" 2>&1 | quiet
+node "$HERE/disk-keeper.mjs" 2>&1 | quiet
 node "$HERE/tick-extras.cjs" 2>&1 | quiet
 node "$HERE/load-check.mjs" 2>&1 | quiet
 [ -f "$REPO/scripts/framework/wake-steps.mjs" ] && node "$REPO/scripts/framework/wake-steps.mjs" --line --hours 6 2>&1 | quiet
+[ -f "$REPO/scripts/framework/helper-load.mjs" ] && (cd "$REPO" && node scripts/framework/helper-load.mjs --line 2>&1 | quiet)
 # Who holds the memory, how the small-run line stands, and when a progress table is due (scripts/codex-acp, when installed).
 [ -f "$REPO/scripts/codex-acp/memory-holders.mjs" ] && node "$REPO/scripts/codex-acp/memory-holders.mjs" 2>&1 | quiet
 [ -f "$REPO/scripts/codex-acp/light-run.mjs" ] && node "$REPO/scripts/codex-acp/light-run.mjs" --status 2>&1 | quiet | sed -E 's/^(HIGH LOAD: small runs wait over [0-9]+ min) \((.*)\); group.*/\1; group test files into one run, start no new builder\nsmall runs: \2/'

@@ -74,6 +74,19 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    - Notes to another coordinator go out as one bundled packet per check, marked "Urgency: low" when they can wait: each packet wakes it.
    - Numbered steps are no waiting line: only a named need makes one step wait for another; everything else starts side by side.
    - A tool that finds nothing because old records block it says so and names them; it never prints an empty list as "nothing to do".
+11. Free helper places are filled at every wake, on all stages: release work first, then reviews, saved work, builds, plans and checks of files
+   nobody else holds (measured in the source project: one to three helpers worked for hours beside 57 open plans, because the search for work
+   found nothing and nobody asked why).
+   - The self tick prints `helper-load.mjs --line`: helpers at work at the same time in the last 20 minutes, per chat, against the checked plans.
+     ALARM = start the first ready plan of each track in the same round, or name what blocks each one. A helper that waits for a run saves its card and ends.
+   - Watching is a script's work and costs no tokens. No helper and no AI loop ever watches, counts or waits: the script reads files, and wakes
+     the AI once, on a new alarm, a finished piece of work or the agreed hour. The same alarm without a new fact wakes nobody a second time
+     (measured: 19 of 39 automatic wakes of a coordinator in five hours read its whole chat again for 4 steps or fewer, 10.3M input).
+   - The limit on helpers counts for one chat. With several tracks, each track gets its own lead chat with its own helpers; the coordinator only joins.
+   - One writer per file area. A plan whose area or needs are unknown gets a read-only check first, never "nothing to do". The same proposal
+     beside a free place in two rounds, with no new helper, is an alarm (both from the Codex half).
+   - A gate, hold or list kept in a file carries its date and what opens it. Older than a day it is checked again; it never stays shut by itself.
+   - "In progress" in a report means somebody works on it now. A saved card without a working helper is "paused", with the reason.
 
 ## Unlimited mode (the owner lifts the phase cap for a time)
 
@@ -125,6 +138,10 @@ would expire unused.
    junctions unlinked first, never a recursive delete) and passes on its one line only when it removed something ("CLEANUP
    removed TREE, free disk N GB"); `--dry` is for a person asking why a tree stays, never for the tick. Another session's tree
    needs the owner. Disk space is a shared floor, and a landed lane's folder only duplicates the checkout.
+   The starter is `tools/codex-health/self-tick/disk-keeper.mjs` in the tick: under 65 GiB free it runs the tool named in `cleanupTool`
+   (`.planning/acp-limits.json`) for up to four folders, then for the old scratch, and names what is kept and why. The coordinator acts on its
+   line in the same turn (a helper, in your order for old builds and test media): the owner is told a result, never "the disk is low". A rule
+   that says "the tick does X" counts only with a test that finds X in the tick (seen in the source project: this one had no starter).
 9. Only the lane holding the landing turn runs the heavy gates (full sweep, the slowest browser-test configs, walk build,
    whole types). Ready lanes behind it keep their cheap checks green and wait, because every landing ahead of them would
    expire heavy evidence anyway.

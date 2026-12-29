@@ -136,6 +136,15 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
   in one step; `install-context-guard.mjs` adds, shows and removes it with the context guard. What waiting cost:
   `node scripts/framework/wait-cost.mjs SESSION-FOLDER/subagents --since ISO`; its last line is the number to compare.
 - Wake steps (acp.68): `node scripts/framework/wake-steps.mjs --hours 9` lists this session's own wakes with steps and input; the self tick prints its one line.
+- Helper load (acp.70): `node scripts/framework/helper-load.mjs --hours 6` shows for every half hour how many helpers worked at the same time; the
+  self tick prints its one line. `--min 3` is the least number beside open plans, `--open N` gives their number when there is no
+  `.planning/PLAN-TRACKER.md`.
+- Disk keeper (acp.69): `tools/codex-health/self-tick/disk-keeper.mjs`, started by the self tick, cleans under 65 GiB free with a tool of your own:
+  `"cleanupTool": "scripts/my-cleanup.mjs"` in `.planning/acp-limits.json` (or `ACP_CLEANUP_TOOL`). It is run with Node and must answer
+  `--run` (removes at most one merged, clean, idle worktree without force and prints "CLEANUP removed PATH"), `--scratch --run` (old scratch),
+  `--dry` ("refused PATH: REASON" for what it keeps) and, for the Codex watcher, `--keeper --run` (one JSON line, see `round-wake.mjs`). Unlink
+  directory links before a folder is removed: a linked `node_modules` is the real one. Off: leave the setting out; the tick then only says that
+  the disk is low.
 
 ## Landing and pace (coordinator.md)
 
@@ -219,6 +228,7 @@ pattern and was not reported in the last `seenHours`, when the tick command itse
 with no wake. Patterns are regular expressions matched per line; `ignore` beats `wake`. Never ignore "written N min ago":
 the agent lines print OVER and HANDOFF with that ending. The patterns below match the source project's tick lines (its
 track tool's tick, not in this package); write your own for your tick command.
+A line with a changed number counts as a new line, so an alarm whose count moves can wake the model again within `seenHours`.
 Off switch: delete the json block below; then every tick wakes the model, as before acp.33 (the watcher prints "wake rules
 off: no setup block"). The watcher state, its log and the tick's own files live under `.deploy-temp/tick-watch/` of the
 home checkout, never a session scratchpad, so a fresh coordinator session shares them.
@@ -226,7 +236,7 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
 ```json
 {"wake":["OVER ","LOW LOAD","HIGH LOAD","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
  "receipt .* ok (true|false)","LANDED","DROPPED","IDLE since .* give it work","memory free [0-7]\\.",
- "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","NEVER STARTS","BLOCKED","question",
+ "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","helper load: ALARM","wake steps: ALARM","DISK KEEPER: .*(still under|FAILED|no cleanup tool|unreadable)","NEVER STARTS","BLOCKED","question",
  "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],
  "ignore":["^== ","^-- ","^   [0-9a-f]{7,12} .* ago "],"seenHours":6,"maxQuietMinutes":240,"everyMinutes":30}
 ```

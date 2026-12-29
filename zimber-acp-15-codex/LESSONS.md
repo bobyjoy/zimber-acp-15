@@ -85,6 +85,14 @@ Measure: hours waited for work that could simply have been undone.
 Cause: a shorter card left out a whole machine, and nobody used it.
 Measure: entries in the old list that are missing in the new one.
 
+**An empty list of work is a finding.** Count open plans and working helpers side by side, from the files of today.
+Cause: the list of open work had expired, so 72 reports named nothing to do while one to three helpers worked beside 57 open plans.
+Measure: helpers at work at the same time against checked plans, and reports that name no work while plans are open.
+
+**Saved is not working.** A card shows what was reached, not that somebody goes on.
+Cause: reports called every plan with a card "in work", so stopped work looked busy.
+Measure: plans with a card and no model call in the last ten minutes.
+
 ## Tests and evidence
 
 **A pass is a list of test results.** An exit code of 0, an empty receipt, a finished wrapper or a free slot is none.
@@ -129,6 +137,10 @@ Measure: `storedCopyShare`, the share of failed merge-check tests that only hold
 **One check, one narrow recheck.** More opinions on the same point add time, not certainty; test what is disputed.
 Cause: several reviewers studied the same change and nobody changed the code.
 Measure: reviews per landed plan.
+
+**A zero needs proof that something ran.** The end of a waiting line can look like the end of a test.
+Cause: a job waited twenty minutes for its turn, its shell ended with zero, and the group was shown as passed without one test.
+Measure: greens whose receipt names no started command.
 
 ## The shared machine
 
@@ -187,6 +199,10 @@ Measure: the time of the first run under load.
 **A fallback may not cost more than stopping.** Ask again, use the last good answer, or stop and say so.
 Cause: a send that got no answer copied the whole project, ran out of time, and nobody looked whether the work had begun.
 Measure: orders without a first result ten minutes after they were sent.
+
+**A cleanup needs a starter.** A rule that says a tool runs by itself is only true when a program starts it and a test looks for that line.
+Cause: the manual named the cleanup, no timer called it, and the disk fell to the floor of the gate while finished folders waited for days.
+Measure: hours since the last cleanup receipt while the disk is under its start line.
 
 ## Context cost
 
@@ -261,6 +277,10 @@ Measure: minutes between the end of one heavy run and the start of the next with
 **Old records must not block a tool in silence.** Name them, set the proven ones apart, keep uncertain ones with their owner.
 Cause: cards of finished lanes without one field stopped the quiet hand-over of the coordinator for days.
 Measure: refusals of a tool that name no record.
+
+**A small doubt must not hold a release.** Ask: would this stop somebody from using the product? If yes, repair it now; if not, log one row for later.
+Cause: a missing price line on one page started a repair in the middle of the release checks.
+Measure: release hours spent on findings that stop nobody.
 
 ## Rules and checkers
 

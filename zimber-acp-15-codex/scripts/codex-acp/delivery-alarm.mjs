@@ -41,12 +41,17 @@ function savedFix(cwd,hash) {
 
 export function countDelivery(repos, now=Date.now()) {
   const end=Math.floor(now/1000), since='--since=@'+(end-3600), until='--until=@'+end;
-  const fixes=new Set(), merges=new Set();
+  const fixes=new Set(), merges=new Set(), missing=new Set();
   for (const [cwd,lanes] of repos) {
     const dev='refs/heads/dev';
     const log=(...args)=>git(cwd,'log',since,until,'--first-parent',...args,'--').trim().split('\n').filter(Boolean);
     // Include landed tips even if their branches have since been removed.
-    const tips=new Set(lanes.map(lane=>'refs/heads/'+lane));
+    const available=new Set(git(cwd,'for-each-ref','--format=%(refname)','refs/heads').trim().split(/\r?\n/));
+    const tips=new Set();
+    for (const lane of lanes) {
+      if (available.has('refs/heads/'+lane)) tips.add('refs/heads/'+lane);
+      else missing.add(lane);
+    }
     for (const line of log('--merges','--format=%H %P',dev)) {
       const [merge,,...parents]=line.split(' ');
       merges.add(merge);
@@ -57,12 +62,13 @@ export function countDelivery(repos, now=Date.now()) {
       if (!fixes.has(hash) && savedFix(cwd,hash)) fixes.add(hash);
     }
   }
-  return {fixes:fixes.size,merges:merges.size};
+  return {fixes:fixes.size,merges:merges.size,...(missing.size?{missing:[...missing]}:{})};
 }
 
 // extra: lines the caller adds after the delivery line; this file never imports them.
-export function deliveryReport({fixes,merges},state,now=Date.now(),extra=[]) {
-  const text=deliveryText({fixes,merges},state,now);
+export function deliveryReport({fixes,merges,missing=[]},state,now=Date.now(),extra=[]) {
+  const text=deliveryText({fixes,merges},state,now)+(missing.length?
+    ' | partial, missing refs '+missing.map(name=>name.replace(/[^\w./-]/g,'?')).join(','):'');
   return extra.length ? text+'\n'+extra.join('\n') : text;
 }
 function deliveryText({fixes,merges},state,now) {

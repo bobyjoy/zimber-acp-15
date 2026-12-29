@@ -5,6 +5,36 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.70 (2026-12-29; public Zimber ACP 16.12)
+
+Working helpers are counted against the open plans.
+- What was wrong: the checks followed the next release only and called idle capacity a low point. In the source project one to three helpers worked
+  for six hours beside 57 open plans. The other coordinator's search for work had printed zero in 72 rounds, because its planning gate was a file
+  more than two weeks old and its list was fixed by hand.
+- helper-load.mjs (new): helpers at the same time (middle of the 5-minute counts), per chat, for Claude and Codex, against the checked plans of the
+  tracker. ALARM under 3 with open plans; no log, no table or an old table is said, never "fine". `--hours` shows every half hour back. The self
+  tick prints its line.
+- coordinator.md, The day, last rule: fill free places at every wake on all stages, one lead chat per track, gates and holds carry a date, "in
+  progress" is work now. From the Codex half: one writer per file area, an unknown plan is checked, a proposal nobody follows for two rounds is an
+  alarm. Watching is a script that wakes the AI once per new fact; no helper and no AI loop watches (a rule: the tick watch does this for
+  Claude, the Codex watcher does not hold back every quiet wake yet).
+- The monitor's checklist, item 4, asks for the same count. Test: helper-load.test.mjs (9).
+
+## 1.11.2-acp.69 (2026-12-28; public Zimber ACP 16.12)
+
+The disk is cleaned by the tick itself.
+- What was wrong: coordinator.md said the self tick runs the cleanup of merged folders, and no line of the tick did. Nothing had been removed for
+  five days, 16 folders waited, and the disk fell to the gate's floor of 50 GiB during a paid test. The warning only asked a person.
+- disk-keeper.mjs (new, in the self tick): starts under 65 GiB, up to four folders a round, then old scratch; says why the rest is kept; a failing
+  tool is an alarm; never --force; silent with enough space; does nothing while Codex coordinates.
+- For this package: the tool that removes is your own, named in `cleanupTool` (`.planning/acp-limits.json`) or `ACP_CLEANUP_TOOL`. Without it the
+  line says so. The source project's tool is bound to its own folders and stays out, as before.
+- The test reads the tick and fails when the starter is missing. The landing rule on merged worktrees asks the same of every "the tick does X".
+
+Also in this release, shared with the Codex half (its acp.71): a heavy run counts as passed only when its ticket shows that a command really
+started and ended (`heavy-ticket.cjs`, `heavy-detached.cjs`); a zero without that proof ends with exit 70, GATE_NOT_CONFIRMED. A detached run of a
+lane without a card checks the branch it stands on instead of guessing among branches with the same number.
+
 ## 1.11.2-acp.68 (2026-12-27; public Zimber ACP 16.11)
 
 The coordinator's own wakes are counted. Taken from the token repair of the Codex half, measured before and after.

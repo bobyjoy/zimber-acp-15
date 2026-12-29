@@ -1,10 +1,11 @@
 // The shared gate serves waiting jobs directly. Handbacks, decisions, inbox
 // arrivals and urgent edges bypass the check. Only a quiet safety round can skip a wake.
-import {execFileSync, spawn} from 'node:child_process';
+import {execFile, execFileSync, spawn} from 'node:child_process';
+import {promisify} from 'node:util';
 import {createHash, randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {openSync,readSync,closeSync,appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync,
-  renameSync, rmdirSync, writeFileSync} from 'node:fs';
+  renameSync, rmdirSync, statfsSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
@@ -511,7 +512,57 @@ export function safetyGate(root,{script=join(root,'scripts/framework/tick-watch.
   });
 }
 
-export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, gate, supervisorPid, recovery=false, foreground=false, handoff, sleep = delay, log = console.log, report, expectedId}) {
+// An active turn, a full report or a quiet gate can cover the safety wake. None
+// of those checks free space. Keep the same grid, independent of chat delivery.
+// The tool that removes is your own (the source project's is bound to its folders): "cleanupTool" in .planning/acp-limits.json, a path from
+// the main checkout, or ACP_CLEANUP_TOOL. Called with --keeper --run it frees what it can prove safe, never by force, and prints one JSON line:
+// {"trees":0-1,"builds":0-4,"media":0-256,"bytes":N,"kept":{"reason":N}}. Without a tool the line says so; under 58 GiB it is an alarm.
+const GiB=2**30;
+export function cleanupTool(root) {
+  let name=process.env.ACP_CLEANUP_TOOL;
+  if (!name) try { name=JSON.parse(readFileSync(join(root,'.planning/acp-limits.json'),'utf8')).cleanupTool; }
+  catch (e) { if (e.code!=='ENOENT') throw e; }
+  return typeof name==='string'&&name?resolve(root,name):undefined;
+}
+async function runKeeper(root,tool) {
+  const {stdout}=await promisify(execFile)(process.execPath,['--no-warnings',tool,'--keeper','--run'],
+    {cwd:root,windowsHide:true,timeout:240000,maxBuffer:16384,encoding:'utf8'});
+  return JSON.parse(stdout);
+}
+export async function diskRound(root,{freeBytes=()=>{
+  const fs=statfsSync(root);
+  return fs.bavail*fs.bsize;
+},execute}={},onStart=()=>{}) {
+  const bytes=()=>{
+    const n=freeBytes();
+    if (!Number.isSafeInteger(n)||n<0) throw Error('Free disk unknown');
+    return n;
+  };
+  const gb=n=>(n/GiB).toFixed(2);
+  let before;
+  try {
+    before=bytes();
+    if (before>=65*GiB) return '';
+    const tool=execute?undefined:cleanupTool(root);
+    if (!execute&&!tool) return (before<58*GiB?'ALARM ':'')+'DISK '+gb(before)+' GiB free, no cleanup tool is set (cleanupTool in .planning/acp-limits.json)';
+    onStart();
+    const {trees,builds,media,bytes:removed,kept}=await (execute??runKeeper)(root,tool);
+    const count=n=>Number.isSafeInteger(n)&&n>=0;
+    if (![trees,builds,media,removed].every(count)||trees>1||builds>4||media>256||
+        !kept||typeof kept!=='object'||Array.isArray(kept)||Object.keys(kept).length>32||
+        Object.entries(kept).some(([k,n])=>!/^[a-z-]{1,24}$/.test(k)||!count(n))) throw Error('Invalid cleanup receipt');
+    const after=bytes();
+    const reasons=Object.entries(kept).map(([k,n])=>k+' '+n).join(', ')||'none';
+    return (after<58*GiB?'ALARM ':'')+'DISK '+gb(before)+' to '+gb(after)+' GiB free, removed '+
+      trees+' tree(s), '+builds+' build(s), '+media+' media, '+gb(removed)+' GiB files, kept '+reasons;
+  } catch (e) {
+    // Neither child output nor paths belong in a wake.
+    return 'ALARM DISK '+(before===undefined?'measurement failed':gb(before)+' GiB free, cleanup failed'+
+      (e?.killed?' (timeout)':Number.isInteger(e?.code)?' (exit '+e.code+')':''))+', inspect the log of your cleanup tool';
+  }
+}
+
+export async function watchRounds(args, {root, thread, check, send, retire, observe, idle, inbox, gate, disk, supervisorPid, recovery=false, foreground=false, handoff, sleep = delay, log = console.log, report, expectedId}) {
   const [mode, key] = args;
   const replace = mode === '--arm' && key === '--replace-17680' && args.length === 2;
   const automatic = mode === '--round' && foreground && typeof report==='function';
@@ -643,6 +694,8 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
   state.slotBacklog??=[];
   let last = start, previousLog;
   let run=null;
+  state.diskDue??=state.due;
+  let diskResult=state.diskStarted?'ALARM DISK interrupted cleanup, verify its receipt':undefined;
   try {
     await clear();
     idle??=await coordinatorIdle(thread);
@@ -702,6 +755,20 @@ export async function watchRounds(args, {root, thread, check, send, retire, obse
       }
       if ((changed && (!freed || (state.activity.finishes??0)>finishes)) || ready.some(edge=>!state.ready.includes(edge))) state.urgentAt=now;
       const covered=reportedAt(root,thread,now);
+      if (diskResult!==undefined) {
+        state.diskStarted=0;
+        state.diskLine=diskResult;
+        diskResult=undefined;
+        if (state.diskLine) log(state.diskLine);
+        if (state.diskLine.startsWith('ALARM ')) state.urgentAt=now;
+      }
+      if (!state.diskStarted && now>=state.diskDue) {
+        state.diskDue+=interval*(1+Math.floor((now-state.diskDue)/interval));
+        diskRound(root,disk,()=>{
+          state.diskStarted=now;
+          publish(file,state); // persist only actual starts, never replay after interruption
+        }).then(line=>{diskResult=line;});
+      }
       const workerUrgent=state.urgentAt ? state.urgentAt>covered : !state.inboxAt && !!state.urgent;
       pollInbox(root,state,now,inbox);
       if (state.inboxAt<=covered) state.inboxAt=0;

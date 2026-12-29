@@ -77,6 +77,20 @@ function nonstart(row) {
     Number.isSafeInteger(row.shortfall) && row.shortfall>0 && typeof row.reason==='string' && row.reason.length>0
 }
 
+// A waiting Bash can exit zero without its command ever starting. Check the
+// ticket itself, including receipts from snapshots frozen before this fix.
+function gatePassed(row) {
+  if (row?.code!==0 || row.outcome!=='passed' || row.refusedAt || row.withdrawnAt ||
+      !Number.isSafeInteger(row.childPid) || row.childPid<=0 || row.childPid>4294967295) return false
+  // The first receipts predate both queue timestamps. They still record the
+  // supervisor and child. Never fall back when only one timestamp is missing.
+  const times = row.queuedAt===undefined && row.admittedAt===undefined
+    ? [row.supervisorStartedAt] : [row.queuedAt,row.admittedAt]
+  times.push(row.childAt,row.endedAt)
+  return times.map(v=>typeof v==='string' ? Date.parse(v) : NaN)
+    .every((at,i,all)=>at>0 && (!i || at>=all[i-1]))
+}
+
 function linkedGate(owner, folder=dir, running=false) {
   const id = owner.gateId
   if (!uuid.test(id)) return
@@ -102,8 +116,13 @@ function close(id,code,shell=false,signal,typeMemory) {
   else if (shell && signal && !row.admittedAt && !row.childPid)
     Object.assign(done,{outcome:'withdrawn',reason:signal,withdrawnAt:done.endedAt})
   if (!nonstart(done)) done.outcome = code===0 ? 'passed' : code===125 ? 'guard-stop' : 'failed'
+  // Cleanup only knows the shell exit. Only the monitor can attest the
+  // child exit, even if a dead monitor left its child's PID on disk.
+  if (code===0 && (shell || !gatePassed(done)))
+    Object.assign(done,{outcome:'failed',code:70,unconfirmedCode:code,reason:'GATE_NOT_CONFIRMED'})
   atomic(result(id),done)
   try { fs.unlinkSync(active(id)) } catch { /* the terminal record wins */ }
+  return done.code
 }
 
 // acp.45: what the caller of a gated run is told (gate-slot.sh front) when its own bash ended with code. Never 0 here, unless this
@@ -133,7 +152,7 @@ async function ended(id,code,slots) {
     row = done ?? row
   }
   const ran = Boolean(row?.childPid || row?.childAt)
-  if (done && ran && Number.isInteger(done.code)) { if (done.code) return done.code; if (code===0) return 0 }
+  if (done && ran && Number.isInteger(done.code)) { if (done.code) return done.code; if (code===0 && gatePassed(done)) return 0 }
   if (!ran) console.error('gate-slot: '+label+' never started')
   else console.error('gate-slot: '+label+' ended from outside: its command started, its result is unknown')
   return code || 70
@@ -295,7 +314,7 @@ async function run(id,args) {
   finally {
     // WAIT is internal admission contention. An actual command exiting 76
     // already has a child, even if its ticket disappeared during the run.
-    if (code!==76 || row.admittedAt || row.childPid) close(id,code,false,undefined,row.typeMemory)
+    if (code!==76 || row.admittedAt || row.childPid) code = close(id,code,false,undefined,row.typeMemory) ?? code
   }
   return code
 }
@@ -404,4 +423,4 @@ if (require.main===module) cli(process.argv.slice(2)).catch(error=>{
   console.error('gate-slot:',error.message)
   process.exitCode = 1
 })
-module.exports = { snapshot,open,close,ended,tools,nonstart,linkedGate,takeLook,run,neverStarts,tickNeverStarts,tellLeftovers }
+module.exports = { snapshot,open,close,ended,tools,nonstart,gatePassed,linkedGate,takeLook,run,neverStarts,tickNeverStarts,tellLeftovers }

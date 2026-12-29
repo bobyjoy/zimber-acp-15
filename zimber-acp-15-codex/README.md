@@ -9,6 +9,8 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
   also the catch-up after a dev merge, the checks before landing and before release, and the free evidence retry. Since
   15.6 also the lane-card rules (one identity every tool reads, times from the event, landing turns and trains) and the
   base-version runs, mutant labels and AI path of live checks.
+- `PARALLEL-WORK.md`: how free helper places are filled, and the table of areas, next actions and holds that `parallel-work.mjs`
+  reads (new in 16.12). Its rows are invented: replace them.
 - `TOPIC-INDEX.md`, `LESSONS.md`, `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
 - `leads/EXAMPLE-lane-charter.md`: one example lane charter.
 - `scripts/codex-acp/`: tools for status, lane admission (is the lane current with the main branch), round reports, capacity
@@ -31,6 +33,13 @@ Layout and settings (15.2):
   `zimber-acp-15-claude/scripts/framework/heavy-run.cjs`. Default: none.
 - `ACP_ENGINE_REPO` (16.0): the folder of a second repository whose lane cards name it in `repo` (`delivery-alarm.mjs`).
   Default: the placeholder `<ENGINE_REPO>`, so no card matches.
+- The live work list (16.12) needs three things: `.planning/codex/PARALLEL-WORK.md` with your own rows, `.planning/workstreams/dev/OWNER-REPORT.json`
+  with your tracks (`{"tracks":[{"name":"A","branches":["track-a"],"phases":["700-710"]}]}`; optional `landed`, the home branch, `drafts`, a
+  folder of `NN-PLAN.md` drafts for the rows `UNN`, and `otherRepos`), and once per session `capacity-watch.mjs --slots N`. Without them every
+  round says `ALARM INVENTORY SUSPECT` or `verify helper limit`, never "nothing to do".
+- `cleanupTool` in `.planning/acp-limits.json` or `ACP_CLEANUP_TOOL` (16.12): your own tool that frees disk space; what it must answer stands in
+  `ACP-SETUP.example.md` of the Claude half and above `cleanupTool()` in `round-wake.mjs`.
+- `ACP_LONG_SUITES` (16.12): test files, with commas between them, that `acp-save.mjs` gives ten minutes instead of three.
 - Track tools (16.0): the source project's `track-land.mjs`, `track-train.mjs`, `track-sort.mjs` and `worktree-cleanup.mjs`
   are not included; [TEST-RULES.md](TEST-RULES.md#tracks) says what each enforces.
 - Several scripts count days and print times in UTC+3, the source project's time zone. Search for `3*hour` and `+03:00`

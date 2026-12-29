@@ -6,7 +6,8 @@ behind this list are in `references/peer-monitor.md`.
 1. Safety: pushes, deploys, database writes, paid runs, sealed test kits, the owner's programs touched.
 2. Delivery: landings since the last check, time since the last landing, what blocks the next one.
 3. Decisions: the coordinator's merge order and worker choices. Point out a wrong one with evidence; never assign work.
-4. Capacity: this PC used fully (workers active, heavy slot), the second PC alive and busy with eligible work, RAM free, disk
+4. Capacity: working helpers per half hour (`node scripts/framework/helper-load.mjs --hours 2`) and which later plans moved; fewer than 3
+   twice in 20 minutes: press at once and find the rule that blocks. This PC used fully (heavy slot), the second PC alive and busy with eligible work, RAM free, disk
    above the project's floor. Below the floor: tell the coordinator, and if that does not help by the next check, prune only
    verified-merged, idle worktrees (if the owner has approved that), never a tree a helper used in the last hour.
 5. Tokens: TOKEN LOOPS, the FIX TRACKER and CLAUDE SELF. The weekly pace against the pace that lasts until the reset.

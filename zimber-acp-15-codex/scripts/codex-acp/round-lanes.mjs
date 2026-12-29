@@ -4,7 +4,8 @@ import {availableParallelism} from 'node:os';
 import {Worker,workerData,parentPort} from 'node:worker_threads';
 import {createRequire} from 'node:module';
 import {laneHome,laneReport,reportLane,reportRefs,reportSources} from './lane-admission.mjs';
-const {cards}=createRequire(import.meta.url)('../framework/heavy-priority.cjs');
+import {frameworkFile} from './layout.mjs';
+const {cards}=createRequire(import.meta.url)(frameworkFile('heavy-priority.cjs'));
 
 const kind='acp-round-lanes';
 if (workerData?.kind===kind) {

@@ -1,5 +1,31 @@
 # ACP for Codex
 
+## 2026-12-29 — Zimber ACP 16.12 (source 1.11.2-acp.73-codex)
+
+The source moves from 1.11.2-acp.70-codex to 1.11.2-acp.73-codex.
+
+- **Free places are filled from a live list** (PARALLEL-WORK.md, `parallel-work.mjs`, `plan-inventory.mjs`; source .73). The old planning gate was a
+  file filled by hand. It had expired, and 72 reports in a row said there was no work. Now every report reads the plan files on the local
+  branches, the rows of PARALLEL-WORK.md and the live helpers, and names the next item for each free place: release first, then all stages, one
+  writer per file area. An empty list beside unfinished work, a proposal nobody followed and a hold older than a day are alarms.
+- **Working and paused are two things.** A saved progress card proves saved work only. The report and `owner-report.mjs` count a plan as worked on
+  when a named helper made a model call in the last ten minutes; everything else with a card is paused, with its reason.
+- **`capacity-watch.mjs`**: `--slots N` records the helper ceiling of this session, `--bind NAME ITEM` names a helper's item, `--planning` prints the
+  whole list with reasons, `--omitted` the old branches it left out. The hand-filled `.deploy-temp/planning-gate.json` is read by nothing any more.
+- **An empty run is no pass** (.71). A waiting job could end with zero without its command ever starting, and was counted as green. Now a pass needs
+  the ticket's own proof: admitted, a child process, times in order. Without it the run is failed with exit 70. Older receipts are checked again
+  when they are read.
+- **The disk is cleaned by the watcher** (.72). Every half hour, also during a long turn, `round-wake.mjs` looks at the free space and under 65 GiB
+  starts the cleanup tool of the project. The report shows one DISK line; under 58 GiB after cleaning, or when the tool fails, it is an alarm.
+- **Smaller**: a lane whose branch is gone makes the delivery count "partial" instead of unknown; the heartbeat of the watcher is judged at the
+  moment its process was checked; `landing-carry.mjs` takes `text`, files a package's tests read as plain text.
+- **Repairs of this package**: `round-lanes.mjs` finds the framework scripts in this package's folders too, so `round-report.test.mjs` and
+  `round-wake.test.mjs` run from here. `acp-save.mjs` takes the names of long test suites from `ACP_LONG_SUITES`.
+- **Not taken over**: the source project's own release tables in the owner report (its plan table here gained the columns "Working now", "Paused"
+  and "No plan yet"), and its cleanup tool, which is bound to its folders: name your own in `cleanupTool`.
+- **Not there yet**: a script that holds back every quiet wake before it reaches the coordinator. Only the half-hour safety wake can be skipped
+  today; any other wake without news still costs a short turn. The source project plans the rest.
+
 ## 2026-12-27 — Zimber ACP 16.11 (source 1.11.2-acp.70-codex)
 
 The source moves from 1.11.2-acp.67-codex to 1.11.2-acp.70-codex.

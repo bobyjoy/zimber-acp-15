@@ -23,7 +23,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { freemem } = require('node:os')
 const { supported, stageKey, reuseCheck, startCheck, certifyCheck } = require('./heavy-evidence.cjs')
-const { linkedGate, nonstart } = require('./heavy-ticket.cjs')
+const { gatePassed, linkedGate, nonstart } = require('./heavy-ticket.cjs')
 const { replaceFile, typesRun, heapExhausted, HEAP_CEILING_MIB, OOM_EXIT } = require('./heavy-memory.cjs')
 const root = path.resolve(__dirname, '../..')
 const completions = path.join(root, '.deploy-temp/heavy-completions')
@@ -252,7 +252,9 @@ function checkInputs(job, head, env) {
   } catch { return {} }
 }
 
-function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
+function verifyCheckout(job) { return checkoutRef(job).head }
+
+function checkoutRef({ cwd, lane, sha, mode, protectedInput }) {
   const opts = { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
   const git = (...args) => execFileSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], opts)
   const head = git('rev-parse', 'HEAD').trim()
@@ -264,7 +266,7 @@ function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
   if (protectedInput === undefined) {
     try { git('diff', '--quiet', 'HEAD', '--') }
     catch { check(false, 'Changed files: ' + cwd + ' has tracked files with changes (git status). Commit them, then start with the new commit') }
-    return head
+    return { head, branch }
   }
   check(['build', 'walk-build', 'types', 'walk'].includes(mode) && sha === head && require(codexAcp('delivery-alarm.mjs')).appLanes.includes(branch))
   const match = /^(ACP-(\d+)-BUILD-\d+-run)@([a-f0-9]{64})$/.exec(protectedInput)
@@ -294,15 +296,39 @@ function verifyCheckout({ cwd, lane, sha, mode, protectedInput }) {
   // The lane may have advanced since the evidence was written. The tracked
   // base blobs of the protected files must still be identical.
   git('diff', '--quiet', prior.head, head, '--', ...tracked)
-  return head
+  return { head, branch }
+}
+
+// Keep numeric Check 0 for registered lanes (including ambiguous ids), cards
+// and the separate engine repository. Only an unclaimed id can use Check 0's
+// local branch lookup. Never choose between sibling refs by matching a SHA.
+function admissionTarget(home, { cwd, lane }, branch) {
+  if (lane === '9326') return lane
+  const registered = require(codexAcp('delivery-alarm.mjs')).appLanesFrom(home)
+    .filter(name => name.split('-')[0] === lane)
+  if (registered.length === 1) check(registered[0] === branch,
+    'Branch: lane ' + lane + ' names ' + registered[0] + ', but the checkout is on ' + branch)
+  if (registered.length) return lane
+  // Even an unreadable card or one excluded from appLanes reserves its id.
+  const file = path.join(home, '.planning/workstreams/dev/lanes', lane + '.json')
+  if (fs.lstatSync(file, { throwIfNoEntry: false })) return lane
+  const claimed = require('./heavy-priority.cjs').cards(home)
+    .some(card => typeof card.branch === 'string' && card.branch.startsWith(lane + '-'))
+  if (claimed) return lane
+  const commonDir = dir => fs.realpathSync.native(execFileSync('git',
+    ['--no-optional-locks', '--no-replace-objects', 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+    { cwd: dir, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim())
+  check(commonDir(cwd) === commonDir(home), 'Branch: ' + branch + ' must be checked out in the main repository')
+  return branch
 }
 
 function preflight(job, home = root) {
   const { cwd, evidence, lane, extra, mode } = job
   const opts = { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
-  const head = verifyCheckout(job)
+  const { head, branch } = checkoutRef(job)
+  const target = admissionTarget(home, job, branch)
   const own = path.join(home, 'scripts/codex-acp/lane-admission.mjs')
-    const admission = spawnSync(process.execPath, [fs.existsSync(own) ? own : codexAcp('lane-admission.mjs'), lane, head], { ...opts, cwd: home })
+  const admission = spawnSync(process.execPath, [fs.existsSync(own) ? own : codexAcp('lane-admission.mjs'), target, head], { ...opts, cwd: home })
   // Its verdict lines only: a warning of node beside them says nothing.
   const said = ((admission.stdout || '') + '\n' + (admission.stderr || '')).split(/\r?\n/).filter(line => /^(?:PASS|HOLD) /.test(line)).join('\n')
   fs.writeFileSync(path.join(evidence, 'admission.log'), (said && said + '\n') + 'exit ' + admission.status + '\n')
@@ -369,23 +395,26 @@ function partCommands(job) {
 }
 const PARTS_NOTE = 'Part 1 holds all app code. Use three parts: two can run out of heap. ' +
   'The check passed only when all three passed at this commit.'
+function completedTicket({ id, label, lane }, destination) {
+  try {
+    const owner = read(path.join(destination, id + '.running.json'))
+    if (owner.id === id && owner.label === label && owner.lane === lane) return linkedGate(owner, destination)
+  } catch { /* Missing ticket evidence cannot prove success or excuse a failure. */ }
+}
 function finish(job, result, destination = completions) {
   const { id, label, lane, evidence } = job
   const { code, outcome } = result
   const marker = { id, label, lane, ...(job.list && { list: job.list }), startedAt: result.startedAt ?? new Date(performance.timeOrigin).toISOString(),
     endedAt: stamp(), code, outcome, ...(job.part && { part: job.part }) }
-  if (result.startedAt) try {
-    const owner = read(path.join(destination, id + '.running.json'))
-    if (owner.id === id && owner.label === label && owner.lane === lane) {
-      const ticket = linkedGate(owner, destination)
-      if (ticket?.admittedAt) Object.assign(marker, { queuedAt:ticket.queuedAt, admittedAt:ticket.admittedAt })
-      else if (nonstart(ticket) && ticket.code === code) {
-        const { queuedAt, withdrawnAt, refusedAt, reason, resource, shortfall } = ticket
-        Object.assign(marker, { queuedAt, reason, outcome:ticket.outcome },
-          withdrawnAt ? { withdrawnAt } : { refusedAt, resource, shortfall })
-      }
+  if (result.startedAt) {
+    const ticket = completedTicket(job, destination)
+    if (ticket?.admittedAt) Object.assign(marker, { queuedAt:ticket.queuedAt, admittedAt:ticket.admittedAt })
+    else if (nonstart(ticket) && ticket.code === code) {
+      const { queuedAt, withdrawnAt, refusedAt, reason, resource, shortfall } = ticket
+      Object.assign(marker, { queuedAt, reason, outcome:ticket.outcome },
+        withdrawnAt ? { withdrawnAt } : { refusedAt, resource, shortfall })
     }
-  } catch { /* Missing ticket evidence cannot excuse a failure. */ }
+  }
   if (result.reusedCheck) marker.reusedCheck = result.reusedCheck.id
   const refused = result.refused ?? job.refused
   if (refused) marker.refused = refused
@@ -491,6 +520,10 @@ async function record(job, executable, args, stdin, env, destination = completio
     }
   } catch { /* retain direct exit */ }
   if (gate?.code) result.code = gate.code
+  // supervise pins the gate command before launch. The shared last-job row
+  // and a zero Bash status cannot certify this attempt or its build outputs.
+  if (job.command && result.code === 0 && !gatePassed(completedTicket(job, destination)))
+    Object.assign(result, { code: 70, error: 'GATE_NOT_CONFIRMED' })
   // V8 prints its heap-limit line before it aborts. That check failed, whatever the exit.
   if (job.mode === 'types' && result.code !== 125) {
     let log = ''

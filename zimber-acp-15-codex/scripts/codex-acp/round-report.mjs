@@ -6,7 +6,8 @@ import {freemem, homedir} from 'node:os';
 import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {deflateRawSync,gzipSync,inflateRawSync} from 'node:zlib';
-import {checkpointReport, requireDev} from './capacity-watch.mjs';
+import {selectWork} from './parallel-work.mjs';
+import {checkpointReport, requireDev, schedule} from './capacity-watch.mjs';
 import {countDelivery, repositories} from './delivery-alarm.mjs';
 import {assertActiveHandover} from './watch-receipt.mjs';
 import {collectLanes} from './round-lanes.mjs';
@@ -16,11 +17,11 @@ import {acceptanceReport,readyEvidence} from './acceptance.mjs';
 import {outcomes} from './outcomes.mjs';
 import {capacityAlert,secondPcAlert} from './capacity-alert.mjs';
 import {latestRule,orderSnapshot} from './order-status.mjs';
-import {appIds,appProgress,engineLanded,landingOrder,limits,phaseLines} from './phase-progress.mjs';
+import {appIds,appProgress,engineLanded,landingOrder,phaseLines} from './phase-progress.mjs';
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
 import {activityLines,coordinatorLine,countActivity,purposeLine} from './round-efficiency.mjs';
-import {jobAlert,legacyGuards,outstanding as jobIssues} from './heavy-jobs.mjs';
+import {jobAlert,legacyGuards,outstanding as jobIssues,recheckGreen} from './heavy-jobs.mjs';
 
 export const start = Date.parse('2026-12-13T10:43:53Z'), hour = 3600000;
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -154,7 +155,7 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
     for (const row of team) {
       const lead=row.id===id;
       if (id!==root && !lead) continue;
-      let counter={},sum=0,count=0;
+      let counter={},sum=0,count=0,lastCall;
       const events=[];
       try {
         const source=read(row.rollout_path,id===root,row.id);
@@ -166,7 +167,7 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
           if (first) first.bytes=first.compactions=NaN;
         }
         for (const [at,input] of source.cursor?.calls??[]) {
-          if (at>now-hour&&at<=now) { sum+=input; count++; }
+          if (at>now-hour&&at<=now) { sum+=input; count++; lastCall=Math.max(lastCall??0,at); }
         }
         if (lead&&first) {
           const initial=counters(bytes,start,start+hour);
@@ -192,7 +193,7 @@ export function inventory(db,root,previous,from,now,read,probe,captureFirst=fals
         if (kind==='task_started') periods.push([at]);
         else if ((kind==='task_complete'||kind==='turn_aborted')&&periods.at(-1)?.length===1) periods.at(-1).push(at);
       }
-      sessions.push({id:row.id,name:/^[a-z0-9_-]{1,32}$/i.test(name??'')?name:role,role,status,sum,count,periods,
+      sessions.push({id:row.id,name:/^[a-z0-9_-]{1,32}$/i.test(name??'')?name:role,role,status,sum,count,periods,lastCall,
         created:row.created>=from?row.created:undefined,
         started:events.findLast(([,event])=>event==='task_started')?.[0],
         context:counter.context,compactions:counter.compactions});
@@ -217,6 +218,14 @@ export function groupSummary(team,status,modified,now) {
   const claims=[...new Set(active.map(s=>s.assignment??'?'))];
   return 'G1 '+(team.length?active.length+'/4 active':'activity unknown')+' | status '+
     (valid?format(modified)+' local time':'unknown or stale')+' | active assignments '+(valid&&team.length?claims.join(',')||'none':'?');
+}
+export async function currentTeam(root,now) {
+  let cache;
+  try {cache=jsonFile(join(root,'.deploy-temp/round-state.json'),65536).sessionCache;} catch {}
+  const data=await localSessions([],now-hour,now,undefined,false,root,cache);
+  data.remote=oldComputer(join(homedir(),'.claude/second-pc-link'),now);
+  data.claims=localClaims(join(homedir(),'.claude/gate-slots'),now);
+  return data;
 }
 async function localSessions(previous,from,now,probe,captureFirst,root,encoded) {
   const dir=join(homedir(),'.codex'), id=process.env.CODEX_THREAD_ID;
@@ -243,7 +252,7 @@ async function localSessions(previous,from,now,probe,captureFirst,root,encoded) 
         if (group===groupId) data.group=groupSummary(team,status,modified,Date.now());
         else data.group2=secondGroup(team,status,modified,Date.now());
         data.sessions.push(...team.filter(s=>!data.sessions.some(other=>other.id===s.id)).map(s=>s.role==='coord'?{...s,name:dirName.slice(0,2),role:'group'}:
-          group===groupId?s:{...s,name:'G2.'+s.name}));
+          {...s,otherPool:true,name:group===groupId?s.name:'G2.'+s.name}));
       }
       try {
         Object.assign(data,countActivity(files,now,root));
@@ -265,7 +274,8 @@ function saved(root,from,now) {
         {cwd,windowsHide:true,timeout:10000,stdio:['ignore','pipe','pipe']});
       if (future.length) return;
     }
-    return countDelivery(repos,from+hour).fixes;
+    const count=countDelivery(repos,from+hour);
+    return count.missing?.length?undefined:count.fixes;
   } catch { return undefined; }
 }
 
@@ -279,7 +289,13 @@ function jsonFile(path,limit=16384) {
 }
 // Watcher cursors can exceed a lane card. Match round-wake's own bounded read.
 export function readWake(root) {
-  try { return jsonFile(join(root,'.deploy-temp/receipt-notices/round-wake.json'),65536); }
+  try {
+    const wake=jsonFile(join(root,'.deploy-temp/receipt-notices/round-wake.json'),65536);
+    const heavy=wake?.activity?.heavy, now=Date.now();
+    if (Array.isArray(heavy?.latest) && heavy.latest.length<=32)
+      heavy.latest=heavy.latest.map(job=>recheckGreen(root,job,now));
+    return wake;
+  }
   catch { return undefined; }
 }
 export function compileBoard(seed,read,now,holds,statuses,invalidLanes,ownerPreviews) {
@@ -395,6 +411,13 @@ function watchers() {
     if (/^\d+(?:\s+\d+)*$/.test(result)) return result.split(/\s+/);
   } catch { /* unknown */ }
 }
+export function sampleWake(read,inspect=watchers,clock=Date.now) {
+  // The writer's clock can run a few ms ahead on Windows. Verify the PID
+  // after reading its receipt, then check age at the end of that same probe.
+  const wake=read();
+  const pids=inspect();
+  return {wake,watchers:pids,wakeSampledAt:clock()};
+}
 export const slotCount=names=>names.filter(s=>/^slot-[1-4]$/.test(s)).length;
 export function resourceLine(freeBytes,slots,alert='') {
   const status='RAM free '+(freeBytes/2**30).toFixed(2)+' GiB | main PC locks '+(slots??unknown)+
@@ -449,7 +472,7 @@ export function wakeStatus(record,pids,now,from,sampledAt=now,invalidLanes=[]) {
     heavyStatus(record?.activity?.heavy?.latest,sampledAt);
   const lease=(timestamp(armedUntil)?' until '+format(armedUntil).slice(0,5)+' local time':'')+
     (timestamp(due)?' due '+format(due).slice(0,5):'');
-  // Session discovery may cross a 5s heartbeat. Check freshness at the read,
+  // Session discovery may cross a 5s heartbeat. Check freshness at the probe,
   // but never credit a pickup after the fixed round cutoff.
   if (!validPid(pid)||!pids?.includes(String(pid))||sampledAt<now||!(age>=0&&age<60000)||
       !timestamp(armedUntil)||armedUntil<=sampledAt) {
@@ -470,66 +493,7 @@ export function wakeStatus(record,pids,now,from,sampledAt=now,invalidLanes=[]) {
   return {line:'WAKE armed'+lease+' | on-time='+credit+' | HEALTHY'+details,credit};
 }
 
-// An old inventory cannot open a gate. Count only status-backed product refs
-// outside local dev. Summary age does not establish whether a merge is running.
-export function queueEvidence([cwd,branches],rows,now,run) {
-  const git=run??((...args)=>execFileSync('git',['--no-optional-locks',...args],{cwd,encoding:'utf8',
-    timeout:5000,windowsHide:true,stdio:['ignore','pipe','pipe']}).trim());
-  const refs=branches.filter(branch=>branch==='example/engine-branch-a'?rows['9326']:
-    rows[/^([0-9]+)-/.exec(branch)?.[1]]).map(b=>'refs/heads/'+b);
-  const current=git('for-each-ref','--format=%(refname)','refs/heads').split(/\r?\n/);
-  if (!current.includes('refs/heads/dev')||!branches.every(b=>current.includes('refs/heads/'+b))) return {};
-  if (!refs.length) return {visible:0};
-  const tips=git('for-each-ref','--no-merged=refs/heads/dev','--format=%(objectname)',...refs);
-  if (!tips) return {visible:0,older:0};
-  const independent=git('merge-base','--independent',...tips.split(/\r?\n/)).split(/\r?\n/);
-  const summaries=new Set();
-  for (const tip of independent) {
-    const added=git('diff','--diff-filter=A','--name-only','refs/heads/dev',tip,'--','.planning/phases/*/*-SUMMARY.md');
-    for (const path of added.split(/\r?\n/)) if (path) summaries.add(path);
-  }
-  const old=git('log','--before=@'+Math.floor((now-48*hour)/1000),'--diff-filter=A','--format=','--name-only',
-    ...independent,'--not','refs/heads/dev','--','.planning/phases/*/*-SUMMARY.md');
-  return {visible:independent.length,older:new Set(old.split(/\r?\n/).filter(path=>summaries.has(path))).size};
-}
-export function queueLines(checkpoint,inventory,now,rows,lookup) {
-  const max=limits;
-  const waiting=inventory?.deliveryWaiting===true||inventory?.passedWaiting===true||
-    Object.values(rows).some(row=>/\| Yes \|$|\b(?:built|saved|awaiting merge)\b/i.test(row));
-  return checkpoint.split('\n').map(line=>{
-    const name=/^PLAN GATE (app|sidea|sideb):/.exec(line)?.[1];
-    if (!name) return line;
-    if (!line.includes('refresh inventory')) return waiting?
-      line.replaceAll('OPEN','CLOSED').replace(/; [^)]*\)$/,'; delivery first)'):line;
-    const last=inventory?.[name],stamp=inventory?.at;
-    let ref={};
-    try { ref=lookup(name); } catch { /* missing ref evidence stays unknown */ }
-    const prior=Number.isSafeInteger(stamp)&&stamp<=now&&[last?.open,last?.ready,last?.debt].every(v=>Number.isSafeInteger(v)&&v>=0)
-      ?' | last '+format(stamp)+' local time open/ready/debt '+[last.open,last.ready,last.debt].join('/'):'';
-    return 'PLAN GATE '+name+': CLOSED (status refs '+(ref.visible??'?')+'/'+max[name]+', ready=?, debt=?, >48h summaries='+
-      (ref.older??'?')+', BUILD CLOSED; '+(waiting?'delivery first, ':'')+'stale or incomplete)'+prior;
-  }).join('\n');
-}
-function lightWaiting({phases,statuses},now) {
-  const rows=phases?.rows??[], queue=rows.filter(r=>(phases.queue??landingOrder).includes(r.id));
-  const blocked=queue.length>0&&phases.open<=limits.app&&queue.every(({id,blocker})=>
-    statuses?.[id]?.mergeReady===false&&blocker&&!/^(?:unknown|none)/i.test(blocker));
-  const ready=[];
-  for (const {id,plans,head} of rows) {
-    const status=statuses?.[id];
-    if (!status||status.mergeReady||!plans||head&&!head.startsWith(status.sha)||
-      /^(?:owner|release|heavy)[ -]only\b/i.test(status.blocker)) continue;
-    const eligible=n=>!plans.deferred.some(item=>item.split(' ')[0]===n);
-    const spare=blocked&&plans.todo.some(n=>eligible(n)&&(id==='624'||id==='625'&&['03','04'].includes(n)||
-      id==='631'&&['03d','04'].includes(n)));
-    const age=now-Date.parse(status.time);
-    const declared=age>=0&&age<hour&&plans.started.some(eligible)&&
-      /(?:^|[.;|]\s*)light work ready\b/i.test(status.next);
-    if (declared||spare) ready.push(id);
-  }
-  return ready;
-}
-function loadSummary(data,counts,now,previous,landing) {
+function loadSummary(data,counts,now,previous,landing,plan) {
   const {sessions}=data;
   const live=sessions?.filter(s=>s.status==='active');
   const roles=['coord','group','lead','helper','merge','plan'];
@@ -537,19 +501,20 @@ function loadSummary(data,counts,now,previous,landing) {
   load.push('watch='+ (data.watchers?.length??unknown)+(data.watchers?.length?' PID '+data.watchers.join(','):''));
   const short=name=>name.replace(/^lead(\d+)$/,'L$1').replace(/^review(\d+)$/,'R$1').replace(/^g1_([a-z])_(\d+)$/,'G1$1$2');
   const unique=sessions&&new Set(sessions.map(s=>short(s.name))).size===sessions.length;
-  const busy=live?.filter(s=>!['coord','group'].includes(s.role)).length;
+  const busy=live?.filter(s=>!s.otherPool&&!['coord','group'].includes(s.role)).length;
   // Keep the full staffing and landing inventory visible. Withhold routine
   // refill suggestions on both machines while only diagnosis is eligible.
   const eligible={...data,statuses:Object.fromEntries(Object.entries(data.statuses??{})
     .filter(([id])=>!landing[id]?.aside?.waiting))};
-  const ready=lightWaiting(eligible,now);
+  const ready=plan?.candidates.map(w=>w.id)??[];
   const averages=sessions?.filter(s=>s.count>0).map(s=>
     (unique?short(s.name):s.name)+'='+Math.round(s.sum/s.count)+'/'+s.count);
   const retired=sessions?.filter(s=>s.role!=='coord'&&s.status==='idle'&&s.context>100000&&s.count>0);
   const workers='CTX 60m avg input tokens/calls '+(averages?.length?averages.join(' ')+' others':'all')+
-    ' n/a/0 | busy workers '+(busy??unknown)+' | light ready '+ready.length+' '+(ready.join(',')||'-')+
-    (retired?.length?' | Fresh helper for new work after '+retired.map(s=>short(s.name)).join(','):'')+
-    (busy<3&&ready.length?' | REFILL NOW':'');
+    ' n/a/0 | busy workers '+(busy??unknown)+
+    (plan?' | '+plan.status+' | available '+ready.length:' | inventory unknown')+
+    (retired?.length?' | Fresh helper for new work after '+retired.slice(-3).map(s=>short(s.name)).join(','):'')+
+    (plan?.next?' | '+plan.next+' | REFILL NOW':'');
   const contexts=['active','idle','unknown'].flatMap(status=>{
     const group=sessions?.filter(s=>s.status===status);
     return group?.length?['CTX '+status+' '+group.map(s=>
@@ -559,6 +524,7 @@ function loadSummary(data,counts,now,previous,landing) {
   const pc=(data.remote?.summary??data.secondPC)?.replace('heartbeat=','beat=')??('secondPC='+(counts.secondpc??unknown));
   return ['LOAD '+load.join(' ')+' light='+(counts.light??unknown)+' '+pc+
     ' idle work='+(counts.idle??unknown)+(alert?' | '+alert:''), staffing(data,now), workers,
+    ...(plan?.decision?[plan.decision.startsWith('ALARM')?plan.decision:'ALARM '+plan.decision]:[]),
     ...contexts.length?contexts:['CTX unknown']];
 }
 
@@ -601,13 +567,7 @@ export function loopCount(record,from,now) {
 }
 function compactGates(checkpoint) {
   const [raw,...gates]=checkpoint.split(/\r?\n/).map(compact);
-  const delivery=raw.replace('60m: saved fixes=','60m fixes=').replace(', dev merges=',' dev merges=');
-  const parts=gates.map(g=>/^PLAN GATE (app|sidea|sideb): CLOSED \(status refs ([?\d]+\/\d+), ready=\?, debt=\?, >48h summaries=([?\d]+), BUILD CLOSED; (delivery first, )?stale or incomplete\)(?: \| last ([\d:]+) local time open\/ready\/debt (\d+\/\d+\/\d+))?$/.exec(g));
-  if (parts.length!==3||!parts.every(p=>p&&p[4]===parts[0][4]&&p[5]===parts[0][5])) return [delivery,...gates];
-  const [, , , ,waiting,stamp]=parts[0];
-  return [delivery,'PLAN/BUILD CLOSED stale'+(waiting?' delivery first':'')+' ready=? debt=? | refs >48h'+
-    (stamp?' last open/ready/debt '+stamp+' local time':' last=?')+' | '+
-    parts.map(([,name,refs,older,,,last])=>name+' '+refs+' '+older+(last?' '+last:'')).join(' ')];
+  return [raw.replace('60m: saved fixes=','60m fixes=').replace(', dev merges=',' dev merges='),...gates];
 }
 // Live state also serves the watcher and landing readers. Keep their fields
 // plain and within 64 KiB. Only private field digests may be compressed.
@@ -722,27 +682,28 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     try { costs=acceptanceReport(data.acceptanceRoot,data,landing.state,previous,now); }
     catch { costs='ACCEPT timing unavailable — check local event files'; }
   }
+  const issues=data.acceptanceRoot?jobIssues(data.acceptanceRoot):[];
+  if (data.acceptanceRoot) issues.push(...legacyGuards(data.acceptanceRoot,data.claims,issues));
+  const plan=data.inventory?.work ? selectWork(data.inventory.work,
+    {...data,now,limit:data.inventory.limit,aliases:data.inventory.aliases,landing:landing.state,issues,previous}) : undefined;
   const details=['OWNER '+(compact(open??'')||unknown),
     ...compactGates(checkpoint),'ASYNC '+(proof?'PASS '+proof.map(format).join('<')+' local time':'unproven'),
-    ...loadSummary(data,counts,now,previous,landing.state), resources];
+    ...loadSummary(data,counts,now,previous,landing.state,plan), resources];
   const hashes=details.map(sha);
   const usage=usageLine(data.weekly,now)+' | '+contextLine(data.contextCalls);
   const pair=data.efficiency;
   const efficiency=Array.isArray(pair)&&pair.length===2&&[pair[0],pair[1]].every(n=>Number.isSafeInteger(n)&&n>=0)
     ?pair.join(' '):'0 0';
-  // Read once per report, including QUIET and watcher downtime. A previous
-  // delivery, unchanged lane card or green result cannot hide a missing job.
-  const issues=data.acceptanceRoot?jobIssues(data.acceptanceRoot):[];
-  if (data.acceptanceRoot) issues.push(...legacyGuards(data.acceptanceRoot,data.claims,issues));
   const alerts=jobAlert(issues);
   // An example of a one-night mode (one window, UTC+3). Set your own window or remove it.
   const morning=Date.parse('2026-12-16T08:00:00+03:00');
   const night=now>=Date.parse('2026-12-16T00:20:00+03:00')&&now<morning;
   const owner=ownerAlert(data,questions,open,night);
   const lines=[...(owner?[owner]:[]),wake.line+alerts+heavyCheck(data,wake,now)+' | '+coordinatorLine(data.activity?.[1],data.recentWakes),
+    ...(/^(?:ALARM )?DISK [a-zA-Z0-9 .,()/-]{1,1400}$/.test(data.wake?.diskLine)?[data.wake.diskLine]:[]),
     usage,efficiency,...activityLines(data.activity),
     purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? AGE UNKNOWN | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
-    line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
+    line.startsWith('ALARM ')||line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
     !previous.details?.includes(hashes[i]))];
   // The first published morning round consumes this one-time reminder, even on QUIET.
   if (now>=morning&&now<morning+4*hour&&(previous.at??0)<morning)
@@ -812,6 +773,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const state={at:now,weeklyBase:delivery.base,acpSince:data.acpSince,landing:landing.state,capacity:capacity.state,blockers:data.check?.blockers,rows:digests,fieldHashes,noteHashes,details:hashes,pathDigest,conflictHashes:conflicts.hashes,proof,roots:data.roots,summary,firstHour,
     nextVerified:previous.nextVerified??(verified?{...prior,loops:0,eligible:true,nextOK:true}:summary.nextOK?summary:undefined),
     firstPass:previous.firstPass??(firstHour?.eligible?firstHour:summary.eligible?summary:undefined)};
+  if (plan?.picks.length) state.refill=plan.picks.map(p=>p.id);
   fitBaseline(state,data.lag?.counts,data.sessionCache);
   const outstanding=data.remote?.unresolved??[];
   const jobs=outstanding.length?'\n## Second PC unresolved jobs\n\n'+outstanding.map(({key,minutes,overdue,queued,supersededBy})=>
@@ -898,10 +860,8 @@ async function main() {
     if (lanes.includes(value.lane)&&Number.isSafeInteger(value.at)&&value.at>=from&&value.at<=now) probe=value;
   } catch { /* optional one-off marker */ }
   const data=await localSessions(previous.roots??[],from,now,probe,!previous.firstHour&&now>start+hour,root,previous.sessionCache);
-  data.watchers=watchers();
   data.remote=oldComputer(join(homedir(),'.claude/second-pc-link'),Date.now());
-  data.wake=readWake(root);
-  data.wakeSampledAt=Date.now();
+  Object.assign(data,sampleWake(()=>readWake(root)));
   try { data.loopObservation=jsonFile(join(root,'.deploy-temp/order18-loops.json'),1024); } catch {}
   let slots, notes;
   data.claims=localClaims(join(homedir(),'.claude/gate-slots'),Date.now());
@@ -938,16 +898,8 @@ async function main() {
   data.check=context.check;
   data.statuses=statuses;
   Object.assign(data,orderSnapshot(root,now,questions,previous.acpSince));
-  const [app,sideb,sidea]=repositories(root), rows=boardRows(board);
-  // Preserve the inventory without feeding preview text to gate heuristics.
-  for (const lane of data.invalidLanes) rows[lane]='Invalid lane status';
-  let gate;
-  try { gate=jsonFile(join(root,'.deploy-temp/planning-gate.json'),4096); } catch {}
-  const checkpoint=queueLines(checkpointReport(root,now,[app,sideb,sidea],data.phases),gate,now,rows,
-    name=>{
-      const evidence=queueEvidence({app,sideb,sidea}[name],rows,now);
-      return name==='app'?{...evidence,visible:data.phases.open}:evidence;
-    });
+  data.inventory=schedule(root,now,data);
+  const checkpoint=checkpointReport(root,now,repositories(root),data.inventory);
   data.lag=await lag;
   const output=render({now,board,questions,notes,checkpoint,resources,data,counts,fixes,previous});
   // ASCII survives Windows PowerShell native pipes. The publisher never rescans.

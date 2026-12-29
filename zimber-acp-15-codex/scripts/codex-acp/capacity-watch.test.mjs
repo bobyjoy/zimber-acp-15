@@ -1,45 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {capacity,requireDev,planningReport} from './capacity-watch.mjs';
+import {capacity,requireDev,checkpointReport} from './capacity-watch.mjs';
 import {guardedSignal} from './watch-receipt.mjs';
 
 const start = Date.parse('2020-12-31T23:47:00Z'), step = 20 * 60_000;
 const first = 'CAPS-20210101-0000';
-test('order 13: delivery, room, ready work, debt and stale observations are separate gates',()=>{
-  const queue = {open:4,ready:0,debt:0,next:'M-038'};
-  const report = (changes={},extra={})=>planningReport({at:start,deliveryWaiting:false,
-    app:{...queue,...changes},sidea:{...queue,open:1},sideb:{...queue,open:2},...extra},start);
-  assert.match(report(),/app: CLOSED.*4\/5.*BUILD CLOSED.*M-038/);
-  assert.match(report(),/sidea: OPEN.*1\/2/);
-  assert.match(report(),/sideb: CLOSED.*2\/2/);
-  assert.match(report({ready:1,debt:1}),/app: CLOSED.*BUILD CLOSED.*checked/);
-  assert.match(report({},{sideb:{...queue,open:1,ready:1}}),/sideb: CLOSED.*BUILD OPEN/);
-  for(const open of [5,6,9,10]) assert.match(report({open,ready:1}),/app: CLOSED.*BUILD CLOSED/);
-  assert.match(report({open:4,ready:1},{passedWaiting:true}),/app: CLOSED.*BUILD CLOSED.*delivery/);
-  assert.match(report({debt:1}),/app: CLOSED.*debt=1/);
-  assert.match(report({next:null}),/app: CLOSED.*no eligible/);
-  assert.match(report({ready:1},{deliveryWaiting:true}),/app: CLOSED.*BUILD CLOSED.*delivery/);
-  for(const at of [start-1800000,start+1,null,{toString:null}]) assert.match(report({},{at}),/CLOSED.*refresh/);
-  for(const open of [-1,0.5,undefined]) assert.match(report({open}),/app: CLOSED.*refresh/);
-  assert.match(report({next:'M-038\nstart'}),/app: CLOSED.*refresh/);
-});
-test('one landing below five permits only manual coordinator dispatch, never an automatic app start',()=>{
-  const gate=(open,ready=0,extra={})=>planningReport({at:start,deliveryWaiting:false,
-    app:{open,ready,debt:0,next:'M-038'},...extra},start).split('\n')[0];
-  for(const open of [9,8,7,6,5]) assert.doesNotMatch(gate(open),/OPEN|dispatch history/);
-  for(const ready of [0,1,2]) {
-    // Neither spare capacity nor a fresh observation proves a landing is unused.
-    for (const line of [gate(4,ready),gate(3,ready,{at:start-1000})]) {
-      assert.match(line,/app: CLOSED.*BUILD CLOSED.*coordinator only.*unused dev merge.*left <5/);
-      assert.match(line,/dispatch history.*SHA.*one named 3–4 plan phase/);
-      assert.doesNotMatch(line,/OPEN|owner approval/);
-    }
-    for (const flag of ['passedWaiting','deliveryWaiting'])
-      assert.doesNotMatch(gate(4,ready,{[flag]:true}),/OPEN|dispatch history/);
-  }
+test('fresh work is computed independently of obsolete counters, including when delivery waits',t=>{
+  const root=mkdtempSync(join(tmpdir(),'live-plans-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  mkdirSync(join(root,'.deploy-temp'));
+  writeFileSync(join(root,'.deploy-temp/planning-gate.json'),JSON.stringify({at:0,deliveryWaiting:true}));
+  const report=checkpointReport(root,start,[],{work:[{bucket:'working'},{bucket:'paused'},{bucket:'open'}]},[]);
+  assert.match(report,/PLAN\/BUILD live .*working=1 paused=1 finished=0 open=1/);
+  assert.doesNotMatch(report,/CLOSED/);
+  assert.match(checkpointReport(root,start,[],undefined,[]),/ALARM INVENTORY SUSPECT/);
 });
 const thread = '00000000-0000-0000-0000-000000000000';
 function fixture() {

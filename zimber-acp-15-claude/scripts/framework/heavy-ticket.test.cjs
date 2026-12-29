@@ -5,7 +5,7 @@ const fs=require('node:fs')
 const {execFileSync,spawn}=require('node:child_process')
 const {tmpdir}=require('node:os')
 const {join,dirname,resolve}=require('node:path')
-const {tools,nonstart}=require('./heavy-ticket.cjs')
+const {tools,nonstart,gatePassed}=require('./heavy-ticket.cjs')
 const {record,register}=require('./heavy-detached.cjs')
 const {randomUUID}=require('node:crypto')
 // scripts/codex-acp sits next to scripts/framework in the project; in this package it is zimber-acp-15-codex/scripts/codex-acp.
@@ -265,9 +265,63 @@ function waiter(t) {
   add(name)
   const ticket=require(join(frozen,'heavy-ticket.cjs')), stub=require(join(frozen,'heavy-run.cjs'))
   ticket.open('999-wait',name)
-  return {frozen,slots,name,gone,calls,answer,stub,ticket,run,add,look:join(slots,'look'),receipt:join(dir,id+'.gate.json'),
+  return {id,frozen,slots,name,gone,calls,answer,stub,ticket,run,add,look:join(slots,'look'),receipt:join(dir,id+'.gate.json'),
     start:stay=>{ set([,join(slots,'queue',name),join(slots,'slot-1'),'job',stay,String(run)]); return ticket.run(id,[]) }}
 }
+
+test('a zero shell exit after queue holds cannot certify a command or replace the terminal',async t=>{
+  const w=waiter(t)
+  w.stub.main=async(args,child,decision)=>{
+    decision.held({why:'waits for 1 running job it cannot share with',free:12*2**30})
+    return 76
+  }
+  assert.equal(await w.start(),76)
+  w.gone.add(process.pid)
+  w.ticket.close(w.id,0,true)
+  const done=json(w.receipt)
+  assert.equal(done.holds.length,1)
+  assert.equal(done.code,70)
+  assert.equal(done.outcome,'failed')
+  assert.equal(await w.ticket.ended(w.id,0,w.slots),70)
+  w.ticket.close(w.id,143,true,'SIGTERM')
+  assert.deepEqual(json(w.receipt),done)
+})
+
+test('admission without a child cannot pass even when the monitor returns zero',async t=>{
+  const w=waiter(t)
+  w.stub.main=async(args,child,decision)=>{ decision({admittedAt:new Date().toISOString()}); return 0 }
+  assert.equal(await w.start(),70)
+  assert.equal(json(w.receipt).code,70)
+})
+
+test('a zero shell exit with a child PID cannot stand in for the missing monitor result',t=>{
+  const w=waiter(t), active=w.receipt.replace('.gate.json','.gate.running.json')
+  const now=new Date().toISOString()
+  fs.writeFileSync(active,JSON.stringify({...json(active),admittedAt:now,childAt:now,childPid:321}))
+  w.ticket.close(w.id,0,true)
+  assert.equal(fs.existsSync(w.receipt),false) // never close over a live child
+  w.gone.add(321)
+  w.ticket.close(w.id,0,true)
+  assert.equal(json(w.receipt).code,70)
+})
+
+test('gate passes require ordered admission and child proof, with pre-queue tickets still readable',async t=>{
+  const w=waiter(t)
+  w.stub.main=async(args,child,decision)=>{ decision({admittedAt:new Date().toISOString()}); child(321); return 0 }
+  assert.equal(await w.start(),0)
+  const done=json(w.receipt)
+  assert.equal(gatePassed(done),true)
+  assert.equal(await w.ticket.ended(w.id,0,w.slots),0)
+  const {queuedAt,admittedAt,...legacy}=done
+  assert.equal(gatePassed(legacy),true)
+  for (const bad of [{admittedAt:undefined},{childPid:0},{childPid:'321'},{childAt:undefined},
+    {childAt:new Date(1).toISOString()},{refusedAt:queuedAt},{withdrawnAt:queuedAt},{outcome:'failed'},{code:1}]) {
+    assert.equal(gatePassed({...done,...bad}),false)
+  }
+  // An old frozen monitor may have written a terminal that claims a pass.
+  fs.writeFileSync(w.receipt,JSON.stringify({...done,admittedAt:undefined}))
+  assert.equal(await w.ticket.ended(w.id,0,w.slots),70)
+})
 
 for (const [what,end] of [['a stop',w=>fs.writeFileSync(join(w.frozen,'stop'),'')],['the end of the run that queued it',w=>w.gone.add(w.run)],
   ['the end of its bash',w=>w.gone.add(process.pid)]]) {
@@ -289,10 +343,13 @@ for (const [what,end] of [['a stop',w=>fs.writeFileSync(join(w.frozen,'stop'),''
 
 test('acp.48: git is asked afresh when the look is gone, as after a job that ended, and not while it stands',async t=>{
   const w=waiter(t), {kept}=require(join(w.frozen,'heavy-priority.cjs')), asked=[]
-  w.stub.main=async()=>{
+  w.stub.main=async(args,child,decision)=>{
     kept.at=1
     if (asked.length===2) fs.rmSync(w.look)
-    return asked.length<3 ? 76 : 0
+    if (asked.length<3) return 76
+    decision({admittedAt:new Date().toISOString()})
+    child(321)
+    return 0
   }
   w.stub.look=()=>{ asked.push(kept.at); return '\n'+w.name }
   assert.equal(await w.start('1'),0)

@@ -152,6 +152,26 @@ for (const code of [null, 0, 37]) {
   })
 }
 
+for (const ran of [false,true]) test('a detached command needs its own confirmed gate, child ran = ' + ran, async t => {
+  const { job, destination } = isolated(t)
+  job.command = ['bash', ...command(job)]
+  const release = register(job, destination)
+  try {
+    const active = path.join(destination, job.id + '.running.json'), gateId = randomUUID()
+    fs.writeFileSync(active, JSON.stringify({ ...JSON.parse(fs.readFileSync(active)), gateId }))
+    const now = new Date().toISOString()
+    fs.writeFileSync(path.join(destination, gateId + '.gate.json'), JSON.stringify({ id: gateId, parent: job.id,
+      lane: job.lane, label: job.label, queuedAt: now, endedAt: now, code: 0, outcome: 'passed',
+      ...(ran && { admittedAt: now, childAt: now, childPid: 234 }) }))
+    const marker = await record(job, process.execPath, ['-e', ''], 'ignore', process.env, destination, path.join(job.cwd, 'no-ledger'))
+    assert.equal(marker.code, ran ? 0 : 70)
+    assert.equal(marker.outcome, ran ? 'passed' : 'failed')
+    const result = JSON.parse(fs.readFileSync(path.join(job.evidence, 'result.json')))
+    assert.equal(result.shellCode, 0)
+    assert.equal(result.error, ran ? undefined : 'GATE_NOT_CONFIRMED')
+  } finally { release() }
+})
+
 test('a part marker names its part, so it never reads as the whole check', async t => {
   const { job, destination } = isolated(t)
   Object.assign(job, { mode: 'types', label: '617-types', part: '2/3' })
@@ -381,6 +401,60 @@ test('a types job survives Next rewriting next-env.d.ts to a standard form, but 
 
 test('hidden WMI launch returns early nonzero status', { skip: process.platform !== 'win32' }, () => {
   assert.deepEqual(detach('"' + process.execPath + '" -e "setTimeout(()=>process.exit(41),300)"'), { kind: 'exit', value: 41 })
+})
+
+// Exercise the real Check 0 in a private repository. No supervisor, queue or build.
+function admissionCheckout(t) {
+  const { job, git, write, plan } = laneCheckout(t)
+  for (const file of [plan, '.review-artifacts/187/before.png']) write(file, 'original')
+  const codex = [process.env.ACP_CODEX_ACP_DIR, path.join(__dirname, '../codex-acp'),
+    path.join(__dirname, '../../../zimber-acp-15-codex/scripts/codex-acp')].find(dir => dir && fs.existsSync(path.join(dir, 'lane-admission.mjs')))
+  for (const name of ['lane-admission.mjs', 'delivery-alarm.mjs', 'layout.mjs']) write('scripts/codex-acp/' + name, fs.readFileSync(path.join(codex, name)))
+  for (const name of ['heavy-priority.cjs', 'heavy-memory.cjs']) write('scripts/framework/' + name, fs.readFileSync(path.join(__dirname, name)))
+  git('branch', 'dev')
+  git('branch', '1100-sibling')
+  git('branch', '-m', '1100-example-lane')
+  Object.assign(job, { mode: 'walk-build', lane: '1100', protectedInput: undefined })
+  const start = () => preflight(job, job.cwd)
+  const log = () => fs.readFileSync(path.join(job.evidence, 'admission.log'), 'utf8')
+  const card = (lane, branch) => write('.planning/workstreams/dev/lanes/' + lane + '.json', JSON.stringify({ lane, branch }))
+  return { job, git, write, start, log, card }
+}
+
+test('detached Check 0 uses the exact verified branch for an unregistered lane with sibling refs', t => {
+  const { job, git, write, start, log } = admissionCheckout(t)
+  assert.equal(start(), job.sha)
+  assert.match(log(), /^PASS check 0 lane 1100-example-lane .* behind=0 /)
+  assert.equal(job.lane, '1100')
+  write('app.js', 'moved')
+  assert.throws(start, { hint: /^Changed files:/ })
+  git('commit', '-qm', 'next', '--', 'app.js')
+  assert.throws(start, { hint: /^Commit:/ })
+  git('branch', '-f', 'dev')
+  git('switch', '-q', '1100-sibling')
+  assert.throws(start, { hint: /HOLD check 0 lane 1100-sibling .* behind=1 / })
+})
+
+test('detached Check 0 never substitutes the checkout for a registered or card-owned lane', t => {
+  const { job, start, log, card, write } = admissionCheckout(t)
+  card('1100', '1100-example-lane')
+  assert.equal(start(), job.sha)
+  assert.match(log(), /^PASS check 0 lane 1100 \(1100-example-lane\)/)
+  card('1100', '1100-sibling') // Same SHA, different registered branch.
+  assert.throws(start, { hint: /1100-sibling/ })
+  card('1100', 'track-example')
+  assert.throws(start, { hint: /HOLD check 0/ })
+  write('.planning/workstreams/dev/lanes/1100.json', '{')
+  assert.throws(start, { hint: /HOLD check 0/ })
+})
+
+test('detached Check 0 cannot take an unlisted id from another repository or another card', t => {
+  const { job, git, start, card } = admissionCheckout(t)
+  const copy = path.join(job.evidence, 'other')
+  git('clone', '--quiet', '--no-hardlinks', '.', copy)
+  assert.throws(() => preflight({ ...job, cwd: copy }, job.cwd), { hint: /repository/ })
+  card('9911', '1100-example-lane')
+  assert.throws(start, { hint: /HOLD check 0/ })
 })
 
 // Measured: the result file and startup.log held only the word "preflight"; the lane number fitted two branches and the card had no branch.

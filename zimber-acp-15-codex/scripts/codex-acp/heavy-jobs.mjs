@@ -5,7 +5,7 @@ import {closeSync,fstatSync,lstatSync,openSync,readFileSync,readSync,readdirSync
 import {join,resolve} from 'node:path'
 import {createRequire} from 'node:module'
 import {frameworkFile} from './layout.mjs'
-const {nonstart}=createRequire(import.meta.url)(frameworkFile('heavy-ticket.cjs'))
+const {gatePassed,nonstart}=createRequire(import.meta.url)(frameworkFile('heavy-ticket.cjs'))
 
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}'
 export const terminalName = new RegExp('^('+uuid+')(\\.gate)?\\.json$')
@@ -59,7 +59,21 @@ export function jobRecord(path,id,gate,running,now) {
   if (!at || started>at || !Number.isInteger(code) || code< -2147483648 || code>4294967295 ||
       (!['passed','failed','guard-stop','startup-failed'].includes(outcome) && !nonstart(row)) ||
       (code===0)!==(outcome==='passed') || (outcome==='guard-stop' && code!==125)) return
+  if (gate && code===0 && !gatePassed(row)) return {id,lane,label,parent,at,outcome:'failed',code:70}
   return {id,lane,label,parent,at,outcome,code}
+}
+
+// A watcher's checkpoint can outlive its gate writer. Recheck only its
+// bounded list of greens. Detached supervisors have their own marker format.
+export function recheckGreen(root,job,now) {
+  if (job?.outcome!=='passed' || !validId.test(job.id)) return job
+  const dir=join(root,'.deploy-temp/heavy-completions')
+  for (const suffix of ['.gate','']) try {
+    const row=jobRecord(join(dir,job.id+suffix+'.json'),job.id,suffix,false,now)
+    if (row && !row.parent && row.at===job.at && row.lane===job.lane) return row
+    break
+  } catch (e) { if (e.code!=='ENOENT') break }
+  return {...job,outcome:'failed',code:70}
 }
 
 // An unlocked lease identifies the exact departed supervisor, even after PID

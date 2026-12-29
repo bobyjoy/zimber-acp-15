@@ -16,15 +16,19 @@ After owner questions, show ready-to-landed time per lane and weekly points per 
 
 The supervised watcher wakes on returns, readiness, decisions, messages and a 30-minute fallback. Show the heartbeat. Skip broken files. Bundle automatic wakes after 90 s idle, at least 5 min apart.
 
+**Watching is a script's work.** No worker and no loop of yours watches, counts or waits; the watcher reads files and wakes you. A wake without news still costs a turn: end it within three steps. The report's ALARM lines are acted on in the same round: `INVENTORY SUSPECT` (run `capacity-watch.mjs --planning`, repair the list or the settings), `unfilled` (assign, or write the blocker into PARALLEL-WORK.md), `verify holds` (check each hold again, then renew its date), `bind helpers` and `verify helper limit` (`--bind NAME ITEM`, `--slots N`).
+
 ## Resource checks
 
 Every round, QUIET included, uses every machine or says why not; an idle machine with eligible work gets it that round. Show busy or idle-since per machine, slot and pool, with last job and heartbeat. Resolve overdue jobs. Keep the antivirus off the project and lane folders (excluded by pattern; temp and downloads still scanned); measure its CPU before and after; the owner approves.
+
+**Disk.** The watcher checks the free space every half hour, also while you work. Under 65 GiB it runs the project's cleanup tool (`cleanupTool` in `.planning/acp-limits.json`) without asking. Act on `ALARM DISK` at once: under 58 GiB after cleaning, a failed or interrupted cleanup, or no tool. Do not repeat a removal whose result is unknown.
 
 Report a job LOST that round when it has no live process and no result (`heavy-jobs.mjs`). Verify before any retry. Classify a failed run when its exit arrives; no third submit of the same class.
 
 Balance groups with `sweep-plan.mjs` under the guarded queue. The [second PC](../OLD-PC-SECOND-WORKER.md) takes exact-commit light work and checked light-gate plans. Builds, types and sign-in stay local. Fix a setup error or report its cause that round. Document each command once, in a card or its `--help`.
 
-**Unlimited mode**, only on the owner's word, while the setup file has an `Unlimited` line whose time has not passed: the cap on open phases is lifted, nothing else (checks, reviews, floors, spending limits and what the owner reserved stay). In the wake that brings a worker's return, or on `REFILL NOW`, give that place the next ready job without asking: build a checked plan, check a written one, plan an open row, research a new one. A lane nearer to landing keeps its turn and files. Each new phase gets its track before its first commit. More workers must not mean more tests: wide runs once per round. After the end time finish what is open first.
+**Unlimited mode**, only on the owner's word, while the setup file has an `Unlimited` line whose time has not passed: the project's cap on open phases, if it has one, is lifted, nothing else (checks, reviews, floors, spending limits and what the owner reserved stay). In the wake that brings a worker's return, or on `REFILL NOW`, give that place the next ready job without asking: build a checked plan, check a written one, plan an open row, research a new one. A lane nearer to landing keeps its turn and files. Each new phase gets its track before its first commit. More workers must not mean more tests: wide runs once per round. After the end time finish what is open first.
 
 **Load.** Look at the processor too, not only memory and disk: before adding workers and when the queue is long run `node tools/codex-health/self-tick/load-check.mjs` from this package. On HIGH LOAD end wide runs and tickets of ended runs first, then give out work without heavy tests. Waiting must cost nothing: measure one waiter and multiply before many may wait. A timer of yours on Windows needs `Settings.Priority` 5; the default is low and may never finish on a busy PC.
 
@@ -48,7 +52,7 @@ Plans name their [test changes](TEST-RULES.md#correct-tests). Before a dev commi
 
 ## Order 19 landing sequence
 
-Show projected vs actual throughput. Follow the [merge order](../workstreams/dev/DISPATCH-BOARD.md), nearest eligible lane first. Log deadline risks. Cap five open phases; a phase landed in parts still counts, its leftover plans first. With room, one new phase of 3-4 plans per landing. After 60 min without fixes or merges, clear a blocker first.
+Show projected vs actual throughput. Follow the [merge order](../workstreams/dev/DISPATCH-BOARD.md), nearest eligible lane first. Log deadline risks. [Refill](PARALLEL-WORK.md) free places on every return and before a quiet end: release first, then each remaining place gets a safe item on any stage, one writer per file area, or a named blocker. A saved card proves no activity. A phase landed in parts stays open, its leftover plans first; keep a phase at 3-4 plans. After 60 min without fixes or merges, clear a blocker first.
 
 When review and suites pass the lead records `landingDecision` (solo/combined) and `candidateSha` that round. The later pass starts a 2 h target: land, or name one blocker, owner and time ([details](TEST-RULES.md#landing-and-release)). Combine compatible dev-homed lanes (at most three per landing train) for one sweep, one build and one walk. Solo when no peer is within 1 h or isolation is safer (rendering, migrations, billing). Tracks land daily ([tracks](TEST-RULES.md#tracks)); a track lane's END is the track landing check plus the project's always-run checks. Isolate failures. A load or base red reruns alone ([lane cards](TEST-RULES.md#lane-cards)). Never wait for unfinished work.
 

@@ -57,7 +57,7 @@ function fixture(t) {
     "Effective: 2020-01-01T00:00:00Z\nOwner's word: From now on you are the developer and coordinator.");
   const sent = [], ticks = () => (Date.now()-start)/minute;
   const ack = () => writeFileSync(file(state().pending+'.ack'),new Date().toISOString(),{flag:'wx'});
-  const options = {root,thread,idle:()=>true,log:()=>{},check:()=>{},retire:()=>assert.fail('never retire in tests'),
+  const options = {root,thread,idle:()=>true,log:()=>{},check:()=>{},disk:{freeBytes:()=>65*2**30},retire:()=>assert.fail('never retire in tests'),
     send:(cwd,id,window)=>{
       assert.equal(cwd,root);
       assert.equal(id,thread);
@@ -1164,6 +1164,96 @@ test('s5b an unchanged wake line wakes again at every second check',()=>{
   check(3);
   age(2);
   check(0);
+});
+
+test('disk: unknown disk, missing executable, invalid receipt or low space after cleaning must raise an alarm',async()=>{
+  const freeBytes=()=>57*2**30;
+  for(const n of [undefined,NaN,null,-1]) {
+    let calls=0;
+    assert.match(await wakeModule.diskRound('',{freeBytes:()=>n,execute:()=>calls++}),/^ALARM DISK measurement failed/);
+    assert.equal(calls,0);
+  }
+  const root=gateRoot(), settings=join(root,'.planning/acp-limits.json');
+  assert.equal(await wakeModule.diskRound(root,{freeBytes}),'ALARM DISK 57.00 GiB free, no cleanup tool is set (cleanupTool in .planning/acp-limits.json)');
+  assert.match(await wakeModule.diskRound(root,{freeBytes:()=>60*2**30}),/^DISK 60\.00 GiB free, no cleanup tool/);
+  writeFileSync(settings,'{"cleanupTool":"scripts/not-there.mjs"}');
+  assert.match(await wakeModule.diskRound(root,{freeBytes}),/^ALARM DISK .*cleanup failed/);
+  writeFileSync(settings,'{');
+  assert.match(await wakeModule.diskRound(root,{freeBytes}),/^ALARM DISK .*cleanup failed/);
+  assert.match(await wakeModule.diskRound('',{freeBytes,execute:()=>({})}),/^ALARM DISK .*cleanup failed/);
+  assert.match(await wakeModule.diskRound('',{freeBytes,execute:()=>({trees:0,builds:0,media:0,bytes:0,kept:{busy:5}})}),
+    /^ALARM DISK .*57\.00 GiB free.*busy 5/);
+});
+
+test('disk: the actual half-hour timer starts the guarded CLI even when a report covers the wake',async t=>{
+  const {root,options,run,state,sent}=fixture(t);
+  const scripts=join(root,'scripts');
+  mkdirSync(scripts,{recursive:true});
+  mkdirSync(join(root,'.planning'),{recursive:true});
+  writeFileSync(join(root,'.planning/acp-limits.json'),'{"cleanupTool":"scripts/clean.mjs"}');
+  writeFileSync(join(scripts,'clean.mjs'),[
+    "import {appendFileSync} from 'node:fs'",
+    "appendFileSync('starts',JSON.stringify(process.argv.slice(2))+'\\n')",
+    "console.log(JSON.stringify({trees:1,builds:0,media:5,bytes:2**30,kept:{busy:2,dirty:3}}))"
+  ].join('\n'));
+  let free=65*2**30,finished;
+  const done=new Promise(resolve=>{finished=resolve;});
+  options.disk={freeBytes:()=>{if (free<65*2**30 && existsSync(join(root,'starts'))) finished();return free;}};
+  options.gate=()=>3;
+  await assert.rejects(run(async age=>{
+    if (age===32) {
+      assert.equal(existsSync(join(root,'starts')),false);
+      free=64*2**30;
+    }
+    if (age===60) {
+      const at=Date.now();
+      writeFileSync(join(root,'.deploy-temp/round-state.json'),JSON.stringify({at,roots:[thread],summary:{now:at}}));
+    }
+    if (age===61) {
+      assert.ok(state().diskStarted);
+      await done;
+    }
+    if (age===65) throw Error('done');
+  }),/done/);
+  assert.match(state().diskLine,/^DISK .*1 tree.*5 media.*1\.00 GiB.*busy 2.*dirty 3/);
+  assert.deepEqual(readFileSync(join(root,'starts'),'utf8').trim().split('\n').map(s=>JSON.parse(s)),[['--keeper','--run']]);
+  assert.deepEqual(sent,[]);
+});
+
+test('disk: a failed cleanup cannot disappear behind a quiet gate or interrupt the heartbeat',async t=>{
+  const {options,run,state,sent,ack}=fixture(t);
+  let fail;
+  options.gate=()=>3;
+  options.disk={freeBytes:()=>64*2**30,execute:()=>new Promise((_,reject)=>{fail=reject;})};
+  await assert.rejects(run(age=>{
+    if (age===33) {
+      assert.equal(state().heartbeat,start+32*minute);
+      assert.equal(typeof fail,'function');
+      fail(Error('untrusted private output'));
+    }
+    if (state().pending) ack();
+    if (age===41) throw Error('done');
+  }),/done/);
+  assert.equal(sent.length,1);
+  assert.match(state().diskLine,/^ALARM DISK .*failed/i);
+  assert.doesNotMatch(state().diskLine,/private/);
+});
+
+test('disk: an interrupted removal is reported without replay on recovery',async t=>{
+  const {options,run,state,sent,ack}=fixture(t);
+  let starts=0;
+  options.gate=()=>3;
+  options.disk={freeBytes:()=>60*2**30,execute:()=>{starts++;return new Promise(()=>{});}};
+  await assert.rejects(run(age=>{if(age===31) throw Error('interrupted');}),/interrupted/);
+  assert.ok(state().diskStarted);
+  options.recovery=true;
+  await assert.rejects(run(age=>{
+    if (state().pending) ack();
+    if (age===36) throw Error('done');
+  }),/done/);
+  assert.equal(starts,1);
+  assert.equal(sent.length,1);
+  assert.match(state().diskLine,/^ALARM DISK interrupted/);
 });
 
 test('s1 quiet checks keep the grid without claiming or queuing a wake',async t=>{

@@ -5,7 +5,7 @@ import {mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
-import {births,jobAlert,legacyGuards,outstanding} from './heavy-jobs.mjs'
+import {births,jobAlert,jobRecord,legacyGuards,outstanding} from './heavy-jobs.mjs'
 import {frameworkUrl} from './layout.mjs'
 const {register}=(await import(frameworkUrl('heavy-detached.cjs'))).default
 
@@ -22,6 +22,16 @@ function fixture(t) {
   const scan=owners=>outstanding(root,Date.now(),DatabaseSync,()=>new Map(owners))
   return {root,dir,put,scan,alert:owners=>jobAlert(scan(owners))}
 }
+
+test('a queued gate reporting zero without a child is a failed check, including old frozen writers',t=>{
+  const {dir,put}=fixture(t), row={...attempt(),queuedAt:date(when),code:0,outcome:'passed',endedAt:date(when+5000)}
+  const read=()=>jobRecord(join(dir,row.id+'.gate.json'),row.id,true,false,when+6000)
+  put(row,'json')
+  assert.equal(read().outcome,'failed')
+  assert.equal(read().code,70)
+  put({...row,admittedAt:date(when+500),childPid:98,childAt:date(when+1000)},'json')
+  assert.equal(read().outcome,'passed')
+})
 
 test('626 r1: no finish watcher, no ticket or result, PID 40268 recycled by a different job',t=>{
   const {put,alert}=fixture(t), row=attempt()

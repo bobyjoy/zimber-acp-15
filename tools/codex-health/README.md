@@ -163,10 +163,12 @@ bash tools/codex-health/tick.sh 1800
 context limit, worktrees to clean, and the efficiency audit. `stall-guard.mjs` adds CODEX STALLED, MONITOR SILENT, GATE STUCK and
 CAPACITY FREE lines; `tick-extras.cjs` says whether a second PC is busy or idle and lists failed heavy runs with no later pass;
 `load-check.mjs` measures the processor and the waiting jobs (HIGH LOAD) and, while the owner has lifted the phase cap, the busy
-helpers (LOW LOAD).
+helpers (LOW LOAD). `disk-keeper.mjs` starts your cleanup tool under 65 GiB free and says what it kept (new in 16.12; `cleanupTool`, see
+`ACP-SETUP.example.md`). The tick also prints the lines of `wake-steps.mjs` and `helper-load.mjs` from `scripts/framework/`.
 The programs run from this folder in git, and this is their only copy (`self-tick-in-git.test.mjs`). What they remember lies in
 `.deploy-temp/tick-watch/` of the main checkout: `heavy-classified.json`, your list of failed runs that are understood, `{"RUN-LABEL": "why"}`.
-Settings: `ACP_MAIN_REPO`, `ACP_HOME_BRANCH`, `ACP_EXTRA_TREES`, `ACP_SECOND_PC_LINK`, `ACP_MONITOR_PREFIX`. Run it under
+Settings: `ACP_MAIN_REPO`, `ACP_HOME_BRANCH`, `ACP_EXTRA_TREES`, `ACP_SECOND_PC_LINK`, `ACP_MONITOR_PREFIX`,
+`ACP_CLEANUP_TOOL`. Run it under
 `scripts/framework/tick-watch.mjs` so the model wakes only on a new line.
 
 ## Lessons from running it

@@ -13,7 +13,7 @@ import {reachContext,readAt} from './sweep-readers.mjs'
 const SET={sweep:['bug-fixes'],always:['scripts/__tests__/e2e-rows.test.mjs'],portions:['drawing'],packages:[
   {dir:'service-a',atOnce:2,files:['docs/reference/detector-report.md'],folders:['fixtures/pages/']},
   {dir:'service-a/video',each:6,files:['src/lib/video/free/fallback.ts','src/lib/video/free/data.ts','src/lib/video/free/carry.ts','src/lib/video/free/fallback-character.ts','src/lib/video/character/sheet.ts','src/lib/video/character/svg.ts'],
-    folders:['service-a/','src/lib/video/character/__tests__/fixtures/']}]}
+    text:['src/lib/video/pipeline/scene.ts'],folders:['service-a/','src/lib/video/character/__tests__/fixtures/']}]}
 process.env.ACP_LANDING_CARRY=JSON.stringify(SET)
 const {LIST_CAP,commandOf,envKey,groupsOf,judge,landingCarry,main,readState,stateFile,stateFor,writeState,portions,redNodeFiles}=await import('./landing-carry.mjs')
 
@@ -56,7 +56,7 @@ function world(t,extra={}) {
     'scripts/__tests__/e2e-rows.test.mjs':plain,
     'service-a/package.json':'{}','service-a/server.mjs':plain,'service-a/video/package.json':'{}','service-a/video/m.mjs':plain,
     ...Object.fromEntries(FREE.map(f=>[f,f.endsWith('fallback.ts') ? "import './words'\n" : plain])),
-    'src/lib/video/free/words.ts':plain,'src/lib/video/free/other.ts':plain,[ADA]:'<svg/>',
+    'src/lib/video/free/words.ts':plain,'src/lib/video/free/other.ts':plain,[ADA]:'<svg/>','src/lib/video/pipeline/scene.ts':plain,
     [SET.packages[0].files[0]]:'x',...extra})
   const w={tree,git,commit,put,first,bad:new Set(),code:{},jobs:[],time:Date.parse('2026-12-22T00:00:00Z'),drop:new Set()}
   const all=name=>execFileSync('git',['ls-files','src/'+name+'/*.test.ts'],{cwd:tree,encoding:'utf8'}).trim().split('\n').filter(Boolean)
@@ -203,6 +203,7 @@ test('rule d: a package runs for its own tree, its declared outside files, what 
   assert.deepEqual(at({[ADA]:'<svg id="2"/>'}),['pkg-video'])
   assert.deepEqual(at({'src/lib/video/free/words.ts':'export const x=2\n'}),['pkg-video'])
   assert.deepEqual(at({[FREE[5]]:'export const x=2\n'}),['pkg-video'])
+  assert.deepEqual(at({'src/lib/video/pipeline/scene.ts':'export const x=3\n'}),['pkg-video']) // read as text
   assert.deepEqual(at({'service-a/server.mjs':'export const x=2\n'}),['pkg-service-a','pkg-video'])
   assert.deepEqual(at({'service-a/video/m.mjs':'export const x=2\n'}),['pkg-service-a','pkg-video'])
   assert.deepEqual(at({'package-lock.json':'{}'}),['pkg-service-a','pkg-video'])

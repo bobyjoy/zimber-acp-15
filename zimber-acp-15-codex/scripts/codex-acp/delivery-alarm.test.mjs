@@ -44,6 +44,9 @@ test('only recent lane fixes and dev landings count, once per commit',t=>{
   git('merge','--no-ff','-qm','backmerge','dev');
   const repo=[cwd,['lane','alias','future']];
   assert.deepEqual(countDelivery([repo],now),{fixes:1,merges:0});
+  const partial=countDelivery([[cwd,['lane','retired']]],now);
+  assert.deepEqual(partial,{fixes:1,merges:0,missing:['retired']});
+  assert.match(deliveryReport(partial),/partial, missing refs retired/);
   commit(10,'src/audio.js','Restore sound\n\nACP-Fix: M-123');
   git('switch','-q','dev');
   git('merge','--no-ff','-qm','land lane','lane');

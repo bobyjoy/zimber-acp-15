@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { saveAcp, verificationPlan } from './acp-save.mjs'
+import { saveAcp, verificationPlan, verificationTimeout } from './acp-save.mjs'
 
 const card = '.planning/codex/WORKER-CARD.md'
 const spec = 'scripts/codex-acp/order-status.test.mjs'
@@ -70,6 +70,15 @@ test('no broad selection, traversal, partial staging or lane branches', t => {
   assert.throws(() => saveAcp(cwd, [card]), /Partially staged/)
   git('branch', '-m', 'lane')
   assert.throws(() => saveAcp(cwd, [card]), /local dev/)
+})
+
+test('only the long Git fixture test run gets extra time, never its syntax checks', t => {
+  const {cwd, put} = scratch(t)
+  put('scripts/codex-acp/landing-carry.test.mjs', passing)
+  const [check,tests] = verificationPlan(cwd, ['scripts/codex-acp/landing-carry.test.mjs'])
+  assert.equal(verificationTimeout(check), 180000)
+  assert.equal(verificationTimeout(tests), 600000)
+  assert.equal(verificationTimeout(verificationPlan(cwd, [spec]).at(-1)), 180000)
 })
 
 test('deduplicates suites when several paths use the same test', t => {

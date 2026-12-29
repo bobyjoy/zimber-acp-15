@@ -1,18 +1,21 @@
 #!/usr/bin/env node
-// The owner's progress table: every track, and how many plans are in it, wait to join, are being built or have not started.
+// The owner's progress table: every track, and how many plans are in it, wait to join, are worked on now, are paused or have not started.
 // The self tick runs --due; its line wakes the coordinator, who posts the table.
 // Usage: node scripts/codex-acp/owner-report.mjs            print the table with the change since the last one sent
 //        node scripts/codex-acp/owner-report.mjs --sent     the same, and note it as sent
 //        node scripts/codex-acp/owner-report.mjs --due      one line when a table is due, else nothing
 // Settings: .planning/workstreams/dev/OWNER-REPORT.json (tracks with their branches and phases, hours between tables, other repositories).
 // A plan is known by its files on the branches: SUMMARY on the home branch (dev, or `landed` in the settings) = landed; on a track branch = in the track; on any other branch =
-// waits to join; only a PROGRESS card = being built; only a PLAN = not started. A phase no track names is printed: give it one.
+// waits to join. PROGRESS and PLAN describe saved files: a saved card alone is "paused", only a live helper proves work (parallel-work.mjs).
+// A phase no track names is printed: give it one. Work without a plan file: the rows U, B or S of .planning/codex/PARALLEL-WORK.md.
 // A plan in the settings' list "closed" ended without landing: it counts nowhere. One summary for two plans (759-07-08) counts for both.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { frameworkUrl } from './layout.mjs'
+import { readInputs } from './plan-inventory.mjs'
+import { classifyWork, readPolicy } from './parallel-work.mjs'
 const { plansOf } = await import(frameworkUrl('plan-tracker.mjs'))
 
 // The name before -PLAN, -SUMMARY or -PROGRESS: one plan (750-01a), or several that share one summary (759-07-08).
@@ -65,13 +68,39 @@ export function count(plans, tracks) {
   return { rows, landed: plans.filter((p) => p.state === 'landed').length, nameless: [...new Set(plans.filter((p) => !p.track && p.state !== 'landed').map((p) => p.phase))] }
 }
 
-const KEYS = ['joined', 'finished', 'building', 'open']
+const KEYS = ['joined', 'finished', 'working', 'paused', 'open', 'unplanned']
+const LABEL = { open: 'not started', unplanned: 'without a plan' }
+/** The open work of every track, one line each, and the table's rows with what is worked on now apart from what is only saved. Pure. */
+export function openWork(branches, setup, activity = {}) {
+  const { tracks } = setup, plans = planStates(branches, tracks, setup), now = count(plans, tracks)
+  const pending = plans.filter((p) => !['landed', 'joined'].includes(p.state) && p.track && !tracks.find((t) => t.name === p.track)?.fixed)
+  // A row U19 may have a draft at DRAFTS/19-PLAN.md (the setting "drafts"): written, waits for its review.
+  const drafts = new Set()
+  for (const { files } of branches) for (const f of files) if (setup.drafts && f.startsWith(setup.drafts + '/')) { const n = /^(\d+)-PLAN\.md$/.exec(f.slice(setup.drafts.length + 1)); if (n) drafts.add('U' + Number(n[1])) }
+  // Rows without a plan file. A row with a plan's number counts through its files; release rows are a helper's place, not a plan.
+  for (const [id, rule] of activity.policy?.rules ?? []) if (/^[UBS]/.test(id) && rule.stage !== 'release') pending.push({ id, track: '', state: drafts.has(id) ? 'draft' : 'unplanned' })
+  const work = classifyWork(pending, activity)
+  for (const row of now.rows) {
+    const mine = work.filter((w) => w.track === row.name), n = (k) => mine.filter((w) => w.bucket === k).length
+    if (!tracks.find((t) => t.name === row.name)?.fixed) Object.assign(row, { finished: n('finished'), working: n('working'), paused: n('paused'), open: n('open'), unplanned: n('unplanned') })
+    delete row.building
+    row.workers = mine.filter((w) => w.worker).map((w) => w.worker)
+    row.reasons = [...new Set(mine.filter((w) => w.bucket === 'paused').map((w) => w.reason))]
+  }
+  now.listed = work.filter((w) => !w.track).map((w) => `${w.id} (${w.worker ? 'working now, ' + w.worker : w.bucket === 'paused' ? w.reason : drafts.has(w.id) ? 'draft written, review pending' : 'no plan yet'})`)
+  // Hidden from the saved state: the round report reads it, a sent table does not need it.
+  Object.defineProperty(now, 'work', { value: work })
+  if (!activity.sessions) now.blind = true
+  return now
+}
 export function table(now, last) {
   const was = (name) => last?.rows?.find((r) => r.name === name), sign = (n) => (n > 0 ? ` (+${n})` : n < 0 ? ` (${n})` : '')
-  const out = ['| Track | In the track | Finished, waiting to join | Being built | Not started | Status |', '|---|---|---|---|---|---|']
-  for (const r of now.rows) out.push(`| ${r.name} | ${KEYS.map((k) => `${r[k]}${was(r.name) ? sign(r[k] - was(r.name)[k]) : ''}`).join(' | ')} | ${r.note} |`)
-  const sum = (o, k) => o.rows.reduce((a, r) => a + r[k], 0)
-  out.push('', `Totals: in dev ${now.landed}${last ? sign(now.landed - last.landed) : ''}, ${KEYS.map((k) => `${k} ${sum(now, k)}${last ? sign(sum(now, k) - sum(last, k)) : ''}`).join(', ')}`)
+  const out = ['| Track | In the track | Finished, waiting to join | Working now | Paused | Not started | No plan yet | Workers and reasons |', '|---|---|---|---|---|---|---|---|']
+  for (const r of now.rows) out.push(`| ${r.name} | ${KEYS.map((k) => `${r[k] ?? 0}${was(r.name)?.[k] != null ? sign((r[k] ?? 0) - was(r.name)[k]) : ''}`).join(' | ')} | ${[...(r.workers ?? []), ...(r.reasons ?? []), r.note].filter(Boolean).join('. ')} |`)
+  const sum = (o, k) => o.rows.reduce((a, r) => a + (r[k] ?? 0), 0)
+  out.push('', `Totals: in dev ${now.landed}${last ? sign(now.landed - last.landed) : ''}, ${KEYS.map((k) => `${LABEL[k] ?? k} ${sum(now, k)}${last?.rows?.some((r) => k in r) ? sign(sum(now, k) - sum(last, k)) : ''}`).join(', ')}`)
+  if (now.listed?.length) out.push(`Listed work outside the tracks: ${now.listed.join(', ')}`)
+  if (now.blind) out.push('No Codex helper list here: "Paused" also holds plans that a helper may be working on.')
   if (now.nameless.length) out.push(`NO TRACK NAMED for phase ${now.nameless.join(', ')}: add it to a track in OWNER-REPORT.json`)
   return out.join('\n')
 }
@@ -86,7 +115,14 @@ export function due({ last, landed, now, everyHours = 3, day = [9, 24] }) {
   return hours >= everyHours ? `the last table is ${hours.toFixed(1)} h old` : ''
 }
 
-export function main(argv, { root = process.cwd(), now = Date.now(), log = console.log } = {}) {
+/** The open work for the round report. Missing settings, rules or refs throw: the caller says ALARM, never "nothing to do". */
+export function workReport(root, now, sessions, { policy = readPolicy(root) } = {}) {
+  const { setup, last, branches, omitted } = readInputs(root, now)
+  const git = (args) => execFileSync('git', ['--no-optional-locks', '-C', root, ...args], { encoding: 'utf8', timeout: 10000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const here = openWork(branches, { ...setup, replaced: replacedPlans(git, setup.landed) }, { policy, sessions, now })
+  return Object.defineProperties(here, { limit: { value: policy.limit }, aliases: { value: policy.aliases }, omitted: { value: omitted }, last: { value: last } })
+}
+export async function main(argv, { root = process.cwd(), now = Date.now(), log = console.log } = {}) {
   const git = (repo, args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 3e8, windowsHide: true })
   const setup = JSON.parse(readFileSync(join(root, '.planning/workstreams/dev/OWNER-REPORT.json'), 'utf8'))
   const stateFile = resolve(root, setup.state ?? '.deploy-temp/owner-report-last.json')
@@ -99,18 +135,14 @@ export function main(argv, { root = process.cwd(), now = Date.now(), log = conso
     if (why) log(`LOOK owner report due: ${why}; run owner-report.mjs --sent and post the table with one line of status per track`)
     return 0
   }
-  const branches = []
-  for (const repo of [root, ...(setup.otherRepos ?? [])]) {
-    if (!existsSync(repo)) continue
-    const names = git(repo, ['for-each-ref', '--format=%(refname:short) %(committerdate:unix)', 'refs/heads']).trim().split('\n').map((l) => l.split(' ')).filter((r) => Number(r[1]) * 1000 > now - (setup.recentDays ?? 8) * 86400e3).map((r) => r[0])
-    if (repo === root && !names.includes(setup.landed ?? 'dev')) names.push(setup.landed ?? 'dev')
-    // Another repository has a dev or a main of its own: only this one's dev means landed.
-    for (const b of names) branches.push({ branch: repo === root ? b : `other:${b}`, files: git(repo, ['ls-tree', '-r', '--name-only', b, '--', '.planning/phases']).split('\n') })
-  }
-  const here = count(planStates(branches, setup.tracks, { ...setup, replaced: replacedPlans((a) => git(root, a)) }), setup.tracks)
+  // The table works without a work list and without Codex; the round report does not (workReport throws there).
+  let policy, sessions
+  try { policy = readPolicy(root) } catch (e) { if (e.code !== 'ENOENT') throw e; policy = {} }
+  if (process.env.CODEX_THREAD_ID) sessions = (await (await import('./round-report.mjs')).currentTeam(root, now)).sessions
+  const here = workReport(root, now, sessions, { policy })
   log(table(here, last))
   if (argv[0] === '--sent') writeFileSync(stateFile, JSON.stringify({ at: now, ...here }, null, 1))
   return 0
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = main(process.argv.slice(2))
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main(process.argv.slice(2)).then((code) => { process.exitCode = code })

@@ -10,6 +10,53 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.12 (29 December 2026)
+
+Free helpers get work, and the disk is cleaned without a person. The Claude half moves to `1.11.2-acp.70`, the Codex half to
+`1.11.2-acp.73-codex`.
+
+**What was wrong**
+
+- One to three helpers worked for six hours beside 57 open plans. The list of open work was filled by hand and had expired, so 72 reports in a row
+  said that there was nothing to do. Nobody counted working helpers.
+- A saved progress card was shown as "in work", also when nobody worked on it.
+- About half of a coordinator's automatic wakes, 19 of 39 in five hours, were turns of four steps or fewer. Together they read 10.3 million input
+  tokens, because each one reads the whole chat again.
+- A test run that had only waited could end with zero and count as passed.
+- The manual said that the self tick cleans the disk. No line of the tick did it, and the disk fell to its floor during a paid test.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Helpers at the same time | `helper-load.mjs` | Both | Counts working helpers per chat against the open plans; ALARM under 3 while plans wait. "Not measured" is said, never "fine" |
+| A live list of work | `parallel-work.mjs`, `plan-inventory.mjs`, `PARALLEL-WORK.md` | Codex | Reads the plans on the branches at each report and names the next item for each free place, on all stages, one writer per file area |
+| Working or paused | `owner-report.mjs`, `round-report.mjs` | Codex | A plan is worked on only when a helper made a model call in the last ten minutes |
+| Holds and gates with a date | `PARALLEL-WORK.md`, `coordinator.md` | Both | After a day a hold is checked again. It never opens by age, and never stays shut unseen |
+| Watching is a script's work | `coordinator.md`, `COORDINATOR-START.md` | Both | A rule: no helper and no AI loop watches. A script reads files and wakes the AI once for a new fact |
+| No empty passes | `heavy-ticket.cjs`, `heavy-detached.cjs`, `heavy-jobs.mjs` | Both | A pass needs proof that the command started and ended; without it exit 70 |
+| The tick cleans the disk | `disk-keeper.mjs`, `round-wake.mjs` | Both | Under 65 GiB free it starts your cleanup tool and says what it kept and why; a failure is an alarm |
+| Repair of this package | `round-lanes.mjs` | Codex | The report and its tests run from this package's own folders |
+
+**What is not there**
+
+- Most quiet wakes are not yet held back by a script on the Codex side. A script can skip only the half-hour safety wake when nothing is new; every
+  other wake without news still costs a short turn. Holding those back is planned. The rule and the counters only make them visible. On the Claude side `tick-watch.mjs` already wakes only on new lines, but a line whose number changed is new.
+- The cleanup tool itself. The source project's tool is bound to its own folders. Without your own the disk keeper only says that the disk is low.
+- No savings are measured yet for this version.
+
+**To take it over**
+
+1. Copy `scripts/framework/`, `.claude/get-shit-done/`, `tools/codex-health/` and the Codex half again.
+2. Set `cleanupTool` in `.planning/acp-limits.json` (`ACP-SETUP.example.md` says what the tool must answer) and add the new wake words from the
+   Tick wake rules block there.
+3. Codex: put `PARALLEL-WORK.md` into `.planning/codex/` and replace its example rows; write your tracks into
+   `.planning/workstreams/dev/OWNER-REPORT.json`; run `node scripts/codex-acp/capacity-watch.mjs --slots N` once per session. Until these
+   files exist, the report says `ALARM INVENTORY SUSPECT`: that means "not set up yet".
+4. `node scripts/framework/helper-load.mjs --hours 6` shows how many of your helpers really worked.
+
+**Tests**: the 14 changed or new test files pass, 320 tests, none failed or skipped. In the run of all 75 test files, 74 passed. The other one, `landing-reads.test.mjs`, did not change in this version: one of its tests fails on a PC where the setting `NODE_USE_ENV_PROXY` is on, because Node then prints a warning into the text the test reads. It passes with the setting off. Its second test needs Vitest 4 and was skipped. Three test files (`landing-carry`, `round-report`, `round-wake`) need the `typescript` package in your project.
+
 ## Version 16.11 (27 December 2026)
 
 The coordinating chat costs far less, and both halves now count what it costs. The Claude half moves to `1.11.2-acp.68`, the Codex half

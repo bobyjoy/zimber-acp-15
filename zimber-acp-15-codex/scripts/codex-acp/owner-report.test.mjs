@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { count, due, inRange, planStates, table, replacedPlans } from './owner-report.mjs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { count, due, inRange, main, openWork, planStates, table, replacedPlans, workReport } from './owner-report.mjs'
 import { frameworkUrl } from './layout.mjs'
 const { plansOf } = await import(frameworkUrl('plan-tracker.mjs'))
 
@@ -16,10 +20,10 @@ test('o1: each plan has one state: landed, in the track, waits, being built, not
   assert.deepEqual(by, { '650-01': 'A:landed', '651-01': 'A:joined', '700-01': 'B:building', '700-02': 'B:open', '800-01': ':open', '652-01': 'A:finished' })
 })
 test('o2: a phase without a track is named, and the change since the last table is shown', () => {
-  const now = count(planStates(branches, tracks, { from: 600 }), tracks)
+  const now = openWork(branches, { tracks, from: 600 }, { sessions: [] })
   assert.deepEqual(now.nameless, ['800'])
   const text = table(now, { landed: 0, rows: [{ name: 'A', joined: 0, finished: 2, building: 0, open: 0 }] })
-  assert.match(text, /\| A \| 1 \(\+1\) \| 1 \(-1\) \| 0 \| 0 \|/)
+  assert.match(text, /\| A \| 1 \(\+1\) \| 1 \(-1\) \| 0 \| 0 \| 0 \| 0 \|/)
   assert.match(text, /in dev 1 \(\+1\)/)
   assert.match(text, /NO TRACK NAMED for phase 800/)
 })
@@ -67,4 +71,45 @@ test('o10: a closed plan counts nowhere, also when a branch holds its summary; a
   assert.deepEqual(plansOf('759-07-08a-09'), ['759-07', '759-08a', '759-09'])
   assert.deepEqual(plansOf('759-07-08', ['759-07']), ['759-08'])
   assert.deepEqual(plansOf('712-06-DBCONTRACT'), ['712-06-DBCONTRACT'])
+})
+
+const NOW = Date.parse('2026-12-29T09:00:00Z')
+const live = (name, lastCall = NOW) => ({ name, role: 'helper', status: 'active', lastCall })
+test('o11: a saved card alone is paused; only a helper with a fresh model call works, and its name stands in the table', () => {
+  const row = (sessions) => openWork(branches, { tracks, from: 600 }, { sessions, now: NOW }).rows.find((r) => r.name === 'B')
+  assert.deepEqual([row([]).working, row([]).paused, row([]).open], [0, 1, 1])
+  const busy = row([live('p700_01__fix')])
+  assert.deepEqual([busy.working, busy.paused, busy.workers], [1, 0, ['p700_01__fix']])
+  assert.equal(row([live('p700_01__fix', NOW - 11 * 60000)]).working, 0)
+  assert.match(table(openWork(branches, { tracks, from: 600 }, { sessions: [live('p700_01__fix')], now: NOW })), /\| B \| 0 \| 0 \| 1 \| 0 \| 1 \| 0 \| p700_01__fix \|/)
+})
+test('o12: without a helper list the table says what it cannot know', () => {
+  assert.match(table(openWork(branches, { tracks, from: 600 })), /No Codex helper list here/)
+  assert.doesNotMatch(table(openWork(branches, { tracks, from: 600 }, { sessions: [] })), /No Codex helper list/)
+})
+test('o13: work without a plan file is listed once, a draft waits for its review, a release row is no plan', () => {
+  const rule = (stage) => ({ stage, area: 'x', reason: 'next step' })
+  const policy = { rules: new Map([['U19', rule('plan')], ['U20', rule('plan')], ['S1', rule('release')], ['700-02', rule('build')]]) }
+  const files = ['.planning/workstreams/drafts/19-PLAN.md']
+  const here = openWork([...branches, { branch: 'x', files }], { tracks, from: 600, drafts: '.planning/workstreams/drafts' }, { policy, sessions: [], now: NOW })
+  assert.deepEqual(here.listed, ['U19 (draft written, review pending)', 'U20 (no plan yet)'])
+  assert.equal(here.work.find((w) => w.id === 'U19').step, 'review')
+  assert.equal(here.work.find((w) => w.id === '700-02').step, 'build')
+  assert.match(table(here), /Listed work outside the tracks: U19 .*U20/)
+})
+test('o14: a real repository: the table works without a work list, the round report refuses to call that "nothing to do"', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'acp-owner-')); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const put = (f, text) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), text) }
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=none', ...a], { cwd: root, stdio: 'pipe' })
+  git('init', '-q', '-b', 'dev')
+  put(p('700-01', 'PLAN'), 'plan'); put(p('700-02', 'PLAN'), 'plan'); put('.planning/workstreams/dev/OWNER-REPORT.json', JSON.stringify({ tracks }))
+  put('.deploy-temp/keep', '')
+  git('add', '--', '.planning'); git('commit', '-qm', 'base'); git('switch', '-qc', 'b'); put(p('700-01', 'SUMMARY'), 'done'); git('add', '--', '.planning'); git('commit', '-qm', 'work'); git('switch', '-q', 'dev')
+  const thread = process.env.CODEX_THREAD_ID; delete process.env.CODEX_THREAD_ID; t.after(() => { if (thread) process.env.CODEX_THREAD_ID = thread })
+  const said = []
+  assert.equal(await main(['--sent'], { root, log: (l) => said.push(l) }), 0)
+  assert.match(said[0], /\| B \| 1 \| 0 \| 0 \| 0 \| 1 \| 0 \|/)
+  assert.throws(() => workReport(root, Date.now(), []), /PARALLEL-WORK\.md/)
+  put('.planning/codex/PARALLEL-WORK.md', 'Holds reviewed 2026-12-29T09:00:00Z. Check again after a day.\n\n| Item | Step | Area | Next |\n|---|---|---|---|\n| 700-02 | build | forms | Start it |\n')
+  assert.deepEqual(workReport(root, Date.now(), []).work.map((w) => [w.id, w.step, w.area]), [['700-02', 'build', 'forms']])
 })
