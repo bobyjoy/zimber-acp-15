@@ -584,11 +584,16 @@ export async function generate({ root, cfgPath, now = new Date() }) {
   const mlDir = path.join(root, '.planning');
   const mlName = cfg.masterList || fs.readdirSync(mlDir).filter((f) => /^MASTER-LIST-.*\.md$/.test(f)).sort().pop();
   const master = mlName ? parseMasterList(readText(path.join(mlDir, mlName))) : { steps: [], open: 0, total: 0 };
-  return { results, master, mlName, since, now, doneKeys, lanes };
+  // acp.71: what a join found that no entry point reaches (connected.mjs), until the main line reaches it.
+  const loose = { open: [] };
+  if (main0?.main && fs.existsSync(path.join(main0.main.path, '.deploy-temp', 'connected'))) {
+    try { loose.open = (await import('../codex-acp/connected.mjs')).openRecords(main0.main.path); } catch (e) { loose.why = e.message.split('\n')[0]; }
+  }
+  return { results, master, mlName, since, now, doneKeys, lanes, loose };
 }
 
 let FULL = false;
-export function render({ results, master, mlName, since, now, doneKeys, lanes = [] }) {
+export function render({ results, master, mlName, since, now, doneKeys, lanes = [], loose = { open: [] } }) {
   const L = [];
   L.push('# PLAN TRACKER', '');
   L.push(`Generated ${now.toISOString()} by scripts/framework/plan-tracker.mjs (do not edit by hand; regenerate with \`node scripts/framework/plan-tracker.mjs\`).`);
@@ -652,6 +657,11 @@ export function render({ results, master, mlName, since, now, doneKeys, lanes = 
     if (!listed.length) L.push('| (none) | | | | | |');
     L.push('');
     if (r.staleCardPlans) L.push(`${r.staleCardPlans} plans have a stale phase card (a card naming no plan, last committed before ${since}); they keep their other status.`, '');
+  }
+  if (loose.open.length || loose.why) {
+    L.push('## Built, not connected', '', 'Nobody can use these yet: no entry point of the program reaches the files. They are not done, whatever the status above says.', '');
+    if (loose.why) L.push(`No answer: ${esc(loose.why)}`, '');
+    else L.push('| lane | plan | state | files not reached |', '|---|---|---|---|', ...loose.open.map((r) => `| ${esc(r.lane)} | ${esc(r.plan)} | ${esc(r.state)} | ${r.open} |`), '');
   }
   L.push('## Second PC lanes', '', 'Second worker (second PC), one branch per lane; details and commands: .planning/SECOND-PC-SECOND-WORKER.md. Source: the lane-state json files (read only).', '');
   if (lanes.length) {
@@ -751,6 +761,8 @@ Lane plan ${id}.
   assert.deepEqual(data.master.steps.map((s) => s.rows.map((r) => r.id)), [['M-001'], ['M-005']]);
   assert.equal(data.results[1].unreachable, true);
   const md = render(data);
+  assert.doesNotMatch(md, /Built, not connected/);
+  assert.match(render({ ...data, loose: { open: [{ lane: '9', plan: 'Row 3', state: 'built, not connected', open: 2 }] } }), /## Built, not connected[\s\S]*\| 9 \| Row 3 \| built, not connected \| 2 \|/);
   // second review N6: the two asserts had unescaped pipes and matched any text; escaped now, with a negative control
   assert.match(md, /\| 04-laneonly \| 04-01, 04-02 \|.*BUILT, NOT MERGED/);
   assert.match(md, /## Second PC lanes[\s\S]*\| 9 \| lane1 \|.*NO/);

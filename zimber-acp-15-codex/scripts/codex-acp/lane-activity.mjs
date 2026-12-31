@@ -250,9 +250,13 @@ export function localClaims(dir,now,isLive=alive) {
   try {
     const slots=readdirSync(dir).filter(name=>/^slot-[1-4]$/.test(name));
     const queue=readdirSync(join(dir,'queue'));
+    const held=new Set();
     for (const name of [...slots,...queue]) {
       const queued=!slots.includes(name);
       const {text,at}=metadata(queued?join(dir,'queue',name):join(dir,name,'owner'),16384);
+      // acp.71: the ticket of a running job says only "gate-held ID": the slot whose owner line names that job answers for it.
+      if (!queued) held.add(/ job=([a-f0-9-]{36})\s*$/.exec(text)?.[1]??name);
+      else if (held.has(/^gate-held ([a-f0-9-]{36})\s*$/.exec(text)?.[1])) continue;
       const marker=/^(\S+) (?:pid=\d+ )?winpid=(\d+) start=(\S+)/.exec(text);
       const lane=laneId(marker?.[1]??'');
       if (!lane||!(Number(marker[2])>0)||!isLive(Number(marker[2]))||!(Date.parse(marker[3])<=now)||

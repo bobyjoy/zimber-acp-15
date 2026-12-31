@@ -207,6 +207,37 @@ for (const [code,outcome] of [[75,'refused'],[75,'failed'],[143,'failed']]) {
   })
 }
 
+test('walk registration requires a lane before publishing either copy',t=>{
+  const {root,folder,dir,options}=fixture(t)
+  const id=execFileSync(process.execPath,[join(folder,'heavy-ticket.cjs'),'snapshot'],{...options,encoding:'utf8'})
+  const frozen=join(root,'.deploy-temp','gate-'+id)
+  const open=(...args)=>execFileSync(process.execPath,[join(frozen,'heavy-ticket.cjs'),'open',...args],
+    {...options,stdio:'pipe',encoding:'utf8'})
+  // Distinct write-once launch records. Neither can supply the other's lane.
+  // 7604461c-790e-49c9-b6ff-877d5af86a56 had lane '?' and no parent.
+  assert.throws(()=>open('walk-9346-04','1798190020304239800-9068'),
+    e=>e.status===1 && /walk needs its lane first/.test(e.stderr))
+  assert.equal(fs.existsSync(join(frozen,'launch.json')),false)
+  assert.deepEqual(fs.readdirSync(dir),[])
+  // 8098843d-ff00-443f-8fba-f3ffd5a559d3 registered its own explicit lane.
+  assert.equal(open('9346-04-walk','1798195884250363900-35084'),id)
+  const launch=json(join(frozen,'launch.json'))
+  assert.equal(launch.lane,'9346')
+  assert.equal(launch.label,'9346-04-walk')
+  assert.deepEqual(json(join(dir,id+'.gate.running.json')),launch)
+})
+
+test('the signed-in flag also rejects a generic label before the gate owns a queue entry',t=>{
+  const {gate,dir,queue,options}=fixture(t)
+  fs.mkdirSync(queue,{recursive:true})
+  fs.writeFileSync(join(queue,'look'),'another waiter')
+  assert.throws(()=>execFileSync(shell,[gate,'--signed-in-walk','unassigned','false'],
+    {...options,stdio:'pipe',encoding:'utf8'}),e=>e.status===3 && /walk needs its lane first/.test(e.stderr))
+  assert.deepEqual(fs.readdirSync(dir),[])
+  assert.deepEqual(fs.readdirSync(join(queue,'queue')),[])
+  assert.equal(fs.readFileSync(join(queue,'look'),'utf8'),'another waiter')
+})
+
 test('one-shot launch survives a real supervisor exit with no ticket or finish process',async t=>{
   const {root,folder,dir,options}=fixture(t)
   const original=join(folder,'heavy-ticket.cjs')
@@ -432,16 +463,6 @@ test('acp.65: the tick says nothing about the leftover record of a dead job, als
   const {tickNeverStarts}=require('./heavy-ticket.cjs'), {root,queue:slots}=fixture(t)
   leftovers(root,slots)
   assert.deepEqual(tickNeverStarts(root,{free:9*GiB,slots}),[])
-})
-
-test('acp.65: the clean-up names the leftover records older than a day once, never a job in the queue or a slot',t=>{
-  const {tellLeftovers}=require('./heavy-ticket.cjs'), {root,queue:slots}=fixture(t)
-  leftovers(root,slots)
-  waiting(root,'bbbbbbbb-1111-4111-8111-111111111111',{queuedAt:new Date(Date.now()-DAY).toISOString()})
-  fs.rmSync(waiting(root,'cccccccc-1111-4111-8111-111111111111'))
-  assert.equal(tellLeftovers(root,{slots}),'leftover gate records older than a day, job not running (2): walk-aaaa, walk-eeee')
-  assert.equal(tellLeftovers(root,{slots}),'','once')
-  assert.equal(tellLeftovers(join(root,'no-such-folder'),{slots}),'')
 })
 
 test('gate-slot prints the sentence once when a job that can never start begins to wait, and nothing for one that fits',t=>{

@@ -21,7 +21,8 @@ import {appIds,appProgress,engineLanded,landingOrder,phaseLines} from './phase-p
 import {groupAssignments,localClaims,oldComputer,staffing} from './lane-activity.mjs';
 import {contextLine,sampleCall,sampleWeekly,sessionCache,usageLine} from './weekly-usage.mjs';
 import {activityLines,coordinatorLine,countActivity,purposeLine} from './round-efficiency.mjs';
-import {jobAlert,legacyGuards,outstanding as jobIssues,recheckGreen} from './heavy-jobs.mjs';
+import {jobAlert,planningJobs,recheckGreen,settledLine} from './heavy-jobs.mjs';
+const {flow,verdict}=await import((await import('./layout.mjs')).frameworkUrl('flow.mjs'));
 
 export const start = Date.parse('2026-12-13T10:43:53Z'), hour = 3600000;
 const sha = s => createHash('sha256').update(s).digest('hex');
@@ -682,8 +683,7 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
     try { costs=acceptanceReport(data.acceptanceRoot,data,landing.state,previous,now); }
     catch { costs='ACCEPT timing unavailable — check local event files'; }
   }
-  const issues=data.acceptanceRoot?jobIssues(data.acceptanceRoot):[];
-  if (data.acceptanceRoot) issues.push(...legacyGuards(data.acceptanceRoot,data.claims,issues));
+  const {issues,settled}=planningJobs(data.acceptanceRoot,data.claims);
   const plan=data.inventory?.work ? selectWork(data.inventory.work,
     {...data,now,limit:data.inventory.limit,aliases:data.inventory.aliases,landing:landing.state,issues,previous}) : undefined;
   const details=['OWNER '+(compact(open??'')||unknown),
@@ -694,13 +694,14 @@ export function render({now,board,questions,notes,checkpoint,resources,data,coun
   const pair=data.efficiency;
   const efficiency=Array.isArray(pair)&&pair.length===2&&[pair[0],pair[1]].every(n=>Number.isSafeInteger(n)&&n>=0)
     ?pair.join(' '):'0 0';
-  const alerts=jobAlert(issues);
+  const alerts=jobAlert(issues)+(settled.length?' | '+settledLine(settled,now):'');
   // An example of a one-night mode (one window, UTC+3). Set your own window or remove it.
   const morning=Date.parse('2026-12-16T08:00:00+03:00');
   const night=now>=Date.parse('2026-12-16T00:20:00+03:00')&&now<morning;
   const owner=ownerAlert(data,questions,open,night);
   const lines=[...(owner?[owner]:[]),wake.line+alerts+heavyCheck(data,wake,now)+' | '+coordinatorLine(data.activity?.[1],data.recentWakes),
     ...(/^(?:ALARM )?DISK [a-zA-Z0-9 .,()/-]{1,1400}$/.test(data.wake?.diskLine)?[data.wake.diskLine]:[]),
+    ...(data.flow?[data.flow]:[]),
     usage,efficiency,...activityLines(data.activity),
     purposeLine(data.purposes),data.acp??'ACP dev ? local time | dirty ? AGE UNKNOWN | uncovered ? | consolidate ?',...details.filter((line,i)=>line.startsWith('CTX ')||line.startsWith('LOAD ')||
     line.startsWith('ALARM ')||line.startsWith('APP BUSY ')||line.startsWith('DELIVERY ')||line.startsWith('PLAN/')||/^PLAN GATE \w+:/.test(line)||line===resources||
@@ -898,6 +899,8 @@ async function main() {
   data.check=context.check;
   data.statuses=statuses;
   Object.assign(data,orderSnapshot(root,now,questions,previous.acpSince));
+  // Joined plans are the measure of a day (flow.mjs).
+  try { data.flow=verdict(flow(root,{now}),now).text; } catch { data.flow='flow: NOT MEASURED'; }
   data.inventory=schedule(root,now,data);
   const checkpoint=checkpointReport(root,now,repositories(root),data.inventory);
   data.lag=await lag;

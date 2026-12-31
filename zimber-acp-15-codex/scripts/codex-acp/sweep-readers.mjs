@@ -677,29 +677,31 @@ function loadFacts(ctx,files) {
   }
 }
 
+// One module specifier of FILE: its tracked targets and the candidate names, or undefined for a package.
+function edge(ctx,file,spec) {
+  let base
+  if (spec.startsWith(ROOT_MARK+'/')) base=spec.slice(ROOT_MARK.length+1)
+  else if (spec==='.' || spec==='..' || spec.startsWith('./') || spec.startsWith('../')) base=path.join(path.dirname(file),spec)
+  else if (spec.startsWith('@/') && ctx.aliases.has('@')) base=path.join(ctx.aliases.get('@'),spec.slice(2))
+  else if (ctx.aliases.has(spec)) base=ctx.aliases.get(spec)
+  // A package (node_modules) changes only through package.json or the lockfile, which run every config.
+  if (!base || base.startsWith('../') || base==='..') return
+  base=base.replace(/\/+$/,'')
+  const candidates=[base]
+  if (!/\.[cm]?[jt]sx?$|\.json$/i.test(base)) {
+    for (const ext of ['.ts','.tsx','.js','.jsx','.mts','.mjs','.cts','.cjs','.json'])
+      candidates.push(base+ext,base+'/index'+ext)
+  } else if (/\.[cm]?jsx?$/i.test(base)) {
+    candidates.push(base.replace(/js(x?)$/i,'ts$1'),base.replace(/\.js$/i,'.tsx'))
+  }
+  const targets=[...new Set(candidates.map(c=>ctx.lower.get(c.toLowerCase())).filter(Boolean))]
+  return {targets,candidates}
+}
+export function importTargets(ctx,file,spec) { return edge(ctx,file,spec.replace(/[?#].*$/,''))?.targets ?? [] }
 // The resolved edges of a file: per specifier its tracked targets, or (none) the candidate names an added file takes.
 function edgesOf(ctx,file) {
   if (ctx.edges.has(file)) return ctx.edges.get(file)
-  const edges=[]
-  for (const spec of ctx.facts.get(file)?.imports ?? []) {
-    let base
-    if (spec.startsWith(ROOT_MARK+'/')) base=spec.slice(ROOT_MARK.length+1)
-    else if (spec==='.' || spec==='..' || spec.startsWith('./') || spec.startsWith('../')) base=path.join(path.dirname(file),spec)
-    else if (spec.startsWith('@/') && ctx.aliases.has('@')) base=path.join(ctx.aliases.get('@'),spec.slice(2))
-    else if (ctx.aliases.has(spec)) base=ctx.aliases.get(spec)
-    // A package (node_modules) changes only through package.json or the lockfile, which run every config.
-    if (!base || base.startsWith('../') || base==='..') continue
-    base=base.replace(/\/+$/,'')
-    const candidates=[base]
-    if (!/\.[cm]?[jt]sx?$|\.json$/i.test(base)) {
-      for (const ext of ['.ts','.tsx','.js','.jsx','.mts','.mjs','.cts','.cjs','.json'])
-        candidates.push(base+ext,base+'/index'+ext)
-    } else if (/\.[cm]?jsx?$/i.test(base)) {
-      candidates.push(base.replace(/js(x?)$/i,'ts$1'),base.replace(/\.js$/i,'.tsx'))
-    }
-    const targets=[...new Set(candidates.map(c=>ctx.lower.get(c.toLowerCase())).filter(Boolean))]
-    edges.push({targets,candidates})
-  }
+  const edges=(ctx.facts.get(file)?.imports ?? []).map(spec=>edge(ctx,file,spec)).filter(Boolean)
   ctx.edges.set(file,edges)
   return edges
 }

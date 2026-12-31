@@ -69,3 +69,10 @@ test('the command ends with 1 on an alarm, 0 when enough work, 2 on a wrong opti
   assert.equal(run('--open', '9', '--min', '1', '--minutes', '5').status, 0); assert.equal(run('--open', '9', '--min', '5').status, 1); assert.equal(run('--minutes', 'x').status, 2);
   assert.match(run('--open', '9', '--hours', '2').stdout, /^\d\d:\d\d \d/m);
 });
+
+test('acp.71: with joins waiting, few helpers are no reason to start a plan', () => {
+  const x = { seen: 1, n: 1, by: {}, open: 40, min: 3, minutes: 20 };
+  assert.match(lineOf(x), /ALARM .* Start the first ready plan/);
+  assert.match(lineOf({ ...x, joinFirst: true }), /Joins come first/);
+  assert.doesNotMatch(lineOf({ ...x, joinFirst: true }), /ALARM|Start the first/);
+});

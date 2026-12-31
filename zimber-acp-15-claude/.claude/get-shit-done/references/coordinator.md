@@ -1,4 +1,4 @@
-# Coordinator rules (GSD-ACP acp.33)
+# Coordinator rules (GSD-ACP acp.71)
 
 The coordinating session (the one that lands lanes on the home branch and talks to the owner) reads this once per session.
 Numbers, paths and tool commands are the project's: `.planning/ACP-SETUP.md`. Each rule gives its reason in one clause.
@@ -9,7 +9,7 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
 
 ## The day
 
-1. Each day at a quiet point, and at once past about 300k tokens or at a compaction, write the coordinator card
+1. Each day at a quiet point, and past about 100k tokens of context (`wake-steps.mjs` alarms), write the coordinator card
    (`templates/coordinator-card.md`) to `COORDINATOR-CARD.md` beside the home digest, stop this session's watcher with TaskStop by the watcher's
    background task id (never Git Bash kill, never taskkill /F; `tick-watch.mjs --status` says if it is alive), then `/gsd:pause-work`, `/clear` and `/gsd:resume-work` from the card and the digest;
    the watcher state and the tick's files stay under `.deploy-temp/tick-watch/`, never a session scratchpad, because every
@@ -21,16 +21,19 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    twice and raised its token share from 9% to 34%). One exception: the coordinator writes a fix plan itself when the
    diagnosis is already written with file:line and the plan stays under about 100 lines; its one plan check stays, because two
    planners spent 283k and 277k tokens on one 233-line fix plan in the source project.
-3. Finish started plans first: fewest plans left first, land before starting, no more open phases than the cap (ACP-SETUP),
-   one new phase per landing, and plan a phase only when a lane is free to build it, because open work ages while new work
-   starts. The cap counts phases that wait for the main machine's heavy checks (its gate), because since tracks the shared
-   gate, not catching up with the home branch, is what one more phase slows; the lanes of one phase stacked on each other
-   count as one. Small work (one or two plans) on otherwise idle capacity (the second machine, or a free lane whose checks
-   are light) may start beyond the cap when it touches no file of an open phase, because such work catches up cheaply and
-   falls at most one daily landing behind. A phase landed in parts stays open and counts against the cap; its leftover plans
-   are its next lane, ahead of any new phase, because leftovers nobody owns keep the count above the cap. Before starting a
-   phase's next plan, read every lane card of that phase and its row in the plan tracker (ACP-SETUP names both), because in the
-   source project a plan was started that two lanes had already finished (111k tokens spent for nothing).
+3. Join first. The measure of a day is plans joined into a track or the home branch, never busy helpers (measured in the source project: ten hours
+   without a join cost half a weekly limit).
+   - The tick prints the `flow.mjs` line. JOIN FIRST (no join for 3 hours while finished branches wait): only a join, its repair or its missing test
+     starts. A branch nobody will join gets `"dropped": "why"` on its lane card.
+   - One owner per plan from start to join: the helper that builds it repairs, tests and joins it. A finished branch without an owner, which the line
+     names, goes to the next free helper before any new plan.
+   - Before each helper: `node scripts/framework/flow.mjs --start=KIND --plan=LANE`; exit 1 means do not start. A second helper on a plan needs a new
+     fact (a new tip, a new receipt, a changed blocker). The same blocker a third time: simplify, ask, or drop it.
+   - No more open phases than the cap (ACP-SETUP), counting those that wait for the main machine's heavy checks; the lanes of one phase stacked on each
+     other count as one, a phase landed in parts stays open. One new phase per landing. Small work that touches no file of an open phase may use an idle machine
+     beyond the cap. Read the phase's lane cards and its tracker row before its next plan (measured: a finished plan was built again, 111k tokens).
+   - Built is not done: code that nothing on the home branch reaches stays under "Built, not connected" in the plan tracker, with the plan that
+     connects it. Never report it as finished.
 4. Use every machine: light suites at an exact SHA go to the second machine (sweep-plan splits the sets), and when none are
    waiting, the next checked plan whose gates are light (the second machine counts as a free lane for rule 3, so such a plan
    is written ahead for it); builds, whole type checks and walks stay on the main one. The self tick prints every machine as
@@ -57,36 +60,32 @@ template, the fix tracker, and the rule that the monitor leaves no cost on the c
    ("Standard rules: ..." in every brief, standard-brief), or the tool's guard; new rule text only when none of those can
    carry it, because rules the routine never printed changed nothing (seen in the source project: rule 4 stood while the second machine idled; the
    tick never ran the track tick of rule 6; briefs that left out the standard-rules line skipped the light-row and wait rules).
-8. Before many jobs may wait, measure what one waiter costs and multiply it, because a waiter that starts small programs every few
+8. A wake is short: read one report, pass each piece of work to a helper, answer, end the turn; at most 8 steps, because every step
+   reads the whole session again (50 steps a wake cost 9.4M input, 6 to 7 steps 1.0 to 1.4M).
+   - Waiting is a script's work. Two model calls in a row that only wait or look end the turn; a finished run or the watcher wakes the session once per new
+     fact. A yes or no fact is asked by one command. No helper and no AI loop ever watches, counts or waits.
+   - No helper for a job under 10 minutes: the plan's owner does it. A release or a landing has one
+     named lead helper. A fresh helper with a short brief for a new task; an old one only for the task in its context.
+   - The tick prints `wake-steps.mjs --line`. ALARM is acted on in the same round: name what took the steps and move it to a helper. A value that cannot be
+     measured is an alarm, never "fine".
+   - Notes to another coordinator go out as one packet per check, marked "Urgency: low" when they can wait: each packet wakes it.
+   - Numbered steps are no waiting line: only a named need makes one step wait for another.
+9. Free helper places are filled at every wake in the order of rule 3: joins, then the release, then reviews and saved work, then checked plans, then plans of files
+   nobody else holds. A free place with nothing eligible stays free, with the blocker and what opens it written once.
+   - `helper-load.mjs --line` counts helpers at work at the same time; its ALARM counts only when joins do not come first.
+   - One writer per file area. With several tracks each track gets its own lead chat; the coordinator only joins the tracks.
+   - A gate, hold or list kept in a file carries its date and what opens it, and is checked again after a day. A tool blocked by old records names them;
+     it never prints an empty list as "nothing to do".
+   - "In progress" in a report means somebody works on it now. A saved card without a working helper is "paused", with the reason.
+10. A new rule needs a script check that would have caught the fault on the old records, at most one save of lessons a day, and one line out for one
+    line in (measured: 47 of 129 framework commits in four days were lessons, and no join followed from them).
+11. Before many jobs may wait, measure what one waiter costs and multiply it, because a waiter that starts small programs every few
    seconds uses up the machine that should run the jobs. Watch every resource that can run out (processor, memory, disk), not only the
    one that ran out last time: the self tick prints HIGH LOAD when the processor is full and the queue is long. Then end wide runs and
    the tickets of ended runs first; starting more comes after.
-9. A tool that gets no answer never chooses the dearest way by itself, because a fallback that copies or reruns everything costs more
+12. A tool that gets no answer never chooses the dearest way by itself, because a fallback that copies or reruns everything costs more
    than stopping: it asks again, uses the last good answer, or stops and says so. Work sent to another machine counts as started only
    when its first result has been seen.
-10. A wake is short: read one report, pass each piece of work to a helper, answer, end the turn; at most 8 steps, because every step
-   reads the whole session again (measured in the source project: a coordinator that joined, tested and repaired by itself used 50 steps
-   and 9.4M input a wake, 39% of all tokens; with the rules below 6 to 7 steps and 1.0 to 1.4M, 11 to 18%).
-   - Joining, review of returned work and the test runs of a release or landing belong to ONE named lead helper; the coordinator gets its verdict.
-   - The self tick prints `wake-steps.mjs --line`. ALARM (a median over 8, a wake over 15, usage unknown) is acted on in the same round:
-     name what took the steps and move it to a helper. A value that cannot be measured is an alarm, never "fine".
-   - A fresh helper with a short brief for a new task; an old helper is continued only for the task it has in its context.
-   - Notes to another coordinator go out as one bundled packet per check, marked "Urgency: low" when they can wait: each packet wakes it.
-   - Numbered steps are no waiting line: only a named need makes one step wait for another; everything else starts side by side.
-   - A tool that finds nothing because old records block it says so and names them; it never prints an empty list as "nothing to do".
-11. Free helper places are filled at every wake, on all stages: release work first, then reviews, saved work, builds, plans and checks of files
-   nobody else holds (measured in the source project: one to three helpers worked for hours beside 57 open plans, because the search for work
-   found nothing and nobody asked why).
-   - The self tick prints `helper-load.mjs --line`: helpers at work at the same time in the last 20 minutes, per chat, against the checked plans.
-     ALARM = start the first ready plan of each track in the same round, or name what blocks each one. A helper that waits for a run saves its card and ends.
-   - Watching is a script's work and costs no tokens. No helper and no AI loop ever watches, counts or waits: the script reads files, and wakes
-     the AI once, on a new alarm, a finished piece of work or the agreed hour. The same alarm without a new fact wakes nobody a second time
-     (measured: 19 of 39 automatic wakes of a coordinator in five hours read its whole chat again for 4 steps or fewer, 10.3M input).
-   - The limit on helpers counts for one chat. With several tracks, each track gets its own lead chat with its own helpers; the coordinator only joins.
-   - One writer per file area. A plan whose area or needs are unknown gets a read-only check first, never "nothing to do". The same proposal
-     beside a free place in two rounds, with no new helper, is an alarm (both from the Codex half).
-   - A gate, hold or list kept in a file carries its date and what opens it. Older than a day it is checked again; it never stays shut by itself.
-   - "In progress" in a report means somebody works on it now. A saved card without a working helper is "paused", with the reason.
 
 ## Unlimited mode (the owner lifts the phase cap for a time)
 
@@ -94,9 +93,8 @@ Only the owner's word turns it on; the setup file's Unlimited line holds the wor
 After the end time rule 3's cap returns by itself, and what is open is finished before anything new. It is for an allowance that
 would expire unused.
 
-1. Fill at once: when a helper ends, the same turn starts the next ready job, without asking. The order: build a checked plan; check a
-   written plan; plan an open row of the work list; research a row nobody has analysed. The self tick prints LOW LOAD under the minimum,
-   so the rule does not rest on memory.
+1. Fill at once: when a helper ends, the same turn starts the next ready job, without asking. The order: joins (The day, rule 3); build a checked plan; check a
+   written plan; plan an open row of the work list; research a row nobody has analysed. The self tick prints LOW LOAD under the minimum.
 2. Running work goes first: a new phase never takes the turn, the folder or a file of one that is nearer to landing.
 3. Every phase gets its track before its first commit, on its lane card: the track that owns most of its files, started from that
    track's tip. Phases of one track join in one round and share one check. A new track is made only for work that shares almost no file
@@ -114,8 +112,9 @@ would expire unused.
 
 ## Landing a lane
 
-1. Cheap checks that can change code come first (coverage, review, missing behaviour); then freeze the inputs and run the
-   sweep, the build, the walk and the types, because a late code change voids every expensive check.
+1. Cheap checks that can change code come first (coverage, review, missing behaviour); then freeze the inputs, prove that every file
+   the tests read is there before the first group starts, and run the sweep, the build, the walk and the types.
+   Two reds without a product fault: prove the checker on a known good and a known bad page before the third run.
 2. Tag each check: before landing (the OFF proof, any risk to dev) or before release (live quality runs, checks that need new
    test tools). Land with unproven features OFF and put before-release checks on the release checklist, so a release check
    never holds dev.
@@ -229,7 +228,7 @@ keeps the same steps.
 
 ## Reviews and evidence
 
-1. Size the process by risk: money, data, shared contracts and rendered output earn the full plan and check; anything else gets
+1. One review per plan, at its final tip; a second one reads only the repaired lines. Size the process by risk: money, data, shared contracts and rendered output earn the full plan and check; anything else gets
    the shortest plan its builder needs and one check, whose checker writes its own findings into the plan. For the full form:
    one check, one narrow re-check of the fixes, then the coordinator rules. Block only wrong user-visible behaviour, a money,
    data or security risk, or a failed required test, because review rounds delayed merges more than they caught. The narrow

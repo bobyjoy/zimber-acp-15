@@ -11,7 +11,7 @@ The Codex part of Zimber ACP 15: a framework for running OpenAI Codex as a coord
   base-version runs, mutant labels and AI path of live checks.
 - `PARALLEL-WORK.md`: how free helper places are filled, and the table of areas, next actions and holds that `parallel-work.mjs`
   reads (new in 16.12). Its rows are invented: replace them.
-- `TOPIC-INDEX.md`, `LESSONS.md`, `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
+- `TOPIC-INDEX.md`, `LESSONS.md` (one short page), `LESSONS-LIBRARY.md` (the longer list, searched by symptom), `CHANGELOG.md`, `VERSION`: where to read what, lessons learned, and version history.
 - `leads/EXAMPLE-lane-charter.md`: one example lane charter.
 - `scripts/codex-acp/`: tools for status, lane admission (is the lane current with the main branch), round reports, capacity
   watch, wakes and receipts, the landing timeline (`acceptance.mjs`), step aside, test-group planning (`sweep-plan.mjs`,

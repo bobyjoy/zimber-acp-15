@@ -4,7 +4,7 @@ On local dev read this card and your charter once, then only deltas. [Index](TOP
 
 ## Own one plan
 
-Verify owner, checkout, branch, status, gate, disk and claims. Read the builder rules (`.claude/get-shit-done/references/builder-brief.md`) and the project's `.planning/BRIEF-RULES.md`. Resume saved work. Retire closed lanes fully merged into local dev.
+The plan is yours from start to join: build, repair, test and join it. Verify owner, checkout, branch, status, gate, disk and claims. Read the builder rules (`.claude/get-shit-done/references/builder-brief.md`) and the project's `.planning/BRIEF-RULES.md`. Resume saved work. Retire closed lanes fully merged into local dev.
 
 One return (≤15 lines) on done or a real blocker. Read small files once and keep notes to avoid rereads; each call repeats the whole context. Finish the plan in one context and commit after every step. Hand off only above 300k tokens and with more than about 40 calls left, never before the first code commit because of size; where the window is smaller, compact. Save receipts, decisions, evidence paths and excluded causes. Never poll: every wait follows [one rule](TEST-RULES.md#waiting). Several findings: edit and record each before checking the next.
 

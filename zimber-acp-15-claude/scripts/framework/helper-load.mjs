@@ -82,10 +82,11 @@ export function atOnce(list, from, to, slot = 300e3) {
 }
 
 /** One line. Unknown is never "fine": no log at all says so. open null = the number of open plans was not given. */
-export function lineOf({ seen, n, by, open, min, minutes }) {
+export function lineOf({ seen, n, by, open, min, minutes, joinFirst = false }) {
   const s = `${n} working at the same time in the last ${minutes} min${Object.keys(by).length ? ` (took part: ${Object.entries(by).map(([c, x]) => `${c}: ${x.length}`).join(', ')})` : ''}`;
   if (!seen && open !== 0) return `helper load: NOT MEASURED, no helper log found${open ? `, ${open} open plans wait` : ''}`;
   if (open === null) return `helper load: ${s}; open plans not given (--open N)`;
+  if (joinFirst) return `helper load: ${s}. Joins come first (flow line): no new plan starts, however few helpers work.`;
   if (open > 0 && n < Math.min(min, open)) return `helper load: ALARM ${s}, ${open} open plans wait. Start the first ready plan of each track now, or name what blocks each one.`;
   return `helper load: ok, ${s}, ${open} open plans`;
 }
@@ -99,7 +100,7 @@ export function openPlans(text, now = Date.now()) {
   return { open, hours: (now - at) / 3600e3 };
 }
 
-function main(argv) {
+async function main(argv) {
   const opt = (k, d) => { const i = argv.indexOf(k); return i < 0 ? d : Number(argv[i + 1]); };
   const minutes = opt('--minutes', 20), min = opt('--min', 3), hours = opt('--hours', 0); let open = opt('--open', null), age = '';
   if (open === null) { let t = null; try { t = openPlans(fs.readFileSync('.planning/PLAN-TRACKER.md', 'utf8')); } catch { /* said as not given */ } if (t) { open = t.open; if (t.hours > 24) age = ` SUSPECT: the plan table is ${Math.round(t.hours)} h old, make it again.`; } }
@@ -107,9 +108,15 @@ function main(argv) {
   if (!(minutes > 0) || !(min > 0) || !(hours >= 0) || (open !== null && !(open >= 0)) || !['claude', 'codex', 'both'].includes(who)) { console.error('usage: helper-load.mjs [--minutes N] [--min N] [--open N] [--who claude|codex|both] [--hours N] [--line]'); return 2; }
   const now = Date.now(); const since = now - Math.max(minutes * 60e3, hours * 3600e3);
   const list = helpers({ who, since, bytes: hours ? 40_000_000 : 3_000_000 }); const by = working(list, now - minutes * 60e3, now + 1); const n = atOnce(list, now - minutes * 60e3, now);
-  const text = lineOf({ seen: list.length, n, by, open, min, minutes }) + age; console.log(text);
+  // acp.71: a free place is no reason to start a plan while finished ones wait for their join. The tick prints both lines from here.
+  let stop = false;
+  if (argv.includes('--line')) {
+    try { const f = await import('./flow.mjs'); const v = f.verdict(f.flow(f.mainOf(process.cwd()))); stop = v.stop; console.log(v.text); }
+    catch (e) { console.log(`flow: NOT MEASURED, ${String(e.message).split('\n')[0].slice(0, 120)}`); }
+  }
+  const text = lineOf({ seen: list.length, n, by, open, min, minutes, joinFirst: stop }) + age; console.log(text);
   if (!argv.includes('--line')) for (const [c, x] of Object.entries(by)) console.log(`  ${c}: ${x.join(' ')}`);
   for (let t = Math.floor(since / 18e5) * 18e5; hours && t < now; t += 18e5) { const w = working(list, t, t + 18e5); const x = Object.values(w).flat(); console.log(`${new Date(t).toTimeString().slice(0, 5)} ${atOnce(list, t, Math.min(t + 18e5, now))} at once; ${x.join(' ')}`.slice(0, 260)); }
-  return /ALARM|NOT MEASURED/.test(text) ? 1 : 0;
+  return stop || /ALARM|NOT MEASURED/.test(text) ? 1 : 0;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

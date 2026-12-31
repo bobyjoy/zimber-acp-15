@@ -75,11 +75,14 @@ test('active card budgets count exact on-disk bytes, including UTF-8 and local e
   const {root,write}=fixture(t),coordinator=docs+'COORDINATOR-START.md';
   write(coordinator,'Ж'.repeat(4000));
   write(card,'A'.repeat(5000));
-  write(docs+'LESSONS.md','B'.repeat(10000));
+  write(docs+'LESSONS.md','B'.repeat(8000));
   assert.doesNotMatch(orderStatus(root,now),/OVER BUDGET/);
   write(coordinator,'Ж'.repeat(4000)+'x');
   write(card,'A'.repeat(5000)+'\r\n');
   assert.match(orderStatus(root,now),/OVER BUDGET COORDINATOR-START 8001\/8000 B, WORKER-CARD 5002\/5000 B$/);
+  write(docs+'LESSONS.md','B'.repeat(8001));
+  assert.match(orderStatus(root,now),/LESSONS 8001\/8000 B$/);
+  write(docs+'LESSONS.md','B');
   write(coordinator,'Short');
   assert.match(orderStatus(root,now),/OVER BUDGET WORKER-CARD 5002\/5000 B$/);
 });

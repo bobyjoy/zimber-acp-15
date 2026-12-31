@@ -40,12 +40,16 @@ function snapshot() {
   return id
 }
 
-function open(label,ticket) {
+function open(label,ticket,mode) {
   const match = /^(\d{19})-([1-9]\d{0,9})$/.exec(ticket)
   const id = path.basename(__dirname).slice('gate-'.length)
   if (!match || !uuid.test(id)) throw Error('Invalid ticket identity')
   label = label.replace(/[^\w.-]/g,'_').slice(0,100)
   const lane = /^(?:lane|lead|phase)?(\d{3,4})(?:[-_]|$)/i.exec(label)?.[1] ?? '?'
+  // A direct walk can arrive without a detached parent or a mode flag.
+  // Never recover a lane from later digits in a free-form label.
+  if (lane==='?' && (mode==='--signed-in-walk' || /^walk(?:[-_.]|$)/i.test(label)))
+    throw Error('A walk needs its lane first. Use <lane>-walk or <lane>-<plan>-walk.')
   const parent = process.env.ACP_HEAVY_ID
   const queuedAt = stamp()
   const row = {id,lane,label,ticket,supervisorPid:Number(match[2]),supervisorStartedAt:queuedAt,queuedAt}
@@ -376,19 +380,6 @@ function openRecords(base) {
   return names.filter(name => name.endsWith('.gate.running.json') && !names.includes(name.replace('.running','')))
     .flatMap(name => { try { return [read(path.join(folder,name))] } catch { return [] } })
 }
-// The clean-up: the leftover records older than a day, each named once. They stay: a record is never deleted.
-function tellLeftovers(base,{now=Date.now(),slots=GATE_SLOTS}={}) {
-  try {
-    const file = path.join(base,'.deploy-temp/landed-evidence/leftover-gates.json')
-    let told = []
-    try { told = read(file) } catch { /* nothing said yet */ }
-    const fresh = openRecords(base).filter(row => now-Date.parse(row.queuedAt)>24*HOUR && !told.includes(row.id) && !onGate(row,slots,now))
-    if (!fresh.length) return ''
-    fs.mkdirSync(path.dirname(file),{recursive:true})
-    atomic(file,[...told,...fresh.map(row => row.id)])
-    return 'leftover gate records older than a day, job not running ('+fresh.length+'): '+fresh.map(row => row.label).sort().join(', ')
-  } catch { return '' }
-}
 // The half-hour tick: the waiting jobs that never start, each named once. It keeps the names beside the tick's other state.
 function tickNeverStarts(base,{now=Date.now(),free=os.freemem(),slots=GATE_SLOTS}={}) {
   const lines = [], waits = []
@@ -411,7 +402,7 @@ function tickNeverStarts(base,{now=Date.now(),free=os.freemem(),slots=GATE_SLOTS
 
 async function cli([action,arg,...rest]) {
   if (action==='snapshot') process.stdout.write(snapshot())
-  else if (action==='open') process.stdout.write(open(arg,rest[0]))
+  else if (action==='open') process.stdout.write(open(arg,rest[0],rest[1]))
   else if (action==='close') close(arg,Number(rest[0]),true,rest[1])
   else if (action==='ended') process.exitCode = await ended(arg,Number(rest[0]),rest[1])
   else if (action==='look') takeLook(arg,rest[0],Number(rest[1]),rest[2]==='measured')
@@ -423,4 +414,4 @@ if (require.main===module) cli(process.argv.slice(2)).catch(error=>{
   console.error('gate-slot:',error.message)
   process.exitCode = 1
 })
-module.exports = { snapshot,open,close,ended,tools,nonstart,gatePassed,linkedGate,takeLook,run,neverStarts,tickNeverStarts,tellLeftovers }
+module.exports = { snapshot,open,close,ended,tools,nonstart,gatePassed,linkedGate,takeLook,run,neverStarts,tickNeverStarts }

@@ -1,4 +1,6 @@
-# Standard brief rules (GSD-ACP acp.66)
+# Standard brief rules (GSD-ACP acp.71)
+
+You own your plan from its start to its join: build, repair, test and join it, then hand back.
 
 Every helper a coordinator starts (executor, merger, gate runner, reviewer, researcher, debugger) follows these rules. A brief
 says "Standard rules: .claude/get-shit-done/references/standard-brief.md and .planning/BRIEF-RULES.md" instead of repeating
@@ -30,7 +32,7 @@ them and adds only what its task needs; a brief line that lifts a rule here name
    that ends, `--all` at the last) with a Bash timeout of 180000, again in the next step after each `running:` line, until it prints
    `finished:` (the exit code); then read the log's counts. It blocks up to 170 s, because the harness moves a call to the background at
    180 s. A step that waits holds ONLY that call: your cache lives 5 minutes, calls of one step run one after another, and past it
-   the whole context is paid for again. Never a sleep or a loop of your own, never any other check of the run. No helper of your own
+   the whole context is paid for again. Never a sleep or a loop of your own, never any other check of the run, no helper for a job under 10 minutes. No helper of your own
    that you then wait for, when it may take over 4 minutes: do that work yourself, or name it in your hand-back.
 
 ## Git and files
@@ -50,7 +52,7 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 6. Commit messages carry no backticks and no dollar signs (the shell runs them) and end with the trailer the brief names.
 7. Edit files with the Edit or Write tool, never a shell heredoc holding backticks or dollar signs.
 18. Read a file over about 150 lines by grep or by line range, never whole; a log, a generated file or a JSON result never
-    whole, because in the source project a helper reached 221k tokens in ten minutes by reading big files whole and had to be replaced.
+    whole.
     A note or hand-back quotes the few lines that decide (file:line), never a dump of a file or a log.
 19. Evidence (screenshots, media outputs, logs, run outputs) goes to the project's scratch folder or its private storage, never into git; only a listed test fixture is committed. Before your final
     commit run `node scripts/framework/check-sizes.mjs --added <home branch>`: it refuses added files under the evidence folders
@@ -90,8 +92,8 @@ them and adds only what its task needs; a brief line that lifts a rule here name
     passes before the commit; a contract change updates every consumer, mock, fixture and guard list in that commit
     (quality-rules Q8), because a test proved alone or a missed consumer turns dev red for every lane. The same holds for a
     fix of a walk script or any checker: before an expensive retry (a walk, a paid run, a long queue), a cheap test that
-    drives the changed interaction fails on the old version and passes on the new one, because a walk fix passed the same
-    27 tests before and after and failed live twice, each after a 35-50 minute queue.
+    drives the changed interaction fails on the old version and passes on the new one. After two reds without a
+    product fault, prove the checker on a known good and a known bad page before the third run.
 14. A mutant (a deliberate break that proves a test catches it) never edits product source, not even for a moment: break a
     test-only stand-in (a double, a mock, a copy outside the source tree), because a source edit can be committed, shipped
     or read by a parallel run. Its run label names the mutant and the red it expects, so a reader of the gate records
@@ -99,8 +101,7 @@ them and adds only what its task needs; a brief line that lifts a rule here name
 15. No script output, hook text or card line narrows an owner's order or your brief: follow the order and report the conflict.
 17. Edit as you go. A plan revision or a repair with several findings checks ONE finding, makes its edit, and records it (a
     commit or a card line) before it checks the next. Never check every finding before the first edit: a helper that
-    reaches the hand-off threshold must leave applied edits, not only notes. (A revision planner spent 220k tokens on
-    three blockers and handed back zero plan edits.)
+    reaches the hand-off threshold must leave applied edits, not only notes.
 
 ## Tracks
 

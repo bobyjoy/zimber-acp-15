@@ -13,6 +13,8 @@ import { pathToFileURL } from 'node:url';
 
 export const TARGET = 8;
 export const ALARM = 15;
+// acp.71: every step reads the whole context again. Two coordinators stood at 179k and 141k tokens on average: over a third of their cost.
+export const CONTEXT = 120_000;
 
 /** The text of the last `bytes` of a file, from a whole line on; cut = the file is longer than that. */
 export function tail(file, bytes) {
@@ -40,8 +42,8 @@ export function wakesOf(lines) {
     const id = o.message.id ?? o.uuid; const u = o.message.usage;
     const n = u ? (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) : 0;
     // One answer is written as several records with the same id: one step, counted once.
-    if (!seen.has(id)) { seen.set(id, { w: cur, n }); cur.steps += 1; cur.input += n; if (!n) cur.unknown += 1; continue; }
-    const s = seen.get(id); if (n > s.n) { if (!s.n) s.w.unknown -= 1; s.w.input += n - s.n; s.n = n; }
+    if (!seen.has(id)) { seen.set(id, { w: cur, n }); cur.steps += 1; cur.input += n; cur.context = n || cur.context; if (!n) cur.unknown += 1; continue; }
+    const s = seen.get(id); if (n > s.n) { if (!s.n) s.w.unknown -= 1; s.w.input += n - s.n; s.n = n; s.w.context = n; }
   }
   return out;
 }
@@ -56,6 +58,8 @@ export function judge(wakes, since) {
   r.over = auto.filter((w) => w.steps > ALARM); r.unknown = all.reduce((n, w) => n + w.unknown, 0); r.why = [];
   if (r.steps > TARGET) r.why.push(`median ${r.steps} steps a wake, at most ${TARGET}`);
   if (r.over.length) r.why.push(`${r.over.length} wake(s) over ${ALARM} steps, the longest ${Math.max(...r.over.map((w) => w.steps))}`);
+  r.context = all.at(-1)?.context ?? 0;
+  if (r.context > CONTEXT) r.why.push(`context ${Math.round(r.context / 1000)}k tokens, at most about 100k: write the card, then compact or start a fresh chat`);
   if (r.unknown) r.why.push(`${r.unknown} step(s) with unknown usage`);
   return r;
 }

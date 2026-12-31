@@ -260,6 +260,14 @@ test('slot ownership requires live pid and queued tickets require fresh liveness
   assert.deepEqual([...result.waiting],['625']);
   assert.deepEqual(result.uncertain,new Set(['626','631']));
 });
+test('acp.71: the ticket of the running job belongs to the slot that names it, a foreign one stays uncertain',t=>{
+  const {dir,put}=files(t), job='0f49c314-ad3f-4938-95d9-5ab0750beb9a';
+  put('slot-1/owner','9701-render pid=54 winpid=404 start='+stamp+' cwd=X cmd=Y job='+job+'\n');
+  put('queue/111-404','gate-held '+job+'\n');
+  assert.deepEqual(localClaims(dir,now,()=>true).uncertain,new Set());
+  put('queue/112-405','gate-held '+job.replace('0f','1f')+'\n');
+  assert.deepEqual(localClaims(dir,now,()=>true).uncertain,new Set(['?']));
+});
 const rows=['627','629','633','617','632','624','625','626','631'].map(id=>({
   id,plans:{done:0,total:1,left:1,started:['01'],todo:[],deferred:[]},blocker:'gates'}));
 const phases={rows,missing:[],open:9};

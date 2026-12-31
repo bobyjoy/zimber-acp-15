@@ -6,7 +6,7 @@ import {dirtyAcp} from './acp-files.mjs';
 
 const docs='.planning/codex/', log='.planning/workstreams/dev/OWNER-QUESTIONS.md';
 const cards=['COORDINATOR-START.md','WORKER-CARD.md','LESSONS.md','handover-2026-12-12/OWNER-RULES.md'].map(s=>docs+s);
-const budgets=new Map([[cards[0],8000],[cards[1],5000]]);
+const budgets=new Map([[cards[0],8000],[cards[1],5000],[cards[2],8000]]);
 const paths=[...cards,log,'AGENTS.md',...['TOPIC-INDEX.md','SESSION-COORDINATION.md',
   'ACP-FOR-CODEX.md','WORKER-BRIEF-2026-12-12.md','leads/*.md'].map(s=>docs+s)];
 const period=24*3600000, tzOffset=3*3600000;

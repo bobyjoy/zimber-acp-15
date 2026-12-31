@@ -139,6 +139,11 @@ The scripts are in `zimber-acp-15-codex/scripts/codex-acp/`; in a project they l
 - Helper load (acp.70): `node scripts/framework/helper-load.mjs --hours 6` shows for every half hour how many helpers worked at the same time; the
   self tick prints its one line. `--min 3` is the least number beside open plans, `--open N` gives their number when there is no
   `.planning/PLAN-TRACKER.md`.
+- Flow (acp.71): `node scripts/framework/flow.mjs` lists the finished branches that wait for their join; the self tick prints its line through
+  `helper-load.mjs`. A lane card with `"dropped": "why"` takes a branch out. State: `.deploy-temp/flow/`.
+- Built, not connected (acp.71): `connected` in `.planning/acp-limits.json` names what your framework or server starts by itself (`entries`), your
+  source (`sources`) and your tests (`tests`), as globs. At each join run `node scripts/codex-acp/connected.mjs --base=REF --plan=ID --record`; it needs
+  the `typescript` package. It cannot see a call behind a constant that is off.
 - Disk keeper (acp.69): `tools/codex-health/self-tick/disk-keeper.mjs`, started by the self tick, cleans under 65 GiB free with a tool of your own:
   `"cleanupTool": "scripts/my-cleanup.mjs"` in `.planning/acp-limits.json` (or `ACP_CLEANUP_TOOL`). It is run with Node and must answer
   `--run` (removes at most one merged, clean, idle worktree without force and prints "CLEANUP removed PATH"), `--scratch --run` (old scratch),
@@ -236,7 +241,7 @@ home checkout, never a session scratchpad, so a fresh coordinator session shares
 ```json
 {"wake":["OVER ","LOW LOAD","HIGH LOAD","FRESH-NEEDED","HANDOFF","classify it now","exit:? ?[1-9][0-9]*\\b","refused","guard","^ *SYNC ",
  "receipt .* ok (true|false)","LANDED","DROPPED","IDLE since .* give it work","memory free [0-7]\\.",
- "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","helper load: ALARM","wake steps: ALARM","DISK KEEPER: .*(still under|FAILED|no cleanup tool|unreadable)","NEVER STARTS","BLOCKED","question",
+ "disk free ([0-9](\\.[0-9])?|[0-4][0-9])G|disk free [0-9.]+M","^ *NEXT LANDING","^ *ALARM ","flow: JOIN FIRST","helper load: ALARM","wake steps: ALARM","DISK KEEPER: .*(still under|FAILED|no cleanup tool|unreadable)","NEVER STARTS","BLOCKED","question",
  "Error:","ERR_","fatal:","command not found","No such file","Cannot find module"],
  "ignore":["^== ","^-- ","^   [0-9a-f]{7,12} .* ago "],"seenHours":6,"maxQuietMinutes":240,"everyMinutes":30}
 ```

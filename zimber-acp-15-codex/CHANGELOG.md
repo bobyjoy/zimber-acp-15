@@ -1,5 +1,19 @@
 # ACP for Codex
 
+## 2026-12-31 — Zimber ACP 16.13 (source 1.11.2-acp.74-codex)
+
+The source moves from 1.11.2-acp.73-codex to 1.11.2-acp.74-codex, after its own changes of four days were read against the records.
+
+- **Joins first** (`flow.mjs` in the Claude half, PARALLEL-WORK.md, COORDINATOR-START.md). The report shows joins in 24 hours and the finished branches that
+  wait. After 3 hours without a join only a join, its repair or its missing test starts. No target number of helpers any more.
+- **One owner per plan, no helper without a new fact.** Before each start `flow.mjs --start=KIND --plan=LANE`.
+- **Built, not connected** (`connected.mjs`). New code that no entry point reaches is named, and stays open in the plan tracker.
+- **Lost jobs close themselves** (`heavy-jobs.mjs`). The report says once which jobs it closed. A running or unknown process keeps its record.
+- **Lessons** (`LESSONS.md`, `acp-save.mjs`). One short page, one save a day, each line with its test. The old list is `LESSONS-LIBRARY.md`.
+- **Smaller**: a lane whose reservation waits in the gate counts for the plan it names; `order-status.mjs` watches the size of LESSONS.md.
+- **Not taken over**: the source's half-hour windows, scores and lesson signals (deleted there), its repair of missed pickups (bound to its own watcher runtime), its lists of parked
+  proofs and historical tails (they name its own branches) and its retirement tool (bound to its folders).
+
 ## 2026-12-29 — Zimber ACP 16.12 (source 1.11.2-acp.73-codex)
 
 The source moves from 1.11.2-acp.70-codex to 1.11.2-acp.73-codex.

@@ -51,5 +51,18 @@
       }
     ]
   },
+  "connected": {
+    "entries": [
+      "src/app/**",
+      "src/server.ts"
+    ],
+    "sources": [
+      "src/**"
+    ],
+    "tests": [
+      "**/*.test.*",
+      "**/__tests__/**"
+    ]
+  },
   "limits": {}
 }

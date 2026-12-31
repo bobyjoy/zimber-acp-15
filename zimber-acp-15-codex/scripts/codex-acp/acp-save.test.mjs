@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { saveAcp, verificationPlan, verificationTimeout } from './acp-save.mjs'
+import { lessonProblems, saveAcp, verificationPlan, verificationTimeout } from './acp-save.mjs'
 
 const card = '.planning/codex/WORKER-CARD.md'
 const spec = 'scripts/codex-acp/order-status.test.mjs'
@@ -102,4 +102,27 @@ test('a script syntax error leaves the entire selection out of the index', t => 
   assert.throws(() => saveAcp(cwd, [card, spec]), /Verification failed/)
   assert.equal(git('diff', '--cached', '--name-only'), '')
   assert.equal(git('rev-list', '--count', 'HEAD'), '1')
+})
+
+test('acp.74: a lesson needs a named test, a day of its own and room on the page', t => {
+  const {cwd, git, put} = scratch(t)
+  const page = '.planning/codex/LESSONS.md', day = 24 * 3600000
+  const line = '- A dead run keeps its greens. Check: `' + spec + '`.\n'
+  put(page, '# Codex session lessons\n\n- An old rule.\n')
+  git('add', '--', page)
+  git('commit', '-qm', 'page')
+  const later = Date.now() + day
+  assert.deepEqual(lessonProblems(cwd, later), [], 'an unchanged page is fine')
+  put(page, '# Codex session lessons\n\n- An old rule.\n' + line)
+  assert.deepEqual(lessonProblems(cwd, later), [])
+  assert.match(lessonProblems(cwd).join(), /already saved today/)
+  assert.throws(() => saveAcp(cwd, [page]), /Lesson refused: a lesson was already saved today/)
+  put(page, '# Codex session lessons\n\n| Window 57 | idle capacity | refill first |\n')
+  assert.match(lessonProblems(cwd, later).join(), /no existing test named/)
+  put(page, '# Codex session lessons\n\n' + line.replace(spec, 'scripts/none.test.mjs'))
+  assert.match(lessonProblems(cwd, later).join(), /no existing test named/)
+  put(page, '# Codex session lessons\n\n' + line + 'x'.repeat(8000).replace(/^/, '#') + '\n')
+  assert.match(lessonProblems(cwd, later).join(), /8000 bytes/)
+  put(page, '# Codex session lessons\n')
+  assert.deepEqual(lessonProblems(cwd), [], 'taking lines out is always allowed')
 })

@@ -246,6 +246,8 @@ For acp.51 to acp.53 (public 16.7): copy `scripts/framework/` and `scripts/codex
 `.planning/acp-limits.json` (example: `acp-limits.example.json`). If your self tick calls `left-runs.cjs` beside itself, call
 `scripts/codex-acp/left-runs.cjs` instead. Optional: `ACP_PAGE_JOBS`, `jobKinds`, `leftRunsOthers`; `ACP-SETUP.example.md` says what each does.
 
+For acp.71 (public 16.13): copy `scripts/framework/`, `.claude/get-shit-done/` and the Codex half again. One setting: `connected` in `.planning/acp-limits.json` (entries, sources, tests). One wake word: `flow: JOIN FIRST`. `flow.mjs` counts a branch as finished when its content is not in dev or a track; take old ones out with `"dropped": "why"` on their lane cards.
+
 For acp.69 and acp.70 (public 16.12): copy `scripts/framework/`, `.claude/get-shit-done/`, `tools/codex-health/` and the Codex half again. Two settings: `cleanupTool` in `.planning/acp-limits.json`, the path of your own cleanup tool for the disk keeper (ACP-SETUP.example.md says what it must answer; without it the tick only tells you that the disk is low), and the new wake words of the Tick wake rules block. `helper-load.mjs` takes the open plans from `.planning/PLAN-TRACKER.md` when that file exists. A heavy run that never started its command now ends with exit 70 instead of a pass: run it again. Codex setups: put your own rows into `.planning/codex/PARALLEL-WORK.md` before the next round, see the Codex README.
 
 For acp.68 (public 16.11): copy `scripts/framework/`, `.claude/get-shit-done/`, `tools/codex-health/self-tick/` and the Codex half again. No new setting. `wake-steps.mjs` reads the log of the session it runs in (CLAUDE_CODE_SESSION_ID) or the file you name.

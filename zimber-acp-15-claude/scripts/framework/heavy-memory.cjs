@@ -1392,7 +1392,7 @@ function plannedNeed(root, type, heap) {
   return sizeOf(data, type, one || plan).need || 0
 }
 
-module.exports = { plannedNeed, withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
+module.exports = { diskFloor, plannedNeed, withMemory, supervise, pauseAlert, jobType, needFor, peakFor, sweepOutput, NEXT_START_WALK, diskPlan,
   typesRun, peakKey, workerCount, heapExhausted, HEAP_CEILING_MIB, HEAP_OVERHEAD_MIB, OOM_EXIT, waitUntil, waiter, WAITER_FRESH_MS,
   WAIT_UNTIL_MAX_MS, MEMORY_WAIT_MS, holder, START_TTL_MS, runTime, backfill, blockedHead, RUNS_KEPT, RUNS_MIN, canStart, nodeTestKey, nodeRow, partOf, commandHash, stillTakes, noteUse,
   replaceFile, drawsPages, FULL_SHARE, PAGES_WAIT_MS }

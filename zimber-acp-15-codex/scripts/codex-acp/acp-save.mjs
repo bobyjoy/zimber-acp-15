@@ -33,6 +33,28 @@ function checkPaths(cwd, files) {
   }
 }
 
+// acp.74: 47 of 129 framework commits in four days were lessons and no join followed from them.
+// A lesson is one line that names the test which would have caught the fault, saved once a day, on a page with a limit.
+const lessons = '.planning/codex/LESSONS.md', lessonLimit = 8000
+export function lessonProblems(cwd, now = Date.now()) {
+  const text = readFileSync(join(cwd, lessons), 'utf8')
+  const old = spawnSync('git', ['show', 'HEAD:' + lessons], { cwd, encoding: 'utf8', windowsHide: true })
+  const known = new Set((old.status === 0 ? old.stdout : '').split(/\r?\n/))
+  const added = text.split(/\r?\n/).filter(line => /^(?!#|<!--)\S/.test(line) && !known.has(line))
+  if (!added.length) return []
+  const problems = []
+  const size = Buffer.byteLength(text)
+  if (size > lessonLimit) problems.push(`${size}/${lessonLimit} bytes, take an old line out for the new one`)
+  for (const line of added) {
+    const check = /Check: `(scripts\/[\w./-]+\.test\.[cm]?js)`/.exec(line)?.[1]
+    if (!check || !existsSync(join(cwd, check))) problems.push('no existing test named by "Check:" in: ' + line.slice(0, 80))
+  }
+  const day = ms => new Date(ms + 3 * 3600000).toISOString().slice(0, 10)
+  const last = Number(git(cwd, 'log', '-1', '--format=%ct', '--', lessons)) * 1000
+  if (last && day(last) === day(now)) problems.push('a lesson was already saved today, bundle them')
+  return problems
+}
+
 function snapshot(cwd, files) {
   if (git(cwd, 'branch', '--show-current') !== 'dev' ||
       relative(realpathSync(cwd), realpathSync(git(cwd, 'rev-parse', '--show-toplevel'))) !== '') {
@@ -122,6 +144,10 @@ function verify(cwd, files) {
 export function saveAcp(cwd, input) {
   const files = [...new Set(input)].sort()
   const before = snapshot(cwd, files)
+  if (files.includes(lessons)) {
+    const problems = lessonProblems(cwd)
+    if (problems.length) throw new Error('Lesson refused: ' + problems.join('; '))
+  }
   if (!git(cwd, 'status', '--porcelain', '--untracked-files=all', '--', ...files)) {
     console.log('No ACP edits in the requested paths')
     return

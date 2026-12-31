@@ -3,10 +3,10 @@
 # Builds, real-app walks, unknown commands and unmeasured jobs take exclusive turns.
 # Exclusive signed-in walks stop below 2 GiB free. Builds and suites stop below 4 GiB.
 # Fully loaded signed-in app walk only: pause every other heavy job, then use
-# bash scripts/framework/gate-slot.sh --signed-in-walk <label> bash --noprofile --norc -i
+# bash scripts/framework/gate-slot.sh --signed-in-walk <lane>-walk bash --noprofile --norc -i
 # The walk has its own measured peak. Never run builds or suites in its shell.
 # A walk on a production build that buys nothing shares its turn with measured tests and an app build:
-# bash scripts/framework/gate-slot.sh --signed-in-walk <label> --next-start --free-look bash --noprofile --norc -i
+# bash scripts/framework/gate-slot.sh --signed-in-walk <lane>-walk --next-start --free-look bash --noprofile --norc -i
 # After a stop change the setup or report the blocker in the same round. Never retry unchanged.
 # Usage (Git Bash):  bash '<REPO>/scripts/framework/gate-slot.sh' <lane-label> <command> [args...]
 #   waits for the slot, runs the command in the current folder, frees the slot, exits with the command's exit code.
@@ -319,14 +319,17 @@ main() {
   write_ticket() {
     printf '%s\n' "$ticket_body" > "$ticket" 2>/dev/null || { echo "gate-slot: cannot write a ticket in $DIR/queue; set GATE_SLOTS_DIR to a writable folder or GATE_SLOTS_OFF=1" >&2; exit 3; }
   }
-  ticket="$DIR/queue/$(date +%s%N)-$mywin"
+  local ticket_name
+  ticket_name="$(date +%s%N)-$mywin"
   if [ "$MAX" = measured ]; then
-    attempt=$(node "$frozen/heavy-ticket.cjs" open "$label" "${ticket##*/}") || return 3
+    attempt=$(node "$frozen/heavy-ticket.cjs" open "$label" "$ticket_name" "${mode[@]}") || return 3
     [[ "$attempt" =~ ^[0-9a-f-]{36}$ ]] || return 3
     unset ACP_HEAVY_ID
     receipts="$frozen/../heavy-completions"
     echo "gate-slot: $label attempt $attempt" >&2
   fi
+  # A refused open must leave other waiters and their shared look file alone.
+  ticket="$DIR/queue/$ticket_name"
   write_ticket
 
   # tick: the clock, without a program. nap: one second of sleep without one: a read from a socket of this PC that nobody writes to and that

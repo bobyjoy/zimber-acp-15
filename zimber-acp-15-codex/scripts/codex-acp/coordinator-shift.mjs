@@ -228,7 +228,7 @@ async function cli(args) {
   const id=coordinator(process.env),now=Date.now(),current=await session(root,id);
   insist(process.cwd()===root && launchRoot(join(root,'scripts','codex-acp','round-wake.mjs'))===root,'Use main dev');
   assertActiveHandover(root,now);
-  const file=join(dir,'round-wake.json'),get=()=>JSON.parse(plain(file));
+  const file=join(dir,'round-wake.json'),get=()=>JSON.parse(plain(file,512*1024));
   const offerPath=join(dir,'shift-offer.json'),state=get();
   if (args.length===2 && args[0]==='--accept') {
     const offer=JSON.parse(plain(offerPath,2048)),request={to:id,code:args[1],at:now};

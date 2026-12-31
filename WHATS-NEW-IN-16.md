@@ -10,6 +10,55 @@
 Going back to the old way: use tag `v15.6` of this repository (and remove `home` from the lane cards). Versions 15.0 to
 15.6 are described in [WHATS-NEW-IN-15.md](WHATS-NEW-IN-15.md).
 
+## Version 16.13 (31 December 2026)
+
+Joins first. A day is measured by the plans that were joined, not by busy helpers. The Claude half moves to `1.11.2-acp.71`, the Codex half to
+`1.11.2-acp.74-codex`. This version comes from reading 129 framework commits of four days against the records of the same days.
+
+**What was wrong**
+
+- Ten hours cost half a weekly limit and joined no plan, while 138 to 181 finished branches waited. Every rule asked for more helpers; none asked for a join.
+- Two or more helpers worked on the same plan one after the other, with nothing new in between.
+- 68 of the 86 red test files of one day were missing files in the test folder, not faults. A run that was killed lost nine green groups.
+- 72 dead reservations stood in the records of the heavy queue. One of them had its own special code, 180 lines, so that planning could go on.
+- Finished code was reported as done although nothing in the program called it. Nobody could use it.
+- 47 of the 129 commits were lessons, none of them with a test. They and a score every half hour filled 29 half hours without one join.
+
+**What is new**
+
+| Change | Script or file | For | What it does |
+|---|---|---|---|
+| Joins first | `flow.mjs` | Both | Counts joins and the finished branches that wait. After 3 hours without a join it says JOIN FIRST, and the tick wakes the coordinator once for it |
+| Ask before each helper | `flow.mjs --start=KIND --plan=LANE` | Both | Refuses a second helper without a new fact, and the same blocker a third time |
+| One owner per plan | `coordinator.md`, `standard-brief.md`, `WORKER-CARD.md` | Both | The helper that builds a plan also repairs, tests and joins it. The line names finished branches without an owner |
+| Built, not connected | `connected.mjs`, `plan-tracker.mjs` | Both | Follows the imports from the entry points, name by name, and names every new file and function that nothing reaches. The plan stays in the tracker until the main line reaches it. It never blocks a join |
+| Lost jobs close themselves | `heavy-jobs.mjs` | Codex | A job whose launcher died gets an end record with its last sign of life. One that never started is withdrawn, one that started failed without a result |
+| A short context | `wake-steps.mjs` | Both | An alarm when the coordinator's context passes about 100k |
+| Lessons with a check | `acp-save.mjs`, `LESSONS.md`, `LESSONS-LIBRARY.md` | Codex | A lesson needs a named test, is saved once a day, and the page has a limit of 8,000 bytes. The old list is the library |
+| A walk names its lane | `heavy-ticket.cjs`, `gate-slot.sh` | Both | A walk without a lane in its label is refused before it waits; it used to wait as "unknown" and stop the planning |
+| Helper counts step back | `helper-load.mjs` | Both | No alarm about few helpers while joins come first |
+
+**Measured on the old records.** At three points of the ten hours without a join `flow.mjs` says JOIN FIRST, and at the hour after the first join it says ok. On a copy
+of the real folder `heavy-jobs.mjs` closed 72 of 72 lost jobs, a second run found none. `connected.mjs` named 37 files that a published release really does not use.
+All 47 lesson commits would have been refused. No savings are measured yet for this version itself.
+
+**What is not there**
+
+- The track tools, as before, because they are bound to the source project. There they now check and fetch every input before the first test group and write a
+  receipt after each group. Here both are rules in words (`coordinator.md`, Landing a lane, rule 1).
+- Nothing forces the coordinator to ask `flow.mjs --start`. It is a command and a rule, not a hook.
+- `connected.mjs` reads text and runs nothing: it cannot see a call behind a constant that is off, or an optional argument nobody passes.
+
+**To take it over**
+
+1. Copy `scripts/framework/`, `.claude/get-shit-done/` and the Codex half again. Put your own rows back into `PARALLEL-WORK.md`.
+2. Set `connected` in `.planning/acp-limits.json` (`acp-limits.example.json` shows the form). At each join run
+   `node scripts/codex-acp/connected.mjs --base=REF --plan=ID --record`.
+3. Add `flow: JOIN FIRST` to the wake words of the Tick wake rules (`ACP-SETUP.example.md`).
+4. `node scripts/framework/flow.mjs` lists your finished branches. Join them, or write `"dropped": "why"` on their lane cards.
+
+**Tests**: both halves in one project folder, all 71 test files: 966 tests pass. The six tests of `next-16-typecheck.test.cjs` need a real Next.js app around them, which that folder did not have; that file and its script did not change in this version, and they pass in the source project. One test about processor time failed once on a full processor and passed alone. New tests: `flow.test.mjs` (6), `connected.test.mjs` (7), and new cases in the tests of `heavy-jobs`, `helper-load`, `wake-steps`, `acp-save`, `order-status`, `lane-activity` and `heavy-ticket`.
+
 ## Version 16.12 (29 December 2026)
 
 Free helpers get work, and the disk is cleaned without a person. The Claude half moves to `1.11.2-acp.70`, the Codex half to

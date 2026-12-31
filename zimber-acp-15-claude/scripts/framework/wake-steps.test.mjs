@@ -33,6 +33,12 @@ test('the turn that still runs counts for the alarm, not for the median', () => 
   const r = judge(wakesOf([wake(0), ...steps(1, 4), wake(2), ...steps(3, ALARM + 5)]), T0);
   assert.equal(r.steps, 4); assert.equal(r.over.length, 1);
 });
+test('acp.71: a coordinator context over the limit is an alarm, whatever the steps', () => {
+  const at = (tokens) => judge(wakesOf([wake(0), step(1, { usage: { input_tokens: 10, cache_read_input_tokens: tokens } })]), T0);
+  assert.match(lineOf(at(179000), 6), /ALARM context 179k tokens, at most about 100k: write the card/);
+  assert.match(lineOf(at(110000), 6), /wake steps: ok/);
+});
+
 test('unknown usage and an empty window are said, never passed as fine', () => {
   assert.match(lineOf(judge(wakesOf([wake(0), step(1, { usage: undefined })]), T0), 6), /ALARM 1 step\(s\) with unknown usage/);
   assert.match(lineOf(judge([], T0), 6), /NOT MEASURED/);

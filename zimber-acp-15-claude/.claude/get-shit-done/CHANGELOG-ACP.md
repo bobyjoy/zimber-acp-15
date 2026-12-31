@@ -5,6 +5,24 @@ tailored for this project; `VERSION` carries the marker. Every change against 1.
 Source: the Commits tables of 12-01 to 12-04 (`.planning/phases/framework/`); per file,
 `git log -- PATH`. This file quotes removed patterns, so every grep gate excludes it.
 
+## 1.11.2-acp.71 (2026-12-31; public Zimber ACP 16.13)
+
+Joins first. The other half's 129 framework commits of four days were read against the records: what brought a finished plan stays, what only measured or taught goes.
+- What was wrong: ten hours cost half a weekly limit without one join while 138 to 181 finished branches waited; 68 of 86 red test files of that
+  day were missing files; a killed run lost nine green groups; 72 dead reservations stood in the records; 47 of the 129 commits were lessons.
+- flow.mjs (new): joins in 24 h, finished branches that wait, plans nobody owns. JOIN FIRST after 3 hours without a join. `--start=KIND --plan=LANE` refuses a
+  helper without a new fact and the same blocker a third time. helper-load.mjs prints its line in the tick, and raises no alarm while joins come first.
+- Complete inputs (a rule here; the tool is part of the source project's track tools, which stay out): every file the tests read is checked and fetched
+  before the first group; what is missing is named and nothing starts. Each group writes its receipt when it ends, so a killed run keeps its greens.
+- connected.mjs (new, in the Codex half's scripts, read by the plan tracker): code that no entry point reaches is reported "built, not connected", file and name, until the home
+  branch reaches it. It never blocks a join. Entry points: `connected` in `.planning/acp-limits.json`; without it the check says it is not set up.
+- heavy-jobs.mjs: a launcher that died is closed as lost with the time of its last sign of life, at each report.
+- Retirement (a rule here, the tool stays out): a plan closes by its records (reviewed tip, merge, no open blocker), never by the wording of its card.
+- wake-steps.mjs: alarm when the coordinator's context passes about 100k. acp-save.mjs: a lesson needs a named test, a day of its own and room on the page.
+- Not taken over: the source's half-hour windows and scores. 29 windows of them saw no join, so they are deleted there.
+- coordinator.md, The day, rules 1, 3, 8, 9, 10; standard-brief.md. Both are shorter than before.
+- Action: re-pull. Set `connected` in acp-limits.json. A coordinator runs `flow.mjs --start` before each helper.
+
 ## 1.11.2-acp.70 (2026-12-29; public Zimber ACP 16.12)
 
 Working helpers are counted against the open plans.

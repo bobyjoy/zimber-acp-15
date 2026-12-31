@@ -7,6 +7,7 @@
     "^DELIVERY 60m:? .*\\| ALARM:",
     "^DELIVERY 60m: UNKNOWN",
     "^ALARM ",
+    "^flow: JOIN FIRST",
     "^TRACKS: UNKNOWN",
     "^CAPACITY \\S+ open decision",
     "^LOAD .* \\| SECOND PC IDLE — check waiting suites [0-9]{3,4}(?:,[0-9]{3,4})*$",

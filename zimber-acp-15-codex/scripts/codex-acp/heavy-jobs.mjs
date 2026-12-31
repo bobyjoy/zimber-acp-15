@@ -1,7 +1,7 @@
 // Reconcile the small set of outstanding launches independently of the queue,
 // the completion cursor and the wake host. Never inspect commands or run logs.
 import {execFileSync} from 'node:child_process'
-import {closeSync,fstatSync,lstatSync,openSync,readFileSync,readSync,readdirSync,realpathSync} from 'node:fs'
+import {closeSync,fstatSync,linkSync,lstatSync,openSync,readFileSync,readSync,readdirSync,realpathSync,rmSync,unlinkSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {createRequire} from 'node:module'
 import {frameworkFile} from './layout.mjs'
@@ -18,20 +18,41 @@ const time = (date,now) => {
 }
 export const direct = path => realpathSync.native(path).toLowerCase()===resolve(path).toLowerCase()
 
-function document(path,max=2048) {
+// heavy-ticket keeps up to twelve wait reasons with up to five tickets each.
+// Only this history can extend the running gate's usual 2 KiB allowance.
+function gateHistoryCovers(holds,extra) {
+  return Array.isArray(holds) && holds.length>0 && holds.length<=12 &&
+    holds.every(h=>typeof h?.why==='string' && typeof h.from==='string' && typeof h.to==='string' &&
+      Number.isSafeInteger(h.times) && h.times>0 && Number.isFinite(h.free) &&
+      (h.need===undefined || Number.isFinite(h.need)) &&
+      Array.isArray(h.unmarked) && h.unmarked.length<=5 &&
+      h.unmarked.every(t=>typeof t==='string' && /^\d{19}-[1-9]\d{0,9}$/.test(t)) &&
+      Object.keys(h).every(k=>['why','from','to','times','free','need','unmarked'].includes(k))) &&
+    Buffer.byteLength(JSON.stringify(holds))>=extra
+}
+
+function contents(path,limit) {
   const st = lstatSync(path)
-  if (!st.isFile() || st.nlink!==1 || st.size>max || !direct(path)) return
+  if (!st.isFile() || st.nlink!==1 || st.size>limit || !direct(path)) return
   const fd = openSync(path,'r')
   try {
     const opened=fstatSync(fd), bytes=Buffer.alloc(st.size)
     if (opened.ino!==st.ino || opened.size!==st.size || opened.nlink!==1 ||
         readSync(fd,bytes)!==bytes.length) return
-    return JSON.parse(bytes.toString())
+    return bytes
   } finally { closeSync(fd) }
 }
 
+function document(path,max=2048,gateHistory=false) {
+  const bytes=contents(path,gateHistory?max+4096:max)
+  if (!bytes) return
+  const row=JSON.parse(bytes.toString())
+  if (bytes.length>max && !gateHistoryCovers(row?.holds,bytes.length-max)) return
+  return row
+}
+
 export function jobRecord(path,id,gate,running,now) {
-  const row = document(path)
+  const row = document(path,undefined,!!gate)
   if (row?.id!==id || typeof row.lane!=='string' || typeof row.label!=='string' ||
       !/^[\w.-]{1,100}$/.test(row.label)) return
   const {lane,label,supervisorPid,parent} = row
@@ -88,24 +109,43 @@ function leased(path,DatabaseSync) {
   finally { db.close() }
 }
 
+function windowsBirthQuery(command) {
+  return execFileSync(join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    ['-NoProfile','-NonInteractive','-Command',command],
+    {windowsHide:true,encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']})
+}
+
 // Birth must predate the registration for this exact attempt. Probe only
 // positive local PIDs. An inaccessible start time leaves identity unknown.
-export function births(ids) {
-  const found = new Map(), pending = []
+export function births(ids,{platform=process.platform,signal=process.kill,query=windowsBirthQuery,now=Date.now()}={}) {
+  const found = new Map(), pending = [], denied = []
   for (const id of new Set(ids)) {
     if (!pid(id)) continue
-    try { process.kill(id,0); pending.push(id) }
-    catch (error) { if (error.code==='ESRCH') found.set(id,null) }
+    try { signal(id,0); pending.push(id) }
+    catch (error) {
+      if (error.code==='ESRCH') found.set(id,null)
+      else if (platform==='win32' && error.code==='EPERM') denied.push(id)
+    }
   }
-  if (!pending.length) return found
+  if (!pending.length && !denied.length) return found
   try {
-    if (process.platform==='win32') {
-      const text=execFileSync(join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoProfile','-NonInteractive','-Command',
-          'Get-Process -Id '+pending.join(',')+' -ErrorAction SilentlyContinue | ForEach-Object {'+
-          'if ($_.StartTime) {Write-Output ("$($_.Id) "+([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds())}}'],
-        {windowsHide:true,encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']})
-      for (const [,id,at] of text.matchAll(/^(\d+) (\d+)\r?$/gm)) found.set(+id,+at)
+    if (platform==='win32') {
+      const commands=[]
+      if (pending.length) commands.push('Get-Process -Id '+pending.join(',')+' -ErrorAction SilentlyContinue | ForEach-Object {'+
+        'if ($_.StartTime) {Write-Output ("$($_.Id) "+([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds())}}')
+      // Service PIDs can deny signal 0 and hide Get-Process.StartTime.
+      // CIM exposes their creation date without opening a process handle.
+      if (denied.length) commands.push('Get-CimInstance Win32_Process -Property ProcessId,CreationDate -Filter "'+
+        denied.map(id=>'ProcessId='+id).join(' OR ')+'" -ErrorAction SilentlyContinue | ForEach-Object {'+
+        'if ($_.CreationDate) {Write-Output ("$($_.ProcessId) "+([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())}}')
+      const requested=new Set([...pending,...denied]), seen=new Set()
+      const text=query(commands.join('; '))
+      for (const [,id,at] of text.matchAll(/^(\d+) (\d+)\r?$/gm)) {
+        if (!requested.has(+id)) continue
+        if (seen.has(+id)) found.delete(+id)
+        else if (+at>0 && +at<=now) found.set(+id,+at)
+        seen.add(+id)
+      }
     } else {
       const boot=Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat','utf8'))[1])*1000
       const hz=Number(execFileSync('getconf',['CLK_TCK'],{timeout:1000}))
@@ -135,7 +175,7 @@ function related(child,parent) {
     (parent.label===child.label || parent.label===child.label+'-'+parent.id.slice(0,8))
 }
 
-export function outstanding(root,now=Date.now(),DatabaseSync=createRequire(import.meta.url)('node:sqlite').DatabaseSync,probe=births) {
+export function outstanding(root,now=Date.now(),DatabaseSync=createRequire(import.meta.url)('node:sqlite').DatabaseSync,probe=births,{all=false}={}) {
   const dir=join(root,'.deploy-temp/heavy-completions')
   const rows=[], issues=[]
   try {
@@ -170,6 +210,7 @@ export function outstanding(root,now=Date.now(),DatabaseSync=createRequire(impor
       }
     } catch { row.status='unknown' }
   }
+  if (all) return rows
   for (const row of rows) {
     if (row.parent) {
       const supervisor=rows.find(p=>!p.gate && related(row,p))
@@ -192,13 +233,75 @@ export function outstanding(root,now=Date.now(),DatabaseSync=createRequire(impor
   return issues
 }
 
+// acp.71: a job whose launcher died without an end record is closed by the first tool that meets it: every process of it proven gone and
+// its last sign of life older than QUIET_MS. Such records (72 were measured) held planning and the second PC until a person looked at each.
+// Its end is that last sign of life, never "now": it passed nothing, and a job that never started is withdrawn, not failed.
+const QUIET_MS=5*60000
+export function settleLost(root,{now=Date.now(),probe=births,DatabaseSync}={}) {
+  const dir=join(root,'.deploy-temp/heavy-completions'), closed=[]
+  let rows
+  try { rows=outstanding(root,now,DatabaseSync ?? createRequire(import.meta.url)('node:sqlite').DatabaseSync,probe,{all:true}) } catch { return closed }
+  // A closed job whose running record stayed behind.
+  for (const row of rows) if (row.status==='done') try { if (now-lstatSync(join(dir,row.file)).mtimeMs>=QUIET_MS) unlinkSync(join(dir,row.file)) } catch { /* the next call */ }
+  const lost=rows.filter(r=>r.status==='lost' && r.owners)
+  for (const row of lost) {
+    // A living relative (its supervisor, or the job it started) still answers for it.
+    if (rows.some(o=>o!==row && o.owners && (related(row,o) || related(o,row)) && !['lost','done'].includes(o.status))) continue
+    const file=join(dir,row.file), end=join(dir,row.id+(row.gate??'')+'.json')
+    try {
+      const at=lstatSync(file).mtimeMs
+      if (now-at<QUIET_MS) continue
+      const old=JSON.parse(readFileSync(file,'utf8')), endedAt=new Date(Math.max(Math.trunc(at),row.at)).toISOString()
+      const never=row.gate && !old.admittedAt && !old.childPid && !old.childAt && Date.parse(old.queuedAt)<=Date.parse(endedAt)
+      const done={...old,endedAt,settledAt:new Date(now).toISOString(),lost:true,
+        ...(never ? {code:143,outcome:'withdrawn',reason:'SIGTERM',withdrawnAt:endedAt} : {code:70,outcome:'failed',reason:'LAUNCHER_GONE'})}
+      if (!publish(end,done)) continue
+      if (!row.gate && typeof old.evidence==='string') publish(join(old.evidence,'result.json'),done)
+      unlinkSync(file)
+      if (!row.gate) rmSync(join(dir,row.id+'.lease'),{force:true})
+      closed.push({id:row.id,lane:row.lane,label:row.label,at:Date.parse(endedAt),never:!!never})
+    } catch { /* the next call tries again */ }
+  }
+  return closed
+}
+// A whole new file or none, and never over a record that is already there.
+function publish(file,data) {
+  const temp=file+'.'+process.pid+'.tmp'
+  try {
+    writeFileSync(temp,JSON.stringify(data,null,2)+'\n',{flag:'wx',flush:true})
+    linkSync(temp,file)
+    return true
+  } catch { return false } finally { rmSync(temp,{force:true}) }
+}
+export function settledLine(closed,now=Date.now()) {
+  if (!closed.length) return ''
+  const fresh=closed.filter(j=>now-j.at<24*3600000), old=closed.length-fresh.length
+  return 'LOST JOBS closed: '+[...fresh.map(j=>j.label+(j.never ? ' (never started)' : ' (no result, start it again)')),
+    ...(old ? [old+' older than a day'] : [])].join(', ')
+}
+
+export function planningJobs(root,claims,{now=Date.now(),probe=births}={}) {
+  if (!root) return {issues:[],settled:[]}
+  const settled=settleLost(root,{now,probe}), issues=outstanding(root,now,undefined,probe)
+  issues.push(...legacyGuards(root,claims,issues,now,probe))
+  return {issues,settled}
+}
+
 export function jobAlert(issues) {
   if (!issues?.length) return ''
   const status={lost:'LOST',orphan:'LIVE ORPHAN',unknown:'VERIFY'}
-  const sorted=[...issues].sort((a,b)=>Number(b.status==='lost')-Number(a.status==='lost'))
-  return ' | '+sorted.slice(0,16).map(j=>status[j.status]+' '+(j.label??'job')+' '+j.id+
+  // Keep the individual chat reminder keys stable. Only rank when truncating,
+  // and report totals in a separate cell so a changed count cannot replay jobs.
+  const limit=16, order=['orphan','unknown','lost']
+  let visible=issues, totals=''
+  if (issues.length>limit) {
+    const groups=order.map(key=>issues.filter(j=>j.status===key))
+    totals=' | heavy issues '+groups.map((rows,i)=>status[order[i]]+' '+rows.length).join(', ')
+    visible=groups.flat().slice(0,limit)
+  }
+  return totals+' | '+visible.map(j=>status[j.status]+' '+(j.label??'job')+' '+j.id+
     (j.owners?' PID '+j.owners.map(([pid])=>pid).join('/'):'')).join(', ')+
-    (sorted.length>16?' +'+(sorted.length-16)+' more':'')+
+    (issues.length>limit?' +'+(issues.length-limit)+' more':'')+
     ' | check heavy-completions and logs now, preserve live guards, no replay'
 }
 

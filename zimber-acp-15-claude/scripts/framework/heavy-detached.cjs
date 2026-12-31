@@ -437,7 +437,7 @@ function register(job, destination = completions) {
   const lease = new DatabaseSync(file)
   try {
     lease.exec('BEGIN EXCLUSIVE')
-    atomic(active, { id, label, lane, pendingAdmission:true, supervisorPid: process.pid,
+    atomic(active, { id, label, lane, evidence: job.evidence, pendingAdmission:true, supervisorPid: process.pid,
       supervisorStartedAt: new Date(performance.timeOrigin).toISOString() })
   } catch (error) { lease.close(); throw error }
   return () => {
